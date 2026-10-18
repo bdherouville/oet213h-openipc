@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: MIT
+/* Explicit diagnostic opt-in; never selected by the default image.
+ * DERIVED: DV300 mux/strength fields and stock/U-Boot observations support
+ * the guarded two-pad setup design in TIB-002. The adapter must verify its
+ * predecessor and controller-release predicates before either pad write.
+ * No GPIO0_6, GPIO DATA/DIR, reset or firmware-configuration write is added.
+ * Physical touch behavior remains unqualified.
+ */
+/include/ "oet213h-touch-polling.dts"
+
+&i2c3 {
+    uniview,oet213h-touch-pad-setup;
+};

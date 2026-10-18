@@ -1,0 +1,1300 @@
+diff --git a/drivers/mmc/host/Kconfig b/drivers/mmc/host/Kconfig
+index 4f060d3e5..1ab2e6b8f 100644
+--- a/drivers/mmc/host/Kconfig
++++ b/drivers/mmc/host/Kconfig
+@@ -1156,3 +1156,11 @@ config MMC_LITEX
+ 	  module will be called litex_mmc.
+ 
+ 	  If unsure, say N.
++
++config MMC_DW_OET213H
++	tristate "Experimental OET-213H MMC host"
++	select CRC32
++	depends on MMC_DW_PLTFM && OF && PINCTRL
++	help
++	  Unqualified OET adapter; requires explicit clocks, reset, pins and phases.
++	  The diagnostic device tree keeps physical MMC absent.
+diff --git a/drivers/mmc/host/Makefile b/drivers/mmc/host/Makefile
+index ee412e6b8..d9ef67853 100644
+--- a/drivers/mmc/host/Makefile
++++ b/drivers/mmc/host/Makefile
+@@ -115,3 +115,6 @@ endif
+ 
+ obj-$(CONFIG_MMC_SDHCI_XENON)	+= sdhci-xenon-driver.o
+ sdhci-xenon-driver-y		+= sdhci-xenon.o sdhci-xenon-phy.o
++
++obj-$(CONFIG_MMC_DW_OET213H) += oet213h-mmc.o
++oet213h-mmc-y := hi3516dv300-mmc.o hi3516dv300-mmc-platform.o
+diff --git a/drivers/mmc/host/hi3516dv300-mmc-platform.c b/drivers/mmc/host/hi3516dv300-mmc-platform.c
+new file mode 100644
+index 000000000..c6dfa41ea
+--- /dev/null
++++ b/drivers/mmc/host/hi3516dv300-mmc-platform.c
+@@ -0,0 +1,688 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/* Experimental OET adapter. No active board DT node advertises this binding. */
++#include <linux/clk.h>
++#include <linux/crc32.h>
++#include <linux/ktime.h>
++#include <linux/mmc/mmc.h>
++#include <linux/pm_runtime.h>
++#include <linux/delay.h>
++#include <linux/reset.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/mmc/host.h>
++#include <linux/module.h>
++#include <linux/of_address.h>
++#include <linux/panic.h>
++#include <linux/pinctrl/consumer.h>
++#include <linux/platform_device.h>
++#include <linux/property.h>
++#include <linux/slab.h>
++#include "dw_mmc.h"
++#include "dw_mmc-pltfm.h"
++#include "hi3516dv300-mmc.h"
++#include "hi3516dv300-tuning.h"
++#include "hi3516dv300-mmc-policy.h"
++#include "../core/core.h"
++
++struct oet_mmc_read_diagnostic {
++ struct oet_mmc_boot_flow flow;
++ struct oet_mmc_read_window window;
++ u32 cid[4], csd[4], observed_cid[4], sectors;
++ unsigned int metadata_attempts, token;
++ ktime_t ocr_started;
++ struct mmc_request *pending;
++ void *buffer;
++ bool checking_status;
++};
++
++struct oet_mmc_pad_check {
++	void __iomem *regs;
++	u32 init[6], legacy[6], hs[6];
++};
++
++struct oet_mmc_ios_config {
++	struct oet_mmc_read_diagnostic *diagnostic;
++	struct oet_mmc_pad_check *pad_check;
++	struct pinctrl *pins;
++	struct pinctrl_state *init, *legacy, *hs;
++	u32 legacy_phase[2], hs_phase[2];
++	bool highspeed, enumerate, quiesced, qualify_pads;
++};
++
++static int oet_read_phase(struct device *dev, const char *name, u32 *phase)
++{
++	unsigned int word;
++	int ret;
++
++	if (device_property_count_u32(dev, name) != 2)
++		return -EINVAL;
++	ret = device_property_read_u32_array(dev, name, phase, 2);
++	if (ret)
++		return ret;
++	return oet_mmc_phase_word(0, phase[0], phase[1], &word) ? -EINVAL : 0;
++}
++
++/* OBSERVED bank: six acquired pad words at 0x10ff0000 + 4*n. The pinctrl
++ * provider retains exclusive write ownership. This alias is only read below;
++ * it does not request the provider's region or add a second write interface.
++ */
++static int oet_mmc_parse_pad_check(struct device *dev,
++				struct oet_mmc_ios_config *cfg)
++{
++	struct device_node *np;
++	struct resource res;
++	struct oet_mmc_pad_check *check;
++	const char *names[] = { "uniview,pads-init", "uniview,pads-legacy",
++				"uniview,pads-hs" };
++	u32 *values[3], width, mask;
++	unsigned int i, j;
++	int ret;
++
++	np = of_parse_phandle(dev->of_node, "uniview,pad-readback", 0);
++	if (!np)
++		return -EINVAL;
++	ret = -EINVAL;
++	if (!of_device_is_available(np) ||
++	    !of_device_is_compatible(np, "pinctrl-single") ||
++	    of_property_read_bool(np, "pinctrl-single,bit-per-mux") ||
++	    of_property_read_u32(np, "pinctrl-single,register-width", &width) ||
++	    width != 32 ||
++	    of_property_read_u32(np, "pinctrl-single,function-mask", &mask) ||
++	    mask != 0x7f0 || of_address_to_resource(np, 0, &res) ||
++	    res.start != 0x10ff0000 || res.end < res.start ||
++	    resource_size(&res) < 24)
++		goto put_node;
++	check = devm_kzalloc(dev, sizeof(*check), GFP_KERNEL);
++	if (!check) {
++		ret = -ENOMEM;
++		goto put_node;
++	}
++	values[0] = check->init;
++	values[1] = check->legacy;
++	values[2] = check->hs;
++	for (i = 0; i < (cfg->highspeed ? 3 : 2); ++i) {
++		if (device_property_count_u32(dev, names[i]) != 6)
++			goto put_node;
++		ret = device_property_read_u32_array(dev, names[i], values[i], 6);
++		if (ret)
++			goto put_node;
++		ret = -EINVAL;
++		for (j = 0; j < 6; ++j)
++			if (values[i][j] & ~0x7f0U)
++				goto put_node;
++	}
++	check->regs = devm_ioremap(dev, res.start, 24);
++	if (!check->regs) {
++		ret = -ENOMEM;
++		goto put_node;
++	}
++	cfg->pad_check = check;
++	ret = 0;
++put_node:
++	of_node_put(np);
++	return ret;
++}
++
++/* Always read, including when pinctrl_select_state returned a cached success.
++ * Expected values come from the reviewed board profile, not timing guesses.
++ */
++static int oet_mmc_verify_pads(struct oet_mmc_ios_config *cfg,
++			       struct pinctrl_state *state)
++{
++	struct oet_mmc_pad_check *check = cfg->pad_check;
++	const u32 *expected;
++	unsigned int i;
++
++	if (!check || !check->regs)
++		return -EINVAL;
++	if (state == cfg->init)
++		expected = check->init;
++	else if (state == cfg->legacy)
++		expected = check->legacy;
++	else if (cfg->highspeed && state == cfg->hs)
++		expected = check->hs;
++	else
++		return -EINVAL;
++	for (i = 0; i < 6; ++i)
++		if ((readl(check->regs + i * 4) & 0x7f0) != expected[i])
++			return -EIO;
++	return 0;
++}
++
++static int oet_mmc_parse_diagnostic(struct device *dev,
++		struct oet_mmc_ios_config *cfg, u32 maximum)
++{
++	struct oet_mmc_read_diagnostic *d;
++
++	if (!device_property_read_bool(dev, "uniview,diagnostic-read"))
++		return 0;
++	if (cfg->enumerate || cfg->qualify_pads || maximum != 400000 ||
++	    device_property_read_bool(dev, "cap-mmc-highspeed"))
++		return -EINVAL;
++	d = devm_kzalloc(dev, sizeof(*d), GFP_KERNEL);
++	if (!d)
++		return -ENOMEM;
++	if (device_property_count_u32(dev, "uniview,expected-cid") != 4 ||
++	    device_property_count_u32(dev, "uniview,expected-csd") != 4 ||
++	    device_property_read_u32_array(dev, "uniview,expected-cid", d->cid, 4) ||
++	    device_property_read_u32_array(dev, "uniview,expected-csd", d->csd, 4) ||
++	    !oet_mmc_cid_matches(d->cid, d->cid) ||
++	    !oet_mmc_cid_matches(d->csd, d->csd) ||
++	    device_property_read_u32(dev, "uniview,expected-sectors", &d->sectors) ||
++	    d->sectors != 7733248 ||
++	    device_property_read_u32(dev, "uniview,read-first-sector", &d->window.first_sector) ||
++	    device_property_read_u32(dev, "uniview,read-sector-count", &d->window.sector_count) ||
++	    !d->window.sector_count || d->window.sector_count > 16 ||
++	    d->window.first_sector >= d->sectors ||
++	    d->window.sector_count > d->sectors - d->window.first_sector)
++		return -EINVAL;
++	d->window.remaining_requests = d->window.sector_count;
++	d->metadata_attempts = 1;
++	d->flow.cmd1_remaining = 250;
++	cfg->diagnostic = d;
++	return 0;
++}
++
++static unsigned int oet_mmc_diag_elapsed(struct oet_mmc_read_diagnostic *d)
++{
++	s64 elapsed;
++
++	if (!d->ocr_started)
++		return 0;
++	elapsed = ktime_ms_delta(ktime_get(), d->ocr_started);
++	return elapsed < 0 || elapsed > 1000 ? 1000 : (unsigned int)elapsed;
++}
++
++static int oet_mmc_diagnostic_request(struct dw_mci *host, struct mmc_request *mrq)
++{
++	struct oet_mmc_ios_config *cfg = host->priv;
++	struct oet_mmc_read_diagnostic *d = cfg->diagnostic;
++	struct mmc_ios *ios = &host->mmc->ios;
++	struct oet_mmc_read_shape r = {};
++
++	if (!d || d->pending != mrq || !mrq->cmd ||
++	    ios->clock != 400000 || host->mmc->actual_clock != 400000 ||
++	    ios->bus_width != MMC_BUS_WIDTH_1 || ios->timing != MMC_TIMING_LEGACY ||
++	    ios->vdd != 21 || ios->power_mode != MMC_POWER_ON ||
++	    ios->signal_voltage != MMC_SIGNAL_VOLTAGE_330)
++		return -EPERM;
++	r.opcode = mrq->cmd->opcode;
++	r.argument = mrq->cmd->arg;
++	r.command_flags = mrq->cmd->flags;
++	r.has_sbc = !!mrq->sbc;
++	r.has_stop = !!mrq->stop;
++	if (mrq->data) {
++		if (!mrq->data->sg || mrq->data->sg_len != 1 ||
++		    sg_virt(mrq->data->sg) != d->buffer)
++			return -EPERM;
++		r.data_flags = mrq->data->flags;
++		r.block_bytes = mrq->data->blksz;
++		r.blocks = mrq->data->blocks;
++		r.sg_entries = mrq->data->sg_len;
++		r.sg_bytes = mrq->data->sg->length;
++	}
++	if (d->flow.stage < OET_MMC_BOOT_METADATA) {
++		d->token = oet_mmc_admit_boot_command(&d->flow, &r, oet_mmc_diag_elapsed(d));
++		return d->token ? 0 : -EPERM;
++	}
++	if (d->flow.stage != OET_MMC_BOOT_METADATA)
++		return -EPERM;
++	if (d->checking_status)
++		return !mrq->data && !r.has_sbc && !r.has_stop && r.opcode == 13 &&
++		       r.argument == 0x10000 && r.command_flags == 0x195 ? 0 : -EPERM;
++	if (!d->window.card_sectors)
++		return oet_mmc_admit_bootstrap_ext_csd(d->cid, d->observed_cid,
++			&d->metadata_attempts, &r) ? 0 : -EPERM;
++	return r.opcode == 17 && oet_mmc_admit_initial_read(&d->window, &r) ? 0 : -EPERM;
++}
++
++static int oet_mmc_diag_command(struct dw_mci *host, u32 opcode, u32 argument,
++		u32 flags, bool data_read, u32 *response)
++{
++	struct oet_mmc_ios_config *cfg = host->priv;
++	struct oet_mmc_read_diagnostic *d = cfg->diagnostic;
++	struct mmc_command cmd = { .opcode = opcode, .arg = argument, .flags = flags };
++	struct mmc_request mrq = { .cmd = &cmd };
++	struct mmc_data data = {};
++	struct scatterlist sg;
++	bool boot = d->flow.stage < OET_MMC_BOOT_METADATA;
++	int ret;
++
++	if (data_read) {
++		memset(d->buffer, 0, 512);
++		sg_init_one(&sg, d->buffer, 512);
++		data.blksz = 512;
++		data.blocks = 1;
++		data.flags = MMC_DATA_READ;
++		data.timeout_ns = 1000000000;
++		data.sg = &sg;
++		data.sg_len = 1;
++		mrq.data = &data;
++	}
++	d->pending = &mrq;
++	d->token = 0;
++	ret = dw_mci_submit_unregistered_request(host, &mrq, 2000);
++	d->pending = NULL;
++	if (ret)
++		return ret;
++	if (boot) {
++		if (!oet_mmc_complete_boot_command(&d->flow, d->token, 0, cmd.resp,
++				d->cid, d->csd, oet_mmc_diag_elapsed(d)))
++			return -EPROTO;
++	} else if ((cmd.resp[0] & 0xffffa0e0U) ||
++		   (d->checking_status && !mmc_ready_for_data(cmd.resp[0]))) {
++		return -EPROTO;
++	}
++	if (response)
++		memcpy(response, cmd.resp, sizeof(cmd.resp));
++	return 0;
++}
++
++static int oet_mmc_run_diagnostic(struct dw_mci *host)
++{
++	static const u32 opcodes[] = {0, 1, 2, 3, 9, 7, 13};
++	static const u32 flags[] = {0xc0, 0xe1, 7, 0x15, 7, 0x15, 0x195};
++	struct oet_mmc_ios_config *cfg = host->priv;
++	struct oet_mmc_read_diagnostic *d = cfg->diagnostic;
++	struct mmc_host *mmc = host->mmc;
++	unsigned int stage, i;
++	u32 response[4], argument;
++	int ret, finish;
++
++	cfg->quiesced = false;
++	if (!d || pm_runtime_enabled(host->dev) || !IS_ERR(mmc->supply.vmmc) ||
++	    !IS_ERR(mmc->supply.vqmmc) || mmc->f_min > 400000 || mmc->f_max < 400000)
++		return -EOPNOTSUPP;
++	d->buffer = kzalloc(512, GFP_KERNEL);
++	if (!d->buffer)
++		return -ENOMEM;
++	mmc_claim_host(mmc);
++	mmc->f_init = 400000;
++	mmc->ios = (struct mmc_ios) {
++		.clock = 0, .vdd = 21, .bus_mode = MMC_BUSMODE_OPENDRAIN,
++		.chip_select = MMC_CS_HIGH, .power_mode = MMC_POWER_UP,
++		.bus_width = MMC_BUS_WIDTH_1, .timing = MMC_TIMING_LEGACY,
++		.signal_voltage = MMC_SIGNAL_VOLTAGE_330, .power_delay_ms = 10,
++	};
++	mmc->ops->set_ios(mmc, &mmc->ios);
++	ret = host->ios_error;
++	if (ret)
++		goto done;
++	ret = mmc->ops->start_signal_voltage_switch(mmc, &mmc->ios);
++	if (ret)
++		goto done;
++	mmc_delay(10);
++	mmc->ios.power_mode = MMC_POWER_ON;
++	mmc->ios.clock = 400000;
++	mmc->ops->set_ios(mmc, &mmc->ios);
++	ret = host->ios_error;
++	if (ret)
++		goto done;
++	mmc_delay(10);
++	while (d->flow.stage < OET_MMC_BOOT_METADATA) {
++		stage = d->flow.stage;
++		if (stage == OET_MMC_BOOT_OCR && !d->ocr_started)
++			d->ocr_started = ktime_get();
++		argument = stage == OET_MMC_BOOT_OCR ? 0x40300000 :
++			   stage >= OET_MMC_BOOT_RCA ? 0x10000 : 0;
++		ret = oet_mmc_diag_command(host, opcodes[stage], argument, flags[stage], false, response);
++		if (ret)
++			goto done;
++		if (stage == OET_MMC_BOOT_CID)
++			memcpy(d->observed_cid, response, sizeof(response));
++		if (stage == OET_MMC_BOOT_IDLE || stage == OET_MMC_BOOT_RCA) {
++			mmc_delay(1);
++			if (stage == OET_MMC_BOOT_IDLE)
++				mmc->ios.chip_select = MMC_CS_DONTCARE;
++			else
++				mmc->ios.bus_mode = MMC_BUSMODE_PUSHPULL;
++			mmc->ops->set_ios(mmc, &mmc->ios);
++			ret = host->ios_error;
++			if (ret)
++				goto done;
++		}
++		if (d->flow.stage == OET_MMC_BOOT_OCR)
++			usleep_range(4000, 5000);
++	}
++	ret = oet_mmc_diag_command(host, 8, 0, 0xb5, true, NULL);
++	if (ret)
++		goto done;
++	if (!oet_mmc_bind_read_window(&d->window, d->cid, d->observed_cid,
++			d->flow.ocr, d->buffer, 512, d->sectors)) {
++		ret = -EPROTO;
++		goto done;
++	}
++	for (i = 0; i < d->window.sector_count; ++i) {
++		ret = oet_mmc_diag_command(host, 17, d->window.first_sector + i, 0xb5, true, NULL);
++		if (ret)
++			goto done;
++		dev_info(host->dev, "OET_MMC_READ sector=%u crc32=%08x\n",
++			 d->window.first_sector + i, crc32_le(~0U, d->buffer, 512) ^ ~0U);
++	}
++	d->checking_status = true;
++	ret = oet_mmc_diag_command(host, 13, 0x10000, 0x195, false, NULL);
++	d->checking_status = false;
++done:
++	finish = dw_mci_finish_unregistered_host(host);
++	if (finish)
++		panic("OET_MMC_DIAGNOSTIC_UNSAFE_EXIT request=%d finish=%d", ret, finish);
++	cfg->quiesced = true;
++	mmc_release_host(mmc);
++	kfree(d->buffer);
++	d->buffer = NULL;
++	if (!ret)
++		dev_info(host->dev, "OET_MMC_READ_DIAGNOSTIC_PASS sectors=%u\n", d->window.sector_count);
++	return ret ? ret : -ECANCELED;
++}
++
++static int oet_mmc_parse(struct dw_mci *host)
++{
++	struct device *dev = host->dev;
++	struct oet_mmc_ios_config *cfg;
++	static const char *const unsupported[] = {
++		"mmc-hs200-1_8v", "mmc-hs200-1_2v", "mmc-hs400-1_8v",
++		"mmc-hs400-1_2v", "mmc-ddr-1_8v", "mmc-ddr-1_2v",
++		"cap-mmc-hw-reset", "full-pwr-cycle"
++	};
++	u32 width, maximum;
++	struct clk *ciu;
++	unsigned int i;
++	int ret;
++
++	/* No guessed clock/pad defaults; reject the old vendor DT unchanged. */
++	if (host->fifo_depth != 256 || !host->rstc ||
++	    device_property_read_u32(dev, "bus-width", &width) || width != 4 ||
++	    device_property_read_u32(dev, "max-frequency", &maximum) ||
++	    !maximum || maximum > 52000000 ||
++	    !device_property_read_bool(dev, "non-removable") ||
++	    !device_property_read_bool(dev, "no-sd") ||
++	    !device_property_read_bool(dev, "no-sdio"))
++		return -EINVAL;
++	for (i = 0; i < ARRAY_SIZE(unsupported); ++i)
++		if (device_property_present(dev, unsupported[i]))
++			return -EOPNOTSUPP;
++	ciu = devm_clk_get(dev, "ciu");
++	if (IS_ERR(ciu))
++		return dev_err_probe(dev, PTR_ERR(ciu),
++				     "explicit ciu clock required\n");
++	cfg = devm_kzalloc(dev, sizeof(*cfg), GFP_KERNEL);
++	if (!cfg)
++		return -ENOMEM;
++	cfg->enumerate = device_property_read_bool(dev, "uniview,allow-card-enumeration");
++	cfg->qualify_pads = device_property_read_bool(dev, "uniview,qualify-low-speed-pads");
++	if (cfg->qualify_pads && (cfg->enumerate || maximum != 400000 ||
++	    device_property_read_bool(dev, "cap-mmc-highspeed")))
++		return -EINVAL;
++	ret = oet_mmc_parse_diagnostic(dev, cfg, maximum);
++	if (ret)
++		return ret;
++	if (!cfg->enumerate && !cfg->qualify_pads && !cfg->diagnostic) {
++		host->priv = cfg;
++		return 0;
++	}
++	cfg->highspeed = device_property_read_bool(dev, "cap-mmc-highspeed");
++	ret = oet_read_phase(dev, "clk-phase-legacy", cfg->legacy_phase);
++	if (ret)
++		return ret;
++	if (cfg->highspeed) {
++		ret = oet_read_phase(dev, "clk-phase-mmc-hs", cfg->hs_phase);
++		if (ret)
++			return ret;
++	}
++	cfg->pins = devm_pinctrl_get(dev);
++	if (IS_ERR(cfg->pins))
++		return PTR_ERR(cfg->pins);
++	cfg->init = pinctrl_lookup_state(cfg->pins, "mmc-init");
++	cfg->legacy = pinctrl_lookup_state(cfg->pins, "mmc-legacy");
++	if (IS_ERR(cfg->init))
++		return PTR_ERR(cfg->init);
++	if (IS_ERR(cfg->legacy))
++		return PTR_ERR(cfg->legacy);
++	if (cfg->highspeed) {
++		cfg->hs = pinctrl_lookup_state(cfg->pins, "mmc-hs");
++		if (IS_ERR(cfg->hs))
++			return PTR_ERR(cfg->hs);
++	}
++	ret = oet_mmc_parse_pad_check(dev, cfg);
++	if (ret)
++		return ret;
++	host->priv = cfg;
++	return 0;
++}
++
++static int oet_mmc_checked_ios(struct dw_mci *host, struct mmc_ios *ios)
++{
++	struct oet_mmc_ios_config *cfg = host->priv;
++	struct pinctrl_state *state;
++	u32 *phase, value;
++	int ret;
++
++	/* Let common core shutdown run; no phase change needed when clock is off. */
++	if (ios->power_mode == MMC_POWER_OFF || !ios->clock)
++		return 0;
++	if (ios->timing == MMC_TIMING_LEGACY) {
++		state = ios->clock <= 400000 ? cfg->init : cfg->legacy;
++		phase = cfg->legacy_phase;
++	} else if (ios->timing == MMC_TIMING_MMC_HS && cfg->highspeed) {
++		state = cfg->hs;
++		phase = cfg->hs_phase;
++	} else {
++		return -EOPNOTSUPP;
++	}
++	/* Core ownership is required. Do not stop an active transfer. */
++	/* using_dma records the previous transfer and is not cleared at completion. */
++	if (host->mrq || host->cmd || host->data || host->state != STATE_IDLE ||
++	    (mci_readl(host, STATUS) & 0x6f0) ||
++	    (mci_readl(host, IDSTS) & GENMASK(16, 13)))
++		return -EBUSY;
++	if (mci_readl(host, BMOD) & BIT(7)) {
++		if (!host->dma_ops || !host->dma_ops->stop)
++			return -EBUSY;
++		host->dma_ops->stop(host);
++	}
++	ret = readl_poll_timeout(host->regs + SDMMC_CTRL, value, !(value & 7), 10, 500000);
++	if (ret)
++		return ret;
++	ret = readl_poll_timeout(host->regs + SDMMC_BMOD, value, !(value & (BIT(0) | BIT(7))), 10, 500000);
++	if (ret)
++		return ret;
++	ret = oet_dv300_mmc_prepare(host);
++	if (ret)
++		return ret;
++	ret = pinctrl_select_state(cfg->pins, state);
++	if (ret)
++		return ret;
++	ret = oet_mmc_verify_pads(cfg, state);
++	if (ret)
++		return ret;
++	return oet_dv300_mmc_set_phase(host, phase[0], phase[1]);
++}
++
++/* First enumeration stage only. High-speed/live voltage switching remains
++ * unqualified; never fall through to the generic non330 => 1.8 V behavior.
++ * The checked-IOS core latches any failure, including a pinctrl error.
++ */
++static int oet_mmc_switch_voltage(struct dw_mci *host, struct mmc_ios *ios)
++{
++	struct oet_mmc_ios_config *cfg = host->priv;
++	int ret;
++
++	if (!cfg || (!cfg->enumerate && !cfg->diagnostic) ||
++	    ios->signal_voltage != MMC_SIGNAL_VOLTAGE_330 ||
++	    ios->power_mode != MMC_POWER_UP || ios->clock ||
++	    ios->timing != MMC_TIMING_LEGACY || host->mmc->f_init != 400000)
++		return -EOPNOTSUPP;
++	/* No independent board VQMMC provider has been identified. Refuse
++	 * silently ignoring a newly supplied regulator or guessing its use.
++	 */
++	if (!IS_ERR(host->mmc->supply.vqmmc))
++		return -EOPNOTSUPP;
++	if (host->mrq || host->cmd || host->data || host->state != STATE_IDLE)
++		return -EBUSY;
++	ret = oet_dv300_mmc_initial_voltage(host);
++	if (ret)
++		return ret;
++	ret = pinctrl_select_state(cfg->pins, cfg->init);
++	if (ret)
++		return ret;
++	return oet_mmc_verify_pads(cfg, cfg->init);
++}
++
++/* OBSERVED source: public HIMCI himci_sys_ctrl_init holds CRG reset for
++ * 100 us. This follows that sequence, not a documented silicon minimum.
++ * Physical timing and post-reset state still require qualification.
++ */
++static int oet_mmc_reset(struct dw_mci *host)
++{
++	int ret;
++
++	if (!host->rstc)
++		return -EINVAL;
++	/* Require readable request state before changing it. Status is not
++	 * proof of reset completion; controller idle is checked separately.
++	 */
++	ret = reset_control_status(host->rstc);
++	if (ret < 0)
++		return ret;
++	ret = reset_control_assert(host->rstc);
++	if (ret)
++		return ret;
++	ret = reset_control_status(host->rstc);
++	if (ret <= 0)
++		return ret < 0 ? ret : -EIO;
++	udelay(100);
++	ret = reset_control_deassert(host->rstc);
++	if (ret)
++		return ret;
++	ret = reset_control_status(host->rstc);
++	return ret < 0 ? ret : (ret ? -EIO : 0);
++}
++
++/* Isolated probe experiment, before DMA setup or MMC host registration.
++ * No mmc_host/IOS API is used here. No card clock enable or card command.
++ * Success reports register programming, never electrical qualification.
++ */
++static int oet_mmc_qualify_pads(struct dw_mci *host)
++{
++	struct oet_mmc_ios_config *cfg = host->priv;
++	struct oet_mmc_pad_check *check = cfg->pad_check;
++	u32 before[6], after;
++	unsigned int i;
++	int ret;
++
++	if (!check || !check->regs || cfg->enumerate)
++		return -EINVAL;
++	if (mci_readl(host, CLKENA) & BIT(0))
++		return -EBUSY;
++	for (i = 0; i < 6; ++i)
++		before[i] = readl(check->regs + i * 4);
++	ret = oet_dv300_mmc_initial_voltage(host);
++	if (ret)
++		return ret;
++	ret = pinctrl_select_state(cfg->pins, cfg->init);
++	if (ret)
++		return ret;
++	ret = oet_mmc_verify_pads(cfg, cfg->init);
++	if (ret)
++		return ret;
++	for (i = 0; i < 6; ++i) {
++		after = readl(check->regs + i * 4);
++		if (after != ((before[i] & ~0x7f0U) | check->init[i]))
++			return -EIO;
++		dev_info(host->dev, "OET_MMC_PAD_WORD index=%u before=%08x after=%08x\n",
++			 i, before[i], after);
++	}
++	if (mci_readl(host, CLKENA) & BIT(0))
++		return -EBUSY;
++	ret = oet_dv300_mmc_set_phase(host, cfg->legacy_phase[0], cfg->legacy_phase[1]);
++	if (ret)
++		return ret;
++	return (mci_readl(host, CLKENA) & BIT(0)) ? -EBUSY : 0;
++}
++
++static int oet_mmc_init(struct dw_mci *host)
++{
++	struct oet_mmc_ios_config *cfg = host->priv;
++	int ret;
++
++	cfg->quiesced = false;
++	ret = oet_dv300_mmc_prepare(host);
++	if (ret)
++		return ret;
++	if (!cfg->enumerate && !cfg->diagnostic) {
++		if (cfg->qualify_pads) {
++			ret = oet_mmc_qualify_pads(host);
++			if (ret)
++				return ret;
++		}
++		ret = oet_dv300_mmc_quiesce(host);
++		if (ret)
++			return ret;
++		cfg->quiesced = true;
++		if (cfg->qualify_pads)
++			dev_info(host->dev, "OET_MMC_PAD_REVIEW_PASS sample=%u drive=%u\n",
++				 cfg->legacy_phase[0], cfg->legacy_phase[1]);
++		else
++			dev_info(host->dev, "OET_MMC_CONTROLLER_ONLY_PASS fifo_depth=%u\n",
++				 host->fifo_depth);
++		/* The core unwinds clocks before DMA init or mmc_add_host. This
++		 * is an intentional diagnostic exit, not a working card driver.
++		 */
++		return -ECANCELED;
++	}
++	return 0;
++}
++
++/* Diagnostic policy: stop before unqualified clock cleanup. This does not
++ * stop inherited DMA or claim physical recovery. See ADR0001. The candidate
++ * uses panic timeout0; a fresh stock boot is required after investigation.
++ */
++static void oet_mmc_abort_probe(struct dw_mci *host, int error)
++{
++	struct oet_mmc_ios_config *cfg = host->priv;
++
++	if (!cfg->enumerate && !cfg->quiesced)
++		panic("OET_MMC_UNSAFE_CLOCK_STOP error=%d; controller state unqualified",
++		      error);
++}
++
++static const struct dw_mci_drv_data oet_mmc_data = {
++	.parse_dt = oet_mmc_parse,
++	.abort_probe = oet_mmc_abort_probe,
++	.reset_checked = oet_mmc_reset,
++	.init = oet_mmc_init,
++	.set_ios_checked = oet_mmc_checked_ios,
++	.switch_voltage = oet_mmc_switch_voltage,
++};
++
++static const struct dw_mci_drv_data oet_mmc_diagnostic_data = {
++ .parse_dt = oet_mmc_parse,
++ .abort_probe = oet_mmc_abort_probe,
++ .reset_checked = oet_mmc_reset,
++ .init = oet_mmc_init,
++ .set_ios_checked = oet_mmc_checked_ios,
++ .switch_voltage = oet_mmc_switch_voltage,
++ .request_checked = oet_mmc_diagnostic_request,
++ .run_unregistered = oet_mmc_run_diagnostic,
++};
++
++static int oet_mmc_probe(struct platform_device *pdev)
++{
++	return dw_mci_pltfm_register(pdev,
++		device_property_read_bool(&pdev->dev, "uniview,diagnostic-read") ?
++		&oet_mmc_diagnostic_data : &oet_mmc_data);
++}
++
++static const struct of_device_id oet_mmc_match[] = {
++	{ .compatible = "uniview,oet213h-dw-mshc-experimental" },
++	{}
++};
++MODULE_DEVICE_TABLE(of, oet_mmc_match);
++static struct platform_driver oet_mmc_driver = {
++	.probe = oet_mmc_probe,
++	.remove = dw_mci_pltfm_remove,
++	.driver = { .name = "oet213h-mmc-experimental", .of_match_table = oet_mmc_match },
++};
++module_platform_driver(oet_mmc_driver);
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("Experimental OET-213H MMC adapter; clock/pad/transfer qualification pending");
+diff --git a/drivers/mmc/host/hi3516dv300-mmc-policy.h b/drivers/mmc/host/hi3516dv300-mmc-policy.h
+new file mode 100644
+index 000000000..93afc5124
+--- /dev/null
++++ b/drivers/mmc/host/hi3516dv300-mmc-policy.h
+@@ -0,0 +1,283 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef OET_HI3516DV300_MMC_POLICY_H
++#define OET_HI3516DV300_MMC_POLICY_H
++
++/* Pure CMD6 argument policy for the first 400kHz diagnostic, NOT production.
++ * OBSERVED source: pinned mmc.c/mmc_ops.c initial legacy path; captured EXT_CSD
++ * rev7/structure2/type57/partition38 and power-class26_360=22. See docs/06.
++ * Caller must supply a freshly read, identity-bound EXT_CSD and current host
++ * state, and separately gate opcode, data direction, response flags, lifecycle,
++ * retries and all other commands. This helper grants no hardware authorization.
++ * Return1 admits only the argument; return0 denies. No MMIO or card access.
++ */
++static inline int oet_mmc_initial_switch_allowed(unsigned int argument,
++        const unsigned char *ext, unsigned int ext_bytes,
++        unsigned int clock_hz, unsigned int vdd_index,
++        unsigned int width_bits, unsigned int legacy_timing)
++{
++    unsigned int index, value;
++
++    if (!ext || ext_bytes != 512 || clock_hz != 400000 || vdd_index != 21 ||
++        (width_bits != 1 && width_bits != 4) || legacy_timing != 1)
++        return 0;
++    /* Exact acquired diagnostic profile. A changed card/profile needs review.
++     * PART_CONFIG writes are unnecessary for its already-selected user area.
++     */
++    if (ext[192] != 7 || ext[194] != 2 || ext[196] != 0x57 || ext[179] != 0x38)
++        return 0;
++    /* WRITE_BYTE access3, normal command set1, all reserved argument bits0.
++     * RMW/switch-command-set forms never inherit this byte-write admission.
++     */
++    if ((argument & 0xff0000ffU) != 0x03000001U)
++        return 0;
++    index = (argument >> 16) & 0xff;
++    value = (argument >> 8) & 0xff;
++    switch (index) {
++    case 175: /* ERASE_GROUP_DEF; core documents reset/power-off loss. */
++        return value == 1;
++    case 34: /* POWER_ON notification only; shutdown values are not covered. */
++        return value == 1;
++    case 183: /* Four-bit SDR selection or one-bit verification fallback. */
++        return value == 0 || value == 1;
++    case 187: /* <=26MHz, VDD21, four-bit power class from acquired table. */
++        return width_bits == 4 && ext[203] == 0x22 && value == 2;
++    case 161: /* HPI management only if advertised; quirks may disable its use. */
++        return (ext[503] & 1) && value == 1;
++    case 33: /* CACHE_CTRL only if a nonzero cache capacity was reported. */
++        return (ext[249] || ext[250] || ext[251] || ext[252]) && value == 1;
++    default:
++        /* Includes PART_CONFIG, boot/write-protect, reset-function, sanitize,
++         * cache flush, HS_TIMING and any unreviewed field/value.
++         */
++        return 0;
++    }
++}
++
++/* Source-shaped data request, copied/validated by a future kernel adapter.
++ * OBSERVED pinned core.h/mmc_ops.c: R1|SPI_R1|ADTC=0xb5, READ=0x200.
++ * The SPI response annotation is present even on this native host; it does
++ * not authorize SPI operations. Only EXT_CSD and single-sector user reads.
++ */
++struct oet_mmc_read_shape {
++    unsigned int opcode, argument, command_flags, data_flags;
++    unsigned int block_bytes, blocks, sg_entries, sg_bytes;
++    unsigned int has_sbc, has_stop;
++};
++
++struct oet_mmc_read_window {
++    unsigned int first_sector, sector_count, card_sectors;
++    unsigned int remaining_requests;
++};
++
++static inline int oet_mmc_single_read_shape(const struct oet_mmc_read_shape *r)
++{
++    return r && r->command_flags == 0xb5 && r->data_flags == 0x200 &&
++           r->block_bytes == 512 && r->blocks == 1 && r->sg_entries == 1 &&
++           r->sg_bytes == 512 && !r->has_sbc && !r->has_stop;
++}
++
++static inline int oet_mmc_cid_matches(const unsigned int *expected,
++                                     const unsigned int *observed)
++{
++    unsigned int any = 0, i;
++    if (!expected || !observed)
++        return 0;
++    for (i = 0; i < 4; ++i) {
++        if (expected[i] != observed[i])
++            return 0;
++        any |= expected[i];
++    }
++    return any != 0;
++}
++
++/* Metadata bootstrap only, after fresh CID matching and card selection.
++ * Allows one EXT_CSD attempt per token; never admits CMD17 or CMD6. The caller
++ * owns a separate <=64-attempt budget and validates response/data completion.
++ * Capacity is not yet known and no user-sector window is implied.
++ */
++static inline int oet_mmc_admit_bootstrap_ext_csd(const unsigned int *expected_cid,
++        const unsigned int *observed_cid, unsigned int *remaining_attempts,
++        const struct oet_mmc_read_shape *request)
++{
++    if (!remaining_attempts || !*remaining_attempts || *remaining_attempts > 64 ||
++        !oet_mmc_cid_matches(expected_cid, observed_cid) ||
++        !oet_mmc_single_read_shape(request) || request->opcode != 8 ||
++        request->argument)
++        return 0;
++    --*remaining_attempts;
++    return 1;
++}
++
++/* DERIVED diagnostic limits: <=16 sectors in the reviewed user-area window,
++ * <=64 admitted data requests including retries/EXT_CSD reads. No successful
++ * completion is inferred. Caller owns/serializes the budget and must establish
++ * card identity, block addressing, selected user partition and lifecycle stage.
++ * Rejected requests leave the budget unchanged; admitted attempts consume one.
++ */
++static inline int oet_mmc_admit_initial_read(struct oet_mmc_read_window *window,
++                                            const struct oet_mmc_read_shape *request)
++{
++    if (!window || !request || !window->remaining_requests ||
++        window->remaining_requests > 64 || !window->sector_count ||
++        window->sector_count > 16 || window->first_sector >= window->card_sectors ||
++        window->sector_count > window->card_sectors - window->first_sector)
++        return 0;
++    if (!oet_mmc_single_read_shape(request))
++        return 0;
++    if (request->opcode == 8) {
++        if (request->argument)
++            return 0;
++    } else if (request->opcode == 17) {
++        if (request->argument < window->first_sector ||
++            request->argument - window->first_sector >= window->sector_count)
++            return 0;
++    } else {
++        return 0;
++    }
++    --window->remaining_requests;
++    return 1;
++}
++/* Bind an unused read window to fresh card metadata. Expected CID/capacity
++ * come from reviewed private evidence, never a model-name match. CID words
++ * use the same numeric order as native mmc_command.resp[0..3]. This compares
++ * identity; it is not cryptographic authentication or proof of capture freshness.
++ * OBSERVED pinned mmc.c: EXT_CSD SEC_CNT[212..215] is little endian.
++ * DOCUMENTED by pinned MMC headers/core: OCR bit31 ready, bit30 sector mode,
++ * bit21 the selected 3.3-3.4V OCR range. This is not a rail measurement.
++ * Caller owns initialization/selection, current bus state and fresh responses.
++ * Existing bound windows cannot be rebound; failures do not mutate state.
++ */
++static inline int oet_mmc_bind_read_window(struct oet_mmc_read_window *window,
++        const unsigned int *expected_cid, const unsigned int *observed_cid,
++        unsigned int ocr, const unsigned char *ext, unsigned int ext_bytes,
++        unsigned int expected_sectors)
++{
++    unsigned int sectors;
++
++    if (!window || !expected_cid || !observed_cid || !ext || ext_bytes != 512 ||
++        window->card_sectors || !window->remaining_requests ||
++        window->remaining_requests > 64 || !window->sector_count ||
++        window->sector_count > 16 || !expected_sectors)
++        return 0;
++    if (!oet_mmc_cid_matches(expected_cid, observed_cid) ||
++        (ocr & 0xc0200000U) != 0xc0200000U)
++        return 0;
++    /* Exact reviewed card profile and user-area partition access0. No switch
++     * command is authorized to fix a mismatch. Timing/width are caller-owned.
++     */
++    if (ext[192] != 7 || ext[194] != 2 || ext[196] != 0x57 || ext[179] != 0x38)
++        return 0;
++    sectors = (unsigned int)ext[212] | ((unsigned int)ext[213] << 8) |
++              ((unsigned int)ext[214] << 16) | ((unsigned int)ext[215] << 24);
++    if (sectors != expected_sectors || window->first_sector >= sectors ||
++        window->sector_count > sectors - window->first_sector)
++        return 0;
++    window->card_sectors = sectors;
++    return 1;
++}
++/* Initial native control-command progression, prior to metadata reads.
++ * OBSERVED pinned mmc_ops.c/core.h: CMD0 c0, CMD1 e1, CID/CSD07,
++ * RCA/select15; CMD13 uses R1|SPI_R2|AC195. RCA1 matches mmc.c.
++ * DERIVED diagnostic restriction: no retries except bounded CMD1 readiness;
++ * <=250 CMD1 attempts, <=1000ms elapsed since first CMD1 (caller clock).
++ * Caller serializes admission/completion, supplies actual completion errors
++ * and raw response words, and owns bus mode, timing, buffers and retirement.
++ */
++enum oet_mmc_boot_stage {
++    OET_MMC_BOOT_IDLE, OET_MMC_BOOT_OCR, OET_MMC_BOOT_CID,
++    OET_MMC_BOOT_RCA, OET_MMC_BOOT_CSD, OET_MMC_BOOT_SELECT,
++    OET_MMC_BOOT_STATUS, OET_MMC_BOOT_METADATA, OET_MMC_BOOT_FAILED
++};
++struct oet_mmc_boot_flow {
++    enum oet_mmc_boot_stage stage;
++    unsigned int inflight, token, cmd1_remaining, ocr;
++};
++
++/* Zero return denies and permanently fails this flow. Successful admission
++ * returns a generation token which must accompany exactly one completion.
++ * Initialize stage IDLE, inflight/token/ocr0, cmd1_remaining1..250 once.
++ */
++static inline unsigned int oet_mmc_admit_boot_command(struct oet_mmc_boot_flow *f,
++        const struct oet_mmc_read_shape *r, unsigned int cmd1_elapsed_ms)
++{
++    static const unsigned int opcodes[] = {0, 1, 2, 3, 9, 7, 13};
++    static const unsigned int flags[] = {0xc0, 0xe1, 7, 0x15, 7, 0x15, 0x195};
++    unsigned int argument;
++    if (!f)
++        return 0;
++    if (!r || (unsigned int)f->stage > OET_MMC_BOOT_STATUS || f->inflight ||
++        f->token >= 256 || r->data_flags || r->block_bytes || r->blocks ||
++        r->sg_entries || r->sg_bytes || r->has_sbc || r->has_stop)
++        goto failed;
++    argument = f->stage == OET_MMC_BOOT_OCR ? 0x40300000U :
++               f->stage >= OET_MMC_BOOT_RCA ? 0x10000U : 0;
++    if (r->opcode != opcodes[f->stage] || r->command_flags != flags[f->stage] ||
++        r->argument != argument)
++        goto failed;
++    if (f->stage == OET_MMC_BOOT_OCR) {
++        if (!f->cmd1_remaining || f->cmd1_remaining > 250 || cmd1_elapsed_ms >= 1000)
++            goto failed;
++        --f->cmd1_remaining;
++    }
++    f->inflight = 1;
++    return ++f->token;
++failed:
++    f->stage = OET_MMC_BOOT_FAILED;
++    return 0;
++}
++
++static inline int oet_mmc_complete_boot_command(struct oet_mmc_boot_flow *f,
++        unsigned int token, int command_error, const unsigned int *response,
++        const unsigned int *expected_cid, const unsigned int *expected_csd,
++        unsigned int cmd1_elapsed_ms)
++{
++    if (!f)
++        return 0;
++    if ((unsigned int)f->stage > OET_MMC_BOOT_STATUS || !f->inflight || !token ||
++        token != f->token || command_error || !response)
++        goto failed;
++    f->inflight = 0;
++    switch (f->stage) {
++    case OET_MMC_BOOT_OCR:
++        if (cmd1_elapsed_ms >= 1000)
++            goto failed;
++        if (!(response[0] & 0x80000000U)) {
++            if (!f->cmd1_remaining)
++                goto failed;
++            return 1; /* Still in OCR; caller delays before another attempt. */
++        }
++        if ((response[0] & 0xc0200000U) != 0xc0200000U)
++            goto failed;
++        f->ocr = response[0];
++        break;
++    case OET_MMC_BOOT_CID:
++        if (!oet_mmc_cid_matches(expected_cid, response))
++            goto failed;
++        break;
++    case OET_MMC_BOOT_CSD:
++        if (!oet_mmc_cid_matches(expected_csd, response))
++            goto failed;
++        break;
++    case OET_MMC_BOOT_RCA:
++    case OET_MMC_BOOT_SELECT:
++    case OET_MMC_BOOT_STATUS:
++        /* Conservative diagnostic: error/locked/erase/switch/exception/app
++         * status refuses progression. No guessed pre/post command state for
++         * CMD3/7: a following CMD13 proves READY_FOR_DATA and TRAN instead.
++         */
++        if (response[0] & 0xffffa0e0U)
++            goto failed;
++        if (f->stage == OET_MMC_BOOT_STATUS &&
++            (response[0] & 0x1f00U) != 0x900U)
++            goto failed;
++        break;
++    default:
++        break;
++    }
++    f->stage = (enum oet_mmc_boot_stage)(f->stage + 1);
++    return 1;
++failed:
++    f->stage = OET_MMC_BOOT_FAILED;
++    return 0;
++}
++#endif
+diff --git a/drivers/mmc/host/hi3516dv300-mmc.c b/drivers/mmc/host/hi3516dv300-mmc.c
+new file mode 100644
+index 000000000..d8082b728
+--- /dev/null
++++ b/drivers/mmc/host/hi3516dv300-mmc.c
+@@ -0,0 +1,127 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/* Clean controller operations; board activation awaits clock/pad integration. */
++#include <linux/errno.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/mmc/host.h>
++#include "dw_mmc.h"
++#include "hi3516dv300-mmc.h"
++#include "hi3516dv300-tuning.h"
++
++#define OET_MMC_PHASE 0x108
++#define OET_MMC_PHASE_MASK 0x03870000U
++#define OET_MMC_DTO_FIX BIT(23)
++
++static int oet_dv300_mmc_check(struct dw_mci *host)
++{
++    u32 status;
++    if (!host || !host->regs)
++        return -EINVAL;
++    /* OBSERVED identity: runtime-evidence mmc_identity_audit_20260909.
++     * This intentionally does not claim support for other revisions.
++     */
++    if (mci_readl(host, VERID) != 0x5342290a ||
++        mci_readl(host, HCON) != 0x00c43cc1)
++        return -ENODEV;
++    /* Supplemental idle checks, not a substitute for caller ownership.
++     * DV300 00B06 pp.12-87/98/102/103; observed isolated lab experiments.
++     */
++    status = mci_readl(host, STATUS);
++    if (!(status & BIT(2)) ||
++        (status & (GENMASK(29, 17) | 0x6f0)) ||
++        (mci_readl(host, CMD) & BIT(31)) ||
++        (mci_readl(host, CTRL) & 7) ||
++        (mci_readl(host, BMOD) & (BIT(7) | BIT(0))) ||
++        (mci_readl(host, IDSTS) & GENMASK(16, 13)))
++        return -EBUSY;
++    return 0;
++}
++
++int oet_dv300_mmc_prepare(struct dw_mci *host)
++{
++    u32 gpio;
++    int ret = oet_dv300_mmc_check(host);
++
++    if (ret)
++        return ret;
++    /* OBSERVED 256 32-bit words: mmc_fifo_capacity_20260909.
++     * Refuse conflicting platform data instead of silently overriding it.
++     */
++    if (host->fifo_depth && host->fifo_depth != 256)
++        return -EINVAL;
++    /* OBSERVED source: public HIMCI init sets DTO_FIX_BYPASS at GPIO bit23.
++     * Observed board snapshots already have this bit set. No other GPIO
++     * bits or global power-switch/pad registers are changed here.
++     */
++    gpio = mci_readl(host, GPIO);
++    mci_writel(host, GPIO, gpio | OET_MMC_DTO_FIX);
++    if (!(mci_readl(host, GPIO) & OET_MMC_DTO_FIX))
++        return -EIO;
++    host->fifo_depth = 256;
++    return 0;
++}
++
++/* DOCUMENTED: DV300 00B06 p.12-72 clock-stop sequence checks idle,
++ * writes MMC_CTRL=0, then permits the caller to disable the CRG clock.
++ * Our additional identity/FIFO/IDMAC checks deliberately reject uncertain
++ * state. This is not an active-transfer abort or a clock-disable operation.
++ */
++int oet_dv300_mmc_quiesce(struct dw_mci *host)
++{
++    int ret = oet_dv300_mmc_check(host);
++
++    if (ret)
++        return ret;
++    mci_writel(host, CTRL, 0);
++    if (mci_readl(host, CTRL) != 0)
++        return -EIO;
++    /* Read back both the disabled enables and the idle state. Exclusive
++     * ownership is still required; reads cannot serialize another actor.
++     */
++    return oet_dv300_mmc_check(host);
++}
++
++int oet_dv300_mmc_set_phase(struct dw_mci *host, unsigned int sample_degrees,
++                          unsigned int drive_degrees)
++{
++    unsigned int word;
++    int ret;
++
++    /* Validate before even reading MMIO. */
++    if (oet_mmc_phase_word(0, sample_degrees, drive_degrees, &word))
++        return -EINVAL;
++    ret = oet_dv300_mmc_check(host);
++    if (ret)
++        return ret;
++    oet_mmc_phase_word(readl(host->regs + OET_MMC_PHASE), sample_degrees,
++                       drive_degrees, &word);
++    writel(word, host->regs + OET_MMC_PHASE);
++    if ((readl(host->regs + OET_MMC_PHASE) & OET_MMC_PHASE_MASK) !=
++        (word & OET_MMC_PHASE_MASK))
++        return -EIO;
++    return 0;
++}
++
++/* DOCUMENTED mode bit: DV300 00B06 p.12-101. OBSERVED public HIMCI
++ * source waits 5..5.5 ms after selecting 3.3 V. This checks controller mode,
++ * not the physical VCCQ rail. Only initial, already clock-stopped use is
++ * supported here; live 1.8 V transitions need a separate qualified sequence.
++ */
++int oet_dv300_mmc_initial_voltage(struct dw_mci *host)
++{
++    u32 uhs;
++    int ret = oet_dv300_mmc_check(host);
++
++    if (ret)
++        return ret;
++    if (mci_readl(host, CLKENA) & BIT(0))
++        return -EBUSY;
++    uhs = mci_readl(host, UHS_REG);
++    mci_writel(host, UHS_REG, uhs & ~BIT(0));
++    usleep_range(5000, 5500);
++    if (mci_readl(host, UHS_REG) & BIT(0))
++        return -EIO;
++    if (mci_readl(host, CLKENA) & BIT(0))
++        return -EBUSY;
++    return oet_dv300_mmc_check(host);
++}
+diff --git a/drivers/mmc/host/hi3516dv300-mmc.h b/drivers/mmc/host/hi3516dv300-mmc.h
+new file mode 100644
+index 000000000..18ec097bb
+--- /dev/null
++++ b/drivers/mmc/host/hi3516dv300-mmc.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef OET_HI3516DV300_MMC_H
++#define OET_HI3516DV300_MMC_H
++struct dw_mci;
++
++/* Experimental controller operations. The caller must own the controller exclusively,
++ * have its clocks enabled, and serialize against all requests/DMA. These are
++ * not probe registration, card access, pin control or a complete host driver.
++ * The isolated MMC candidate links the adapter; the stable diagnostic does not.
++ */
++int oet_dv300_mmc_prepare(struct dw_mci *host);
++/* Only a zero result establishes the sampled idle/CTRL-cleared condition.
++ * On failure the caller must not infer permission to gate clocks or recovery.
++ * Does not restore previous CTRL, abort transfers, reset or disable clocks.
++ */
++int oet_dv300_mmc_quiesce(struct dw_mci *host);
++int oet_dv300_mmc_set_phase(struct dw_mci *host, unsigned int sample_degrees,
++                          unsigned int drive_degrees);
++/* Initial 3.3 V controller mode only; card clock must already be stopped.
++ * Does not control/measure external supplies or program board pads.
++ */
++int oet_dv300_mmc_initial_voltage(struct dw_mci *host);
++#endif
+diff --git a/drivers/mmc/host/hi3516dv300-tuning.h b/drivers/mmc/host/hi3516dv300-tuning.h
+new file mode 100644
+index 000000000..28ea37c47
+--- /dev/null
++++ b/drivers/mmc/host/hi3516dv300-tuning.h
+@@ -0,0 +1,122 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef OET_HI3516DV300_TUNING_H
++#define OET_HI3516DV300_TUNING_H
++
++/* DOCUMENTED: DV300 00B06 p.12-106, sample[18:16], drive[25:23].
++ * Caller supplies degrees explicitly; no calibrated/default phase is inferred.
++ * Keep unrelated fields unchanged. Invalid input leaves the output untouched.
++ */
++static inline int oet_mmc_phase_word(unsigned int previous,
++                                     unsigned int sample_degrees,
++                                     unsigned int drive_degrees,
++                                     unsigned int *word)
++{
++    if (!word || sample_degrees > 315 || drive_degrees > 315 ||
++        sample_degrees % 45 || drive_degrees % 45)
++        return -1;
++    *word = (previous & ~0x03870000U) |
++            ((sample_degrees / 45) << 16) | ((drive_degrees / 45) << 23);
++    return 0;
++}
++
++/* DOCUMENTED: DV300 guide 00B06, 12-106, has eight 45-degree phases.
++ * Pure selection policy: the caller supplies an experimentally acquired pass
++ * bitmap. No register access, timing-mode assumption or board calibration.
++ * Choose the center of the longest circular passing window; equal candidates
++ * choose the lowest phase index. All-pass has no measured edge, so returns 0.
++ * Return -1 for no passing phase and -2 for input outside the eight-bit domain.
++ * A successful result is not proof of signal margin or stable card operation.
++ */
++static inline int oet_mmc_select_phase(unsigned int pass_mask)
++{
++    unsigned int start, length, best_length = 0, best_phase = 8;
++
++    if (pass_mask > 255)
++        return -2;
++    if (!pass_mask)
++        return -1;
++    if (pass_mask == 255)
++        return 0;
++
++    for (start = 0; start < 8; ++start) {
++        unsigned int phase;
++
++        if (!(pass_mask & (1U << start)) ||
++            (pass_mask & (1U << ((start + 7) % 8))))
++            continue;
++        for (length = 1; length < 8; ++length)
++            if (!(pass_mask & (1U << ((start + length) % 8))))
++                break;
++        phase = (start + (length - 1) / 2) % 8;
++        /* Both central taps are valid for an even window. */
++        if (!(length % 2)) {
++            unsigned int other = (phase + 1) % 8;
++            if (other < phase)
++                phase = other;
++        }
++        if (length > best_length ||
++            (length == best_length && phase < best_phase)) {
++            best_length = length;
++            best_phase = phase;
++        }
++    }
++    return (int)best_phase;
++}
++struct oet_mmc_scan_result {
++    unsigned int pass_mask;
++    unsigned int trials;
++    int phase;
++    int backend_error;
++};
++
++/* trial(context, phase) must set/verify that phase and run one bounded tuning
++ * transfer: 0=pass, positive=bad sample, negative=fatal (including timeout).
++ * No asynchronous operation may outlive the callback. The adapter owns timeout,
++ * controller recovery and restoration on failure. In Linux 7.2.4 dw_mmc,
++ * data errors (including CRC errors) call dw_mci_reset before completion.
++ * A recoverable bad sample may therefore be returned only after the adapter
++ * has re-established all required controller state, not just the phase field.
++ * This loop bounds call count,
++ * not the wall time of a broken callback. It never applies the selected phase.
++ * Scan every requested trial, rejecting a phase if any trial fails. Repetitions
++ * are caller policy (1..32), not a measured OET reliability requirement.
++ * Returns phase 0..7, -1=no passing phase, -2=invalid input, -3=backend failure.
++ * A fatal scan exposes no usable partial bitmap or selected phase.
++ */
++static inline int oet_mmc_scan_phases(unsigned int repetitions,
++                                    int (*trial)(void *, unsigned int),
++                                    void *context,
++                                    struct oet_mmc_scan_result *result)
++{
++    unsigned int phase, repeat, mask = 0;
++
++    if (!result)
++        return -2;
++    result->pass_mask = 0;
++    result->trials = 0;
++    result->phase = -2;
++    result->backend_error = 0;
++    if (!trial || repetitions == 0 || repetitions > 32)
++        return -2;
++
++    for (phase = 0; phase < 8; ++phase) {
++        unsigned int passed = 1;
++        for (repeat = 0; repeat < repetitions; ++repeat) {
++            int status = trial(context, phase);
++            ++result->trials;
++            if (status < 0) {
++                result->backend_error = status;
++                result->phase = -3;
++                return -3;
++            }
++            if (status > 0)
++                passed = 0;
++        }
++        if (passed)
++            mask |= 1U << phase;
++    }
++    result->pass_mask = mask;
++    result->phase = oet_mmc_select_phase(mask);
++    return result->phase;
++}
++#endif

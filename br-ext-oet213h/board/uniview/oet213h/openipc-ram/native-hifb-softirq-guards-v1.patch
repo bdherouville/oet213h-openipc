@@ -1,0 +1,39 @@
+--- a/kernel/hifb/hi3516cv500/hifb_graphic_hal.c
++++ b/kernel/hifb/hi3516cv500/hifb_graphic_hal.c
+@@ -52,19 +52,23 @@
+         g_hifb_reg = (volatile s_vdp_regs_type *)osal_ioremap(VOU_REGS_ADDR, (hi_u32)VOU_REGS_SIZE);
+     }
+ 
++#ifdef CONFIG_HIFB_SOFT_IRQ_SUPPORT
+     if (g_sys_reg == HI_NULL) {
+         g_sys_reg = (volatile s_sys_regs_type *)osal_ioremap(SYS_REGS_ADDR, (hi_u32)sizeof(s_sys_regs_type));
+     }
++#endif
+ 
+     if (g_hifb_reg == HI_NULL) {
+         osal_printk("ioremap_nocache failed\n");
+         return HI_FAILURE;
+     }
+ 
++#ifdef CONFIG_HIFB_SOFT_IRQ_SUPPORT
+     if (g_sys_reg == HI_NULL) {
+         osal_printk("ioremap_nocache failed\n");
+         return HI_FAILURE;
+     }
++#endif
+     return HI_SUCCESS;
+ }
+ 
+@@ -75,10 +79,12 @@
+         g_hifb_reg = HI_NULL;
+     }
+ 
++#ifdef CONFIG_HIFB_SOFT_IRQ_SUPPORT
+     if (g_sys_reg != HI_NULL) {
+         osal_iounmap((void *)g_sys_reg);
+         g_sys_reg = HI_NULL;
+     }
++#endif
+ }
+ 
+ hi_void fb_hal_write_reg(hi_u32 *address, hi_u32 value)

@@ -1,0 +1,38 @@
+{
+  "purpose": "Camera I2C0 probe-only RAM candidate; no sensor transactions; physical validation pending",
+  "repository": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+  "revision": "5015d0d945b3d3f2b038d2667880d5762f7d9437",
+  "version": "7.2.4",
+  "clock_source_repository": "https://github.com/OpenIPC/linux.git",
+  "clock_source_revision": "a2f0620198d594b83832db0527d00394882065a9",
+  "dtb": "hisilicon/uniview-oet213h-diagnostic.dtb",
+  "source_date_epoch": 1788825600,
+  "patches": [
+    {
+      "path": "kernel/patches/0001-hi3516dv300-diagnostic.patch",
+      "sha256": "992c86158b20aaf20328f20333befe1bc84cb0163a39bec1504f175a48bee438"
+    },
+    {
+      "path": "kernel/patches/0005-oet-i2c-diagnostic.patch",
+      "sha256": "d2150d99163894d735df9568af6cc053a54caf300eeeeb29d3921d7ddd233057"
+    },
+    {
+      "path": "kernel/patches/0006-hi3516dv300-femac-ram.patch",
+      "sha256": "f1efeddfb56b1e8787c89d9f37ce40f07b074c17a1ec2a5cdd47274b608c9919"
+    },
+    {
+      "path": "kernel/patches/0007-oet-usb-diagnostic.patch",
+      "sha256": "059dba778b715c7a62c38a94596093c59796905f123309b4795e9f46ed9c6892"
+    },
+    {
+      "path": "kernel/patches/0008-oet-camera-i2c0-diagnostic.patch",
+      "sha256": "4c3254f6a382db8007b4bce4dbf4f10340f8a8fdb8f8bc0f8648b7548904db7c"
+    }
+  ],
+  "components": {
+    "kernel/hi3516dv300-i2c-platform.c": "dd8d36dfbcbcaa064b9cb5e420b4a3b5a3798c66b22fc350697a0e845e4a045d",
+    "kernel/hi3516dv300-i2c-poll.h": "d8033870caa285e2cfa52a47e158303ddba9b836b8d26bdd6336cf4dfd17f864",
+    "kernel/hi3516dv300-i2c-plan.h": "bd88691151ee1a1c7d55519fc12a471584e485fbe862903961dcebe6264bb71e"
+  },
+  "source_delta_sha256": "c497cae832c9a412968355e8e7130b781ee153e00b2214865e1c46cd38f5d2f8"
+}

@@ -1,0 +1,11 @@
+--- a/kernel/hifb/hi3516cv500/hifb_main.c
++++ b/kernel/hifb/hi3516cv500/hifb_main.c
+@@ -1352,7 +1352,7 @@
+ }
+ #endif
+ 
+-hi_void __exit hifb_cleanup(hi_void)
++hi_void hifb_cleanup(hi_void)
+ {
+     hi_s32 i;
+ 

@@ -1,0 +1,11 @@
+--- a/drivers/base/Kconfig
++++ b/drivers/base/Kconfig
+@@ -241,7 +241,7 @@
+ source "drivers/base/regmap/Kconfig"
+ 
+ config DMA_SHARED_BUFFER
+-	bool
++	bool "Shared DMA buffer support"
+ 	default n
+ 	select ANON_INODES
+ 	help

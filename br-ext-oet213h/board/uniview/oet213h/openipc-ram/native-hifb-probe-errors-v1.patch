@@ -1,0 +1,37 @@
+--- a/kernel/hifb/hi3516cv500/hifb_main.c
++++ b/kernel/hifb/hi3516cv500/hifb_main.c
+@@ -9186,24 +9186,28 @@
+ static int hi35xx_hifb_probe(struct platform_device *pdev)
+ {
+     hi_char hifb_int_name[HIFB_INT_NAME_LENGTH] = "hifb";
++    hi_s32 hifb_irq;
+ 
+     osal_platform_get_modparam_string(pdev, "video", 64, g_video); /* 64 video length */
+ 
+-    g_fifb_irq = osal_platform_get_irq_byname(pdev, hifb_int_name);
+-    if (g_fifb_irq <= 0) {
++    hifb_irq = osal_platform_get_irq_byname(pdev, hifb_int_name);
++    if (hifb_irq <= 0) {
+         dev_err(&pdev->dev, "cannot find hifb IRQ\n");
+-        return HI_FAILURE;
++        return (hifb_irq < 0) ? hifb_irq : HI_FAILURE;
+     }
++    g_fifb_irq = hifb_irq;
+ 
+ #ifdef CONFIG_HIFB_SOFT_IRQ_SUPPORT
+-    g_fifb_soft_irq = osal_platform_get_irq_byname(pdev, "hifb_soft");
+-    if (g_fifb_soft_irq <= 0) {
+-        return HI_FAILURE;
++    hifb_irq = osal_platform_get_irq_byname(pdev, "hifb_soft");
++    if (hifb_irq <= 0) {
++        return (hifb_irq < 0) ? hifb_irq : HI_FAILURE;
+     }
++    g_fifb_soft_irq = hifb_irq;
+ #endif
+ 
+     if (hifb_init() != HI_SUCCESS) {
+         printk("hifb_init HI_FAILURE!\n");
++        return HI_FAILURE;
+     }
+ 
+     return 0;

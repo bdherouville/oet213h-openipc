@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: MIT
+/include/ "oet213h-camera-i2c0.dts"
+
+/* Laboratory media profile. Adds the three device nodes the OpenHisilicon
+ * modules bind to, plus a contiguous region for media buffers.
+ *
+ * It extends the validated camera-i2c0 chain, which is the tree the RAM
+ * development session actually booted: camera-i2c0, USB host, framebuffer,
+ * Ethernet, MDIO, touch pad setup, touch polling, diagnostic. Including the
+ * bare diagnostic tree instead produced a kernel that booted with no Ethernet,
+ * so no session could reach it. That was measured, not guessed.
+ *
+ * OBSERVED: every reg, size, interrupt and name below is copied from the live
+ * device tree of the running vendor firmware, captured in
+ * work/private/running-fdt.dts. Nothing here is inferred.
+ *
+ * OBSERVED: the existing clock and system-controller nodes overlap two of the
+ * ranges the sys node names, but both of their drivers reach the hardware with
+ * of_iomap, which maps without requesting the region. Neither appears in
+ * /proc/iomem, so open_sys can claim crg, sys, ddr and misc with
+ * devm_ioremap_resource and no conflict arises. Verified in
+ * drivers/power/reset/hisi-reboot.c and drivers/clk/hisilicon/clk.c.
+ *
+ * CONSEQUENCE, deliberate: once open_sys binds, /proc/iomem claims 0x12010000
+ * and 0x12030000, and the userspace RX0 mode diagnostic will refuse to run.
+ * That refusal is correct. The two approaches drive the same registers and are
+ * mutually exclusive by design; choose one per session.
+ */
+&{/chosen} {
+    /* OBSERVED: the image that reached SSH booted with
+     * "console=ttyAMA0,115200 OET_DIAGNOSTIC_ACTION=reboot", read back from its
+     * own appended tree and from its kernel command line in the capture. Five
+     * init blocks are gated on that variable, including the one that starts the
+     * SSH server, so without it the boot runs its inventory and stops. */
+    bootargs = "console=ttyAMA0,115200 OET_DIAGNOSTIC_ACTION=reboot";
+};
+
+/ {
+    model = "Uniview OET-213H diagnostic candidate";
+
+    /* Media buffers. The allocator takes its geometry from the mmz module
+     * parameter, so the two must agree; the values are stated once here and
+     * repeated in the parameter documented alongside this profile.
+     * Placed above the RAM image at 0x82000000 and below the retained display
+     * surface observed at 0x94000040. */
+    reserved-memory {
+        #address-cells = <1>;
+        #size-cells = <1>;
+        ranges;
+
+        mmz_reserved: media@90000000 {
+            compatible = "shared-dma-pool";
+            reusable;
+            linux,cma-default;
+            reg = <0x90000000 0x04000000>;
+        };
+    };
+};
+
+&{/soc} {
+    /* OBSERVED vendor node vi@11300000, copied exactly. */
+    vi@11300000 {
+        compatible = "hisilicon,hisi-vi";
+        reg = <0x11300000 0xa0000>, <0x11000000 0x40000>;
+        reg-names = "VI_CAP0", "VI_PROC0";
+        interrupts = <0 0x38 4>, <0 0x2c 4>;
+        interrupt-names = "VI_CAP0", "VI_PROC0";
+    };
+
+    /* OBSERVED vendor node sys@12010000, copied exactly. */
+    sys@12010000 {
+        compatible = "hisilicon,hisi-sys";
+        reg = <0x12010000 0x10000>, <0x12020000 0x8000>,
+              <0x12060000 0x10000>, <0x12030000 0x8000>;
+        reg-names = "crg", "sys", "ddr", "misc";
+    };
+
+    /* OBSERVED vendor node mipi@113a0000, copied exactly. Interrupt 0x39 is
+     * shared peripheral 57, which the generic interrupt controller presents as
+     * hardware interrupt 89; that is the number the bus probe guards on. */
+    mipi@113a0000 {
+        compatible = "hisilicon,hisi-mipi";
+        reg = <0x113a0000 0x10000>;
+        reg-names = "mipi_rx";
+        interrupts = <0 0x39 4>;
+        interrupt-names = "mipi_rx";
+    };
+};
+
+/* The USB host node claims 0x12010140..0x12010143 as its "crg-reset" resource,
+ * which sits INSIDE the 0x12010000..0x1201ffff "crg" range the system node
+ * needs. devm_ioremap_resource requests exclusively, so whichever binds first
+ * locks the other out; measured on the board as
+ * "can't request region for resource [mem 0x12010000-0x1201ffff]", error -16.
+ *
+ * The media stack needs that whole range and this profile is for camera work,
+ * so the USB host yields. It is disabled explicitly rather than removed, so the
+ * conflict stays visible and a single line restores it. Ethernet, touch, the
+ * framebuffer and both I2C adapters are untouched.
+ */
+&{/soc/usb@100e0000} {
+    status = "disabled";
+};
+
+/* The OSAL platform driver registers the "himedia" bus that every media module
+ * registers its device on. Without this node its probe never runs, the bus does
+ * not exist, and each module reports
+ * "cannot add device ... to unregistered bus 'himedia'". OBSERVED in the vendor
+ * tree at work/private/running-fdt.dts, copied exactly: it carries a compatible
+ * string and nothing else. */
+&{/soc} {
+    osal {
+        compatible = "hisilicon,osal";
+
+        /* OBSERVED in osal.c: the probe reads these four by name from this
+         * node, through of_property_read_u32 and of_property_read_string, not
+         * as insmod parameters. Without anony the probe refuses with
+         * "The module param anony should only be 1 which is 0" and the himedia
+         * bus is never registered, so every media module then fails to add its
+         * device.
+         *
+         * The zone geometry must match the reserved region declared above,
+         * because the Linux 7 build reads it from this string rather than from
+         * the two unexported CMA accessors. Format, from the driver's own
+         * description: name,gfp,phys_start,size[,alloc_type]. With anony set,
+         * the zone has to be called "anonymous". */
+        anony = <1>;
+        setup_allocator = "cma";
+        setup_zones = "anonymous,0,0x90000000,0x4000000";
+    };
+
+    /* The system configuration driver maps the clock, misc, DDR, pad and GPIO
+     * windows itself and then sets the video input work mode. Without this node
+     * its probe never runs, its base pointers stay null, and set_vi_workmode
+     * dereferences one of them; MEASURED as a null store at offset 0x80 inside
+     * that function, which took down the whole system module and with it every
+     * symbol the video module links against.
+     *
+     * Its probe reads these four by name from this node, the same way the OSAL
+     * does. RAW because the sensor is a raw MIPI part, not BT.1120 or BT.656. */
+    sys_config {
+        compatible = "hisilicon,sys_config";
+        g_online_flag = <0>;
+        g_cmos_yuv_flag = <0>;
+        sensors = "sns0=sc2310";
+        chip = "hi3516dv300";
+    };
+};
+
+/* Display. OBSERVED vendor nodes vo@11440000 and mipi_tx@11270000, copied
+ * exactly from work/private/running-fdt.dts. The panel is a four-lane DSI part
+ * and its initialisation sequence, 254 writes, was extracted from the vendor
+ * firmware and lives in work/private/re-20260910/. */
+&{/soc} {
+    vo@11440000 {
+        compatible = "hisilicon,hisi-vo";
+        reg = <0x11440000 0x40000>;
+        reg-names = "vo";
+        interrupts = <0 0x3a 4>;
+        interrupt-names = "vo";
+    };
+
+    mipi_tx@11270000 {
+        compatible = "hisilicon,hisi-mipi_tx";
+        reg = <0x11270000 0x10000>;
+        reg-names = "mipi_tx";
+        interrupts = <0 0x3f 4>;
+        interrupt-names = "mipi_tx";
+    };
+};

@@ -1,0 +1,47 @@
+--- a/work/private/console-touch-ram-boot.py
++++ b/work/private/console-touch-ram-boot.py
+@@ -111,14 +111,24 @@
+             raise
+         self.clock, self.all_data = clock, bytearray()
+ 
++    def _check_transport(self) -> None:
++        poller = select.poll()
++        poller.register(self.fd, select.POLLIN | select.POLLOUT | select.POLLPRI |
++                        select.POLLHUP | select.POLLERR | select.POLLNVAL)
++        for _, events in poller.poll(0):
++            if events & (select.POLLHUP | select.POLLERR | select.POLLNVAL):
++                raise PreflightError("UART transport disconnected")
++
+     def write(self, data: bytes, timeout: float = 2.0) -> None:
+         view, deadline = memoryview(data), self.clock() + timeout
+         while view:
+             remain = deadline - self.clock()
+             if remain <= 0:
+                 raise PreflightError("UART send deadline")
++            self._check_transport()
+             if not select.select([], [self.fd], [], min(remain, 0.2))[1]:
+                 continue
++            self._check_transport()
+             try:
+                 count = os.write(self.fd, view[:64])
+             except BlockingIOError:
+@@ -133,9 +143,11 @@
+             remaining = deadline - self.clock()
+             if remaining <= 0:
+                 break
++            self._check_transport()
+             ready, _, _ = select.select([self.fd], [], [], min(0.2, remaining))
+             if not ready:
+                 continue
++            self._check_transport()
+             remaining_total = MAX_CAPTURE - len(self.all_data)
+             if remaining_total <= 0:
+                 raise PreflightError("whole UART capture bound reached")
+@@ -144,6 +156,7 @@
+             except BlockingIOError:
+                 continue
+             if not chunk:
++                self._check_transport()
+                 continue
+             if len(chunk) > remaining_total:
+                 raise PreflightError("whole UART capture bound reached")

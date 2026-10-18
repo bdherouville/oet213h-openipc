@@ -1,0 +1,56 @@
+--- a/kernel/osal/hi3516cv500/mmz/media_mem.c
++++ b/kernel/osal/hi3516cv500/mmz/media_mem.c
+@@ -1151,7 +1151,7 @@
+ };
+ #endif
+ 
+-static int __init media_mem_proc_init(void)
++static int media_mem_proc_init(void)
+ {
+     struct proc_dir_entry *p = NULL;
+ 
+@@ -1163,14 +1163,14 @@
+     return 0;
+ }
+ 
+-static void __exit media_mem_proc_exit(void)
++static void media_mem_proc_exit(void)
+ {
+     remove_proc_entry(MEDIA_MEM_NAME, MMZ_PROC_ROOT);
+ }
+ 
+ #else
+-static int __init media_mem_proc_init(void) { return 0; }
+-static void __exit media_mem_proc_exit(void) { }
++static int media_mem_proc_init(void) { return 0; }
++static void media_mem_proc_exit(void) { }
+ 
+ #endif /* CONFIG_PROC_FS */
+ 
+@@ -1184,7 +1184,7 @@
+     return 0;
+ }
+ 
+-static void __exit mmz_exit_check(void)
++static void mmz_exit_check(void)
+ {
+     hil_mmz_t* pmmz = NULL;
+     struct osal_list_head *p = NULL;
+@@ -1201,7 +1201,7 @@
+     }
+ }
+ 
+-int __init media_mem_init(void)
++int media_mem_init(void)
+ {
+     int ret = 0;
+ 
+@@ -1249,7 +1249,7 @@
+ }
+ 
+ #ifdef MODULE
+-void __exit media_mem_exit(void)
++void media_mem_exit(void)
+ {
+     map_mmz_exit();
+ 

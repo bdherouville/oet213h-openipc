@@ -1,0 +1,28 @@
+diff --git a/drivers/clk/hisilicon/reset.c b/drivers/clk/hisilicon/reset.c
+index ff0f0e870..1b189111f 100644
+--- a/drivers/clk/hisilicon/reset.c
++++ b/drivers/clk/hisilicon/reset.c
+@@ -82,9 +82,23 @@ static int hisi_reset_deassert(struct reset_controller_dev *rcdev,
+ 	return 0;
+ }
+ 
++/* Read the programmed reset-request level, not reset completion or peripheral
++ * idle. DV300 guide00B06 PERI_CRG82 documents the request bit as RW.
++ */
++static int hisi_reset_status(struct reset_controller_dev *rcdev,
++                             unsigned long id)
++{
++	struct hisi_reset_controller *rstc = to_hisi_reset_controller(rcdev);
++	u32 offset = (id & HISI_RESET_OFFSET_MASK) >> HISI_RESET_OFFSET_SHIFT;
++	u8 bit = id & HISI_RESET_BIT_MASK;
++
++	return !!(readl(rstc->membase + offset) & BIT(bit));
++}
++
+ static const struct reset_control_ops hisi_reset_ops = {
+ 	.assert		= hisi_reset_assert,
+ 	.deassert	= hisi_reset_deassert,
++	.status		= hisi_reset_status,
+ };
+ 
+ struct hisi_reset_controller *hisi_reset_init(struct platform_device *pdev)

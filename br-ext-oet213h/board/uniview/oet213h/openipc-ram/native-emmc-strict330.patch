@@ -1,0 +1,127 @@
+--- a/drivers/mmc/host/himci/himci.c
++++ b/drivers/mmc/host/himci/himci.c
+@@ -995,6 +995,14 @@
+ 	himci_assert(mrq);
+ 	himci_assert(host);
+ 
++	if (host->oet_diag && (host->oet_fault || !host->oet_330_ready)) {
++		if (!host->oet_fault)
++			host->oet_fault = -EIO;
++		mrq->cmd->error = host->oet_fault;
++		himci_finish_request(host, mrq);
++		return;
++	}
++
+ 	host->mrq = mrq;
+ 	host->irq_status = 0;
+ 
+@@ -1257,6 +1265,25 @@
+ {
+ 	struct himci_host *host = mmc_priv(mmc);
+ 	int err;
++
++	if (host->oet_diag) {
++		if (host->oet_fault)
++			return host->oet_fault;
++		if (ios->signal_voltage != MMC_SIGNAL_VOLTAGE_330) {
++			host->oet_fault = -EINVAL;
++			host->oet_330_ready = false;
++			return host->oet_fault;
++		}
++
++		err = himci_do_voltage_switch(host, ios);
++		if (err) {
++			host->oet_fault = err;
++			host->oet_330_ready = false;
++		} else {
++			host->oet_330_ready = true;
++		}
++		return err;
++	}
+ 
+ 	err = himci_do_voltage_switch(host, ios);
+ 	return err;
+@@ -1894,6 +1921,52 @@
+ 	himci_assert(ios);
+ 	himci_assert(host);
+ 
++	if (host->oet_diag) {
++		if (host->oet_fault) {
++			if (ios->power_mode == MMC_POWER_OFF && !ios->clock) {
++				himci_control_cclk(host, DISABLE);
++				himci_ctrl_power(host, POWER_OFF, FORCE_DISABLE);
++				host->oet_330_ready = false;
++			}
++			return;
++		}
++
++		switch (ios->power_mode) {
++		case MMC_POWER_OFF:
++			if (ios->clock) {
++				host->oet_fault = -EINVAL;
++				return;
++			}
++			host->oet_330_ready = false;
++			break;
++		case MMC_POWER_UP:
++			if (ios->clock || ios->timing != MMC_TIMING_LEGACY ||
++			    (ios->bus_width != MMC_BUS_WIDTH_1 &&
++			     ios->bus_width != MMC_BUS_WIDTH_4) || ios->vdd != 21) {
++				host->oet_fault = -EINVAL;
++				return;
++			}
++			host->oet_330_ready = false;
++			break;
++		case MMC_POWER_ON:
++			if ((ios->clock && ios->clock != 400000) ||
++			    ios->timing != MMC_TIMING_LEGACY ||
++			    (ios->bus_width != MMC_BUS_WIDTH_1 &&
++			     ios->bus_width != MMC_BUS_WIDTH_4) || ios->vdd != 21) {
++				host->oet_fault = -EINVAL;
++				return;
++			}
++			if (!host->oet_330_ready) {
++				host->oet_fault = -EIO;
++				return;
++			}
++			break;
++		default:
++			host->oet_fault = -EINVAL;
++			return;
++		}
++	}
++
+ 	himci_trace(3, "ios->power_mode = %d ", ios->power_mode);
+ 	if (!ios->clock)
+ 		himci_control_cclk(host, DISABLE);
+@@ -2132,6 +2205,12 @@
+ 	if (of_property_read_u32(np, "devid", &host->devid))
+ 		return -EINVAL;
+ 
++	if (of_property_read_bool(np, "uniview,strict-330-ram-diagnostic")) {
++		if (host->devid != 0)
++			return -EINVAL;
++		host->oet_diag = true;
++	}
++
+ 	if (of_find_property(np, "cap-mmc-hw-reset", &len))
+ 		mmc->caps |= MMC_CAP_HW_RESET;
+ 
+--- a/drivers/mmc/host/himci/himci.h
++++ b/drivers/mmc/host/himci/himci.h
+@@ -126,6 +126,10 @@
+ 	struct clk	*clk;
+ 	struct reset_control *crg_rst;
+ 	unsigned int	port;
++	/* Opt-in diagnostic voltage admission state; mmc_alloc_host() zeroes it. */
++	bool		oet_diag;
++	bool		oet_330_ready;
++	int		oet_fault;
+     unsigned int error_count;
+     unsigned int data_error_count;
+     struct card_info c_info;
+@@ -162,4 +166,3 @@
+ 
+ struct mmc_host *get_mmchost(int hostid);
+ #endif
+-

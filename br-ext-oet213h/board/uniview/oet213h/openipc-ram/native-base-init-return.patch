@@ -1,0 +1,15 @@
+--- a/kernel/init/hi3516cv500/base_init.c
++++ b/kernel/init/hi3516cv500/base_init.c
+@@ -105,7 +105,11 @@
+ 
+ static int __init base_mod_init(void)
+ {
+-    comm_init();
++    int ret;
++
++    ret = comm_init();
++    if (HI_SUCCESS != ret)
++        return ret;
+ 
+     /* init proc switch */
+     if(HI_SUCCESS != comm_init_proc_ctrl())

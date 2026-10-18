@@ -1,0 +1,566 @@
+--- a/drivers/mmc/host/himci/himci.c
++++ b/drivers/mmc/host/himci/himci.c
+@@ -431,6 +431,8 @@
+ 	unsigned int i, curr_status, status[5], detect_retry_count = 0;
+ 
+ 	himci_assert(host);
++	if (host->oet_diag)
++		return;
+ 
+ 	while (1) {
+ 		for (i = 0; i < 5; i++) {
+@@ -467,7 +469,7 @@
+ 	/* Not while the driver is going away: this handler re-arms itself, so a
+ 	 * remove that only called del_timer_sync() could cancel one timer and be
+ 	 * handed another, then free the host under it. */
+-	if (!host->removing)
++	if (!host->removing && !host->oet_diag)
+ 		mod_timer(&host->timer, jiffies + detect_time);
+ }
+ 
+@@ -476,6 +478,12 @@
+ 	unsigned int tmp;
+ 
+ 	himci_trace(2, "begin");
++	if (host->oet_diag) {
++		/* DBADDR can make this allocation controller-visible.  There is no
++		 * native idle predicate, so cleanup retains it after publication. */
++		host->oet_dma_published = true;
++		dma_wmb();
++	}
+ 	himci_writel(host->dma_paddr, host->base + MCI_DBADDR);
+ 	tmp = himci_readl(host->base + MCI_BMOD);
+ 	tmp |= BMOD_DMA_EN;
+@@ -519,6 +527,49 @@
+ 	himci_trace(2, "begin");
+ 	himci_assert(host);
+ 	himci_assert(data);
++	if (host->oet_diag) {
++		struct himci_des *oet_des = (struct himci_des *)host->dma_vaddr;
++		u32 oet_addr = (u32)host->dma_paddr + PAGE_SIZE;
++		unsigned long flags;
++
++		if (host->oet_fault || !host->oet_330_ready) {
++			if (!host->oet_fault)
++				host->oet_fault = -EIO;
++			host->oet_330_ready = false;
++			return host->oet_fault;
++		}
++		if (data->flags != MMC_DATA_READ || data->blocks != 1 ||
++		    data->blksz != 512 || !data->sg || data->sg_len != 1 ||
++		    data->sg->length != 512 || !oet_des ||
++		    host->dma_paddr > ~0U - (PAGE_SIZE + 512) ||
++		    PAGE_SIZE + 512 > CMD_DES_PAGE_SIZE) {
++			host->oet_fault = -EINVAL;
++			host->oet_330_ready = false;
++			return -EINVAL;
++		}
++		if ((READ_ONCE(oet_des->idmac_des_ctrl) & DMA_DES_OWN) ||
++		    oet_des->idmac_des_ctrl != (DMA_DES_NEXT_DES |
++			DMA_DES_FIRST_DES | DMA_DES_LAST_DES) ||
++		    oet_des->idmac_des_buf_size != 512 ||
++		    oet_des->idmac_des_buf_addr != oet_addr ||
++		    oet_des->idmac_des_next_addr != 0) {
++			host->oet_fault = -EIO;
++			host->oet_330_ready = false;
++			return -EIO;
++		}
++		host->data = data;
++		host->dma_sg = NULL;
++		host->dma_sg_num = 0;
++		host->dma_dir = DMA_FROM_DEVICE;
++		data->bytes_xfered = 0;
++		dma_wmb();
++		WRITE_ONCE(oet_des->idmac_des_ctrl, DMA_DES_OWN |
++			   DMA_DES_NEXT_DES | DMA_DES_FIRST_DES | DMA_DES_LAST_DES);
++		spin_lock_irqsave(&host->lock, flags);
++		host->oet_dma_active = true;
++		spin_unlock_irqrestore(&host->lock, flags);
++		return 0;
++	}
+ 
+ 	host->data = data;
+ 
+@@ -711,6 +762,27 @@
+ 	himci_assert(host);
+ 	himci_assert(mrq);
+ 
++	if (host->oet_diag && mrq->data &&
++	    (host->oet_fault || mrq->cmd->error || mrq->data->error ||
++	     (mrq->stop && mrq->stop->error) ||
++	     (mrq->sbc && mrq->sbc->error))) {
++		int error = host->oet_fault ? host->oet_fault :
++			(mrq->cmd->error ? mrq->cmd->error :
++			 (mrq->data->error ? mrq->data->error :
++			  (mrq->stop && mrq->stop->error ? mrq->stop->error :
++			   mrq->sbc->error)));
++
++		host->oet_fault = error;
++		host->oet_330_ready = false;
++		mrq->data->bytes_xfered = 0;
++	}
++	if (host->oet_diag) {
++		unsigned long flags;
++
++		spin_lock_irqsave(&host->lock, flags);
++		host->oet_dma_active = false;
++		spin_unlock_irqrestore(&host->lock, flags);
++	}
+ 	host->mrq = NULL;
+ 	host->cmd = NULL;
+ 	host->data = NULL;
+@@ -776,6 +848,51 @@
+ 	himci_trace(2, "begin");
+ 	himci_assert(host);
+ 	himci_assert(data);
++	if (host->oet_diag) {
++		struct himci_des *oet_des = (struct himci_des *)host->dma_vaddr;
++		u32 oet_addr = (u32)host->dma_paddr + PAGE_SIZE;
++		int error = host->oet_fault;
++		unsigned long flags;
++
++		data->bytes_xfered = 0;
++		if (!error && host->mrq && host->mrq->cmd &&
++		    host->mrq->cmd->error)
++			error = host->mrq->cmd->error;
++		if (!error && data->error)
++			error = data->error;
++		if (!error && (stat & (HTO_INT_STATUS | DRTO_INT_STATUS)))
++			error = -ETIMEDOUT;
++		if (!error && (stat & (EBE_INT_STATUS | SBE_INT_STATUS |
++					FRUN_INT_STATUS | DCRC_INT_STATUS)))
++			error = -EILSEQ;
++		if (!error && (!(stat & DTO_INT_STATUS) ||
++				himci_readl(host->base + MCI_IDSTS) & (CES | DU | FBE)))
++			error = -EIO;
++		if (!error && (READ_ONCE(oet_des->idmac_des_ctrl) & DMA_DES_OWN))
++			error = -EIO;
++		if (!error) {
++			dma_rmb();
++			if (oet_des->idmac_des_ctrl != (DMA_DES_NEXT_DES |
++				DMA_DES_FIRST_DES | DMA_DES_LAST_DES) ||
++			    oet_des->idmac_des_buf_size != 512 ||
++			    oet_des->idmac_des_buf_addr != oet_addr ||
++			    oet_des->idmac_des_next_addr != 0 ||
++			    sg_copy_from_buffer(data->sg, 1,
++						(char *)host->dma_vaddr + PAGE_SIZE, 512) != 512)
++				error = -EIO;
++		}
++		if (error) {
++			data->error = error;
++			host->oet_fault = error;
++			host->oet_330_ready = false;
++		} else
++			data->bytes_xfered = 512;
++		spin_lock_irqsave(&host->lock, flags);
++		host->oet_dma_active = false;
++		spin_unlock_irqrestore(&host->lock, flags);
++		host->data = NULL;
++		return;
++	}
+ 
+ 	dma_unmap_sg(mmc_dev(host->mmc), data->sg, data->sg_len, host->dma_dir);
+ 
+@@ -816,6 +933,17 @@
+ 		do {
+ 			spin_lock_irqsave(&host->lock, flags);
+ 			cmd_irq_reg = readl(host->base + MCI_RINTSTS);
++
++			if (host->oet_diag && host->mrq && host->mrq->data &&
++			    (cmd_irq_reg & HTO_INT_STATUS)) {
++				if (!cmd->error)
++					cmd->error = -ETIMEDOUT;
++				host->irq_status |= HTO_INT_STATUS;
++				himci_writel(HTO_INT_STATUS,
++					host->base + MCI_RINTSTS);
++				spin_unlock_irqrestore(&host->lock, flags);
++				return cmd->error;
++			}
+ 
+ 			if (cmd_irq_reg & CD_INT_STATUS) {
+ 				himci_writel((CD_INT_STATUS | RTO_INT_STATUS
+@@ -910,6 +1038,7 @@
+ 	struct mmc_data *data = host->data;
+ 	long time = request_timeout;
+ 	unsigned long flags;
++	bool oet_pending = false;
+ 
+ 	himci_trace(2, "begin");
+ 	himci_assert(host);
+@@ -924,23 +1053,29 @@
+ 	tmp_reg = himci_readl(host->base + MCI_INTMASK);
+ 	tmp_reg &= ~DATA_INT_MASK;
+ 	himci_writel(tmp_reg, host->base + MCI_INTMASK);
++	if (host->oet_diag) {
++		tmp_reg = host->irq_status;
++		oet_pending = !!(host->pending_events & HIMCI_PEND_DTO_M);
++	}
+ 	host->pending_events &= ~HIMCI_PEND_DTO_M;
++	if (host->oet_diag)
++		host->oet_dma_active = false;
+ 	spin_unlock_irqrestore(&host->lock, flags);
+ 
+-	if (((time <= 0)
+-		&& (!test_bit(HIMCI_PEND_DTO_B, &host->pending_events)))
++	if (((time <= 0) && (host->oet_diag ? !oet_pending :
++		!test_bit(HIMCI_PEND_DTO_B, &host->pending_events)))
+ 		|| (host->card_status == CARD_UNPLUGED)) {
+ 
+ 		data->error = -ETIMEDOUT;
+ 		himci_trace(5, "wait data request complete is timeout! 0x%08X",
+-				host->irq_status);
++				host->oet_diag ? tmp_reg : host->irq_status);
+ 		himci_idma_stop(host);
+-		himci_data_done(host, host->irq_status);
++		himci_data_done(host, host->oet_diag ? tmp_reg : host->irq_status);
+ 		return -1;
+ 	}
+ 
+ 	himci_idma_stop(host);
+-	himci_data_done(host, host->irq_status);
++	himci_data_done(host, host->oet_diag ? tmp_reg : host->irq_status);
+ 	return 0;
+ }
+ 
+@@ -1002,9 +1137,29 @@
+ 		himci_finish_request(host, mrq);
+ 		return;
+ 	}
++	if (host->oet_diag && mrq->data &&
++	    (mrq->data->flags != MMC_DATA_READ || mrq->data->blocks != 1 ||
++	     mrq->data->blksz != 512 || !mrq->data->sg ||
++	     mrq->data->sg_len != 1 || mrq->data->sg->length != 512 ||
++	     mrq->sbc || mrq->stop ||
++	     (mrq->cmd->opcode != MMC_SEND_EXT_CSD &&
++	      mrq->cmd->opcode != MMC_READ_SINGLE_BLOCK))) {
++		mrq->cmd->error = -EINVAL;
++		mrq->data->bytes_xfered = 0;
++		host->oet_fault = -EINVAL;
++		host->oet_330_ready = false;
++		himci_finish_request(host, mrq);
++		return;
++	}
+ 
+ 	host->mrq = mrq;
+-	host->irq_status = 0;
++	if (host->oet_diag) {
++		spin_lock_irqsave(&host->lock, flags);
++		host->irq_status = 0;
++		spin_unlock_irqrestore(&host->lock, flags);
++	} else {
++		host->irq_status = 0;
++	}
+ 
+ 	if (host->card_status == CARD_UNPLUGED) {
+ 		mrq->cmd->error = -ENODEV;
+@@ -1013,15 +1168,40 @@
+ 
+ 	ret = himci_wait_card_complete(host, mrq->data);
+ 	if (ret) {
+-		mrq->cmd->error = ret;
++		mrq->cmd->error = (host->oet_diag && mrq->data &&
++				   mrq->cmd->error) ? mrq->cmd->error : ret;
++		if (host->oet_diag && mrq->data) {
++			host->oet_fault = mrq->cmd->error;
++			host->oet_330_ready = false;
++			if (mrq->data)
++				mrq->data->bytes_xfered = 0;
++		}
+ 		goto request_end;
+ 	}
+ 
+ 	/* prepare data */
+ 	if (mrq->data) {
++		if (host->oet_diag) {
++			/* Do not let a stale completion satisfy the request which is about
++			 * to publish OWN.  IRQ state and the hardware latch are cleared
++			 * while the host lock still excludes the diagnostic IRQ branch. */
++			spin_lock_irqsave(&host->lock, flags);
++			tmp_reg = himci_readl(host->base + MCI_INTMASK);
++			tmp_reg &= ~DATA_INT_MASK;
++			himci_writel(tmp_reg, host->base + MCI_INTMASK);
++			host->irq_status = 0;
++			host->pending_events &= ~HIMCI_PEND_DTO_M;
++			himci_writel(ALL_SD_INT_CLR, host->base + MCI_RINTSTS);
++			spin_unlock_irqrestore(&host->lock, flags);
++		}
+ 		ret = himci_setup_data(host, mrq->data);
+ 		if (ret) {
+ 			mrq->data->error = ret;
++			if (host->oet_diag) {
++				host->oet_fault = ret;
++				host->oet_330_ready = false;
++				mrq->data->bytes_xfered = 0;
++			}
+ 			himci_trace(3, "data setup is error!");
+ 			goto request_end;
+ 		}
+@@ -1040,7 +1220,13 @@
+ 			fifo_count++;
+ 			if (fifo_count >= retry_count) {
+ 				pr_info("fifo reset is timeout!");
+-				return;
++				if (!host->oet_diag)
++					return;
++				mrq->data->error = -ETIMEDOUT;
++				host->oet_fault = -ETIMEDOUT;
++				host->oet_330_ready = false;
++				mrq->data->bytes_xfered = 0;
++				goto request_end;
+ 			}
+ 		} while (tmp_reg & FIFO_RESET);
+ 
+@@ -1069,12 +1255,31 @@
+ 	if (ret) {
+ 		mrq->cmd->error = ret;
+ 		himci_idma_stop(host);
++		if (host->oet_diag && mrq->data) {
++			host->oet_fault = ret;
++			host->oet_330_ready = false;
++			mrq->data->bytes_xfered = 0;
++		}
+ 		himci_trace(3, "can't send card cmd! ret = %d", ret);
+ 		goto request_end;
+ 	}
+ 
+ 	/* wait command send complete */
+-	himci_wait_cmd_complete(host);
++	if (host->oet_diag && mrq->data) {
++		ret = himci_wait_cmd_complete(host);
++		if (ret || mrq->cmd->error) {
++			int error = mrq->cmd->error ? mrq->cmd->error : ret;
++
++			mrq->cmd->error = error;
++			host->oet_fault = error;
++			host->oet_330_ready = false;
++			mrq->data->bytes_xfered = 0;
++			himci_idma_stop(host);
++			goto request_end;
++		}
++	} else {
++		himci_wait_cmd_complete(host);
++	}
+ 
+ 	/* start data transfer */
+ 	if (mrq->data) {
+@@ -1149,6 +1354,15 @@
+ 	}
+ 
+ request_end:
++	if (host->oet_diag && mrq->data &&
++	    (mrq->cmd->error || mrq->data->error || host->oet_fault)) {
++		int error = host->oet_fault ? host->oet_fault :
++			(mrq->cmd->error ? mrq->cmd->error : mrq->data->error);
++
++		host->oet_fault = error;
++		host->oet_330_ready = false;
++		mrq->data->bytes_xfered = 0;
++	}
+ 	/* clear MMC host intr */
+ 	spin_lock_irqsave(&host->lock, flags);
+ 	himci_writel(ALL_SD_INT_CLR, host->base + MCI_RINTSTS);
+@@ -2073,6 +2287,9 @@
+ 	struct himci_host *host = mmc_priv(mmc);
+ 	unsigned int port = host->port;
+ 
++	if (host->oet_diag)
++		return;
++
+ 	reg_value = himci_readl(host->base + MCI_RESET_N);
+ 	reg_value &= ~(MMC_RST_N << port);
+ 	himci_writel(reg_value, host->base + MCI_RESET_N);
+@@ -2150,6 +2367,22 @@
+ 
+ 	spin_lock(&host->lock);
+ 	state = himci_readl(host->base + MCI_RINTSTS);
++	if (host->oet_diag) {
++		if (host->oet_dma_active &&
++		    (state & (DATA_INT_MASK | HTO_INT_STATUS | DRTO_INT_STATUS |
++			      FRUN_INT_STATUS))) {
++			host->irq_status |= state;
++			himci_writel(state & (DATA_INT_MASK | HTO_INT_STATUS |
++					DRTO_INT_STATUS | FRUN_INT_STATUS),
++				     host->base + MCI_RINTSTS);
++			host->pending_events |= HIMCI_PEND_DTO_M;
++			handle = 1;
++		}
++		spin_unlock(&host->lock);
++		if (handle)
++			wake_up(&host->intr_wait);
++		return handle ? IRQ_HANDLED : IRQ_NONE;
++	}
+ 	spin_unlock(&host->lock);
+ 
+ 	/* bugfix: when send soft stop to SD Card, Host will report
+@@ -2242,6 +2475,14 @@
+ 	platform_set_drvdata(pdev, mmc);
+ 
+ 	mmc->ops = &himci_ops;
++	host = mmc_priv(mmc);
++	host->slot = -1;
++	spin_lock_init(&host->lock);
++	init_timer(&host->timer);
++	host->timer.function = himci_detect_card;
++	host->timer.data = (uintptr_t)host;
++	BUILD_BUG_ON(sizeof(struct himci_des) != 16);
++	BUILD_BUG_ON(PAGE_SIZE + 512 > CMD_DES_PAGE_SIZE);
+ 
+ #if defined(CONFIG_ARCH_HI3516CV500) || defined(CONFIG_ARCH_HI3516DV300) || \
+     defined(CONFIG_ARCH_HI3556V200)  || defined(CONFIG_ARCH_HI3559V200)  || \
+@@ -2304,6 +2545,12 @@
+ 	mmc->ocr_avail = MMC_VDD_32_33 | MMC_VDD_33_34;
+ 
+ 	host = mmc_priv(mmc);
++	if (host->oet_diag) {
++		mmc->max_segs = 1;
++		mmc->max_blk_count = 1;
++		mmc->max_req_size = 512;
++		mmc->max_seg_size = 512;
++	}
+ 	host->slot = -1;
+ 	for (i = 0; i < HIMCI_SLOT_NUM; i++) {
+ 		if (!mci_host[i]) {
+@@ -2339,6 +2586,21 @@
+ 		ret = -ENOMEM;
+ 		goto out;
+ 	}
++	if (host->oet_diag) {
++		struct himci_des *oet_des = (struct himci_des *)host->dma_vaddr;
++
++		if (host->dma_paddr > ~0U - (PAGE_SIZE + 512)) {
++			ret = -EIO;
++			goto out;
++		}
++		/* Descriptor zero is fixed for the allocation lifetime.  Only OWN is
++		 * changed for an admitted request. */
++		oet_des->idmac_des_ctrl = DMA_DES_NEXT_DES |
++			DMA_DES_FIRST_DES | DMA_DES_LAST_DES;
++		oet_des->idmac_des_buf_size = 512;
++		oet_des->idmac_des_buf_addr = (u32)host->dma_paddr + PAGE_SIZE;
++		oet_des->idmac_des_next_addr = 0;
++	}
+ 
+ 	host->base = devm_ioremap_resource(&pdev->dev, host_ioaddr_res);
+ 	if (IS_ERR_OR_NULL(host->base)) {
+@@ -2347,8 +2609,6 @@
+ 		goto out;
+ 	}
+ 
+-	spin_lock_init(&host->lock);
+-
+ 	host->crg_rst = devm_reset_control_get(&pdev->dev, "mmc_reset");
+ 	if (IS_ERR_OR_NULL(host->crg_rst)) {
+ 		himci_error("get rst fail.\n");
+@@ -2375,16 +2635,16 @@
+ 	himci_init_host(host);
+ 	host->card_status = himci_sys_card_detect(host);
+ 
+-	init_timer(&host->timer);
+-	host->timer.function = himci_detect_card;
+-	host->timer.data = (uintptr_t)host;
+-	host->timer.expires = jiffies + detect_time;
+-	add_timer(&host->timer);
++	if (!host->oet_diag) {
++		host->timer.expires = jiffies + detect_time;
++		add_timer(&host->timer);
++	}
+ 
+ 	init_waitqueue_head(&host->intr_wait);
+ 	irq = platform_get_irq(pdev, 0);
+ 	if (irq < 0) {
+ 		pr_err("no IRQ defined!\n");
++		ret = irq;
+ 		goto out;
+ 	}
+ 
+@@ -2399,15 +2659,19 @@
+ 	return 0;
+ out:
+ 	if (host) {
+-		del_timer(&host->timer);
+-
+-		if (host->base)
++		host->removing = true;
++		del_timer_sync(&host->timer);
++		if (host->slot >= 0 && host->slot < HIMCI_SLOT_NUM)
++			mci_host[host->slot] = NULL;
++
++		if (!IS_ERR_OR_NULL(host->base))
+ 			devm_iounmap(&pdev->dev, host->base);
+ 
+-		if (host->dma_vaddr)
++		if (host->dma_vaddr && !host->oet_dma_published)
+ 			dma_free_coherent(&pdev->dev, CMD_DES_PAGE_SIZE,
+ 					host->dma_vaddr, host->dma_paddr);
+ 	}
++	platform_set_drvdata(pdev, NULL);
+ 	if (mmc)
+ 		mmc_free_host(mmc);
+ 	/* crg_ctrl and misc_ctrl_1 are deliberately left mapped: they are shared
+@@ -2455,8 +2719,9 @@
+ 		 * unbind/rebind left the peripheral clock on for good. */
+ 		clk_disable_unprepare(host->clk);
+ 		devm_iounmap(&pdev->dev, host->base);
+-		dma_free_coherent(&pdev->dev, CMD_DES_PAGE_SIZE, host->dma_vaddr,
+-				host->dma_paddr);
++		if (!host->oet_dma_published)
++			dma_free_coherent(&pdev->dev, CMD_DES_PAGE_SIZE, host->dma_vaddr,
++					host->dma_paddr);
+ 		mmc_free_host(mmc);
+ 	}
+ 	return 0;
+@@ -2471,6 +2736,9 @@
+ 		unsigned int val;
+ 		struct himci_host *host = mmc_priv(mmc);
+ 
++		if (host->oet_diag)
++			return;
++
+ 		/* bugfix: host reset can trigger error intr */
+ 		himci_writel(0, host->base + MCI_IDINTEN);
+ 		himci_writel(0, host->base + MCI_INTMASK);
+@@ -2491,6 +2759,8 @@
+ 
+ 	if (mmc) {
+ 		host = mmc_priv(mmc);
++		if (host->oet_diag)
++			return -EBUSY;
+ 		del_timer_sync(&host->timer);
+ 
+ 		if (__clk_is_enabled(host->clk))
+@@ -2508,6 +2778,8 @@
+ 
+ 	if (mmc) {
+ 		host = mmc_priv(mmc);
++		if (host->oet_diag)
++			return -EBUSY;
+ 
+ 		if (!__clk_is_enabled(host->clk))
+ 			clk_prepare_enable(host->clk);
+@@ -2530,11 +2802,15 @@
+ 	struct mmc_host *mmc = NULL;
+ 	struct himci_host *host;
+ 
++	if (slot < 0 || slot >= HIMCI_SLOT_NUM)
++		return;
+ 	host = mci_host[slot];
+ 	if (!host || !host->mmc) {
+ 		himci_trace(5, "mmc%d: invalid slot!\n", slot);
+ 		return;
+ 	}
++	if (host->oet_diag)
++		return;
+ 
+ 	mmc = host->mmc;
+ 	del_timer_sync(&host->timer);
+--- a/drivers/mmc/host/himci/himci.h
++++ b/drivers/mmc/host/himci/himci.h
+@@ -129,6 +129,8 @@
+ 	/* Opt-in diagnostic voltage admission state; mmc_alloc_host() zeroes it. */
+ 	bool		oet_diag;
+ 	bool		oet_330_ready;
++	bool		oet_dma_active;
++	bool		oet_dma_published;
+ 	int		oet_fault;
+     unsigned int error_count;
+     unsigned int data_error_count;

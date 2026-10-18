@@ -1,0 +1,13 @@
+--- a/kernel/osal/hi3516cv500/osal_device.c
++++ b/kernel/osal/hi3516cv500/osal_device.c
+@@ -752,9 +752,9 @@
+         osal_printk("%s - parameter invalid!\n", __FUNCTION__);
+         return -1;
+     }
++    osal_dev->dev = NULL;
+     kfree(pdev);
+     pdev = NULL;
+-    osal_dev->dev = NULL;
+     return 0;
+ }
+ EXPORT_SYMBOL(osal_destroydev);

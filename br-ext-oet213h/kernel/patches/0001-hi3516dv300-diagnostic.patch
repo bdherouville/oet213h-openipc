@@ -1,0 +1,630 @@
+diff --git a/arch/arm/boot/dts/hisilicon/Makefile b/arch/arm/boot/dts/hisilicon/Makefile
+index 5ce0512c0..3f4a857f0 100644
+--- a/arch/arm/boot/dts/hisilicon/Makefile
++++ b/arch/arm/boot/dts/hisilicon/Makefile
+@@ -11,3 +11,5 @@ dtb-$(CONFIG_ARCH_HIX5HD2) += \
+ 	hisi-x5hd2-dkb.dtb
+ dtb-$(CONFIG_ARCH_SD5203) += \
+ 	sd5203.dtb
++
++dtb-$(CONFIG_ARCH_HI3516DV300) += uniview-oet213h-diagnostic.dtb
+diff --git a/arch/arm/boot/dts/hisilicon/uniview-oet213h-diagnostic.dts b/arch/arm/boot/dts/hisilicon/uniview-oet213h-diagnostic.dts
+new file mode 100644
+index 000000000..d6c36e522
+--- /dev/null
++++ b/arch/arm/boot/dts/hisilicon/uniview-oet213h-diagnostic.dts
+@@ -0,0 +1,88 @@
++// SPDX-License-Identifier: MIT
++/dts-v1/;
++
++/* Compile-only diagnostic candidate, NOT validated for physical boot.
++ * OBSERVED: captured FDT SHA256
++ * a29bbc39cda8e1c2c6a75d7ad1c01469e75cf41a97632a9e6e94f4ad43ad1ab5
++ * supplies CPU, GIC, timer, CRG and UART declarations below.
++ * OBSERVED: iomem capture console-auth-20260908T202959Z.bin supplies
++ * the Linux RAM range; it is NOT total physical DDR capacity.
++ * DERIVED policy: expose only CPU0 and the console essentials for a first
++ * diagnostic. No storage, GPIO, network, display or vendor MMZ nodes.
++ * Driver initialization and boot placement still require review.
++ */
++/ {
++    model = "Uniview OET-213H diagnostic candidate";
++    compatible = "uniview,oet213h", "hisilicon,hi3516dv300";
++    #address-cells = <1>;
++    #size-cells = <1>;
++    interrupt-parent = <&gic>;
++
++    aliases { serial0 = &uart0; };
++    chosen {
++        stdout-path = "serial0:115200n8";
++        bootargs = "console=ttyAMA0,115200";
++    };
++
++    memory@80000000 {
++        device_type = "memory";
++        reg = <0x80000000 0x14000000>;
++    };
++
++    cpus {
++        #address-cells = <1>;
++        #size-cells = <0>;
++        cpu@0 {
++            device_type = "cpu";
++            compatible = "arm,cortex-a7";
++            reg = <0>;
++        };
++    };
++
++    gic: interrupt-controller@10301000 {
++        compatible = "arm,cortex-a7-gic";
++        interrupt-controller;
++        #interrupt-cells = <3>;
++        #address-cells = <0>;
++        reg = <0x10301000 0x1000>, <0x10302000 0x100>;
++    };
++
++    timer {
++        compatible = "arm,armv7-timer";
++        interrupts = <1 13 0xf08>, <1 14 0xf08>;
++        // OBSERVED: boot log also reports the architectural timer at 50 MHz.
++        clock-frequency = <50000000>;
++    };
++
++    crg: clock-controller@12010000 {
++        compatible = "hisilicon,hi3516dv300-clock";
++        reg = <0x12010000 0x1000>;
++        #clock-cells = <1>;
++        #reset-cells = <2>;
++    };
++
++    soc {
++        compatible = "simple-bus";
++        #address-cells = <1>;
++        #size-cells = <1>;
++        ranges;
++        // OBSERVED: acquired stock FDT supplies this exact binding/range/offset.
++        // DOCUMENTED: DV300 SC_SYSRES is write-only; any write requests reset
++        // when SC_LOCKEN permits it. Use the direct-write hisi-reboot driver,
++        // not a generic read-modify-write syscon reset. Physical test pending.
++        system-controller@12020000 {
++            compatible = "hisilicon,sysctrl";
++            reg = <0x12020000 0x1000>;
++            reboot-offset = <0x4>;
++        };
++        uart0: serial@120a0000 {
++            compatible = "arm,pl011", "arm,primecell";
++            reg = <0x120a0000 0x1000>;
++            interrupts = <0 6 4>;
++            // OBSERVED: stock clock index 0x28; modern DV300 header agrees.
++            clocks = <&crg 40>;
++            clock-names = "apb_pclk";
++            status = "okay";
++        };
++    };
++};
+diff --git a/arch/arm/mach-hisi/Kconfig b/arch/arm/mach-hisi/Kconfig
+index 7b3440687..63465d499 100644
+--- a/arch/arm/mach-hisi/Kconfig
++++ b/arch/arm/mach-hisi/Kconfig
+@@ -13,6 +13,17 @@ if ARCH_HISI
+ 
+ menu "Hisilicon platform type"
+ 
++config ARCH_HI3516DV300
++	bool "Hi3516DV300/CV500 single-CPU diagnostic platform"
++	depends on ARCH_MULTI_V7 && !SMP
++	select HAVE_ARM_ARCH_TIMER
++	select COMMON_CLK_HI3516DV300
++	help
++	  Compile-only OET-213H bring-up candidate. Secondary CPU startup,
++	  storage and media are not implemented by this platform option.
++	  Physical boot has not been validated.
++
++
+ config ARCH_HI3xxx
+ 	bool "Hisilicon Hi36xx family"
+ 	depends on ARCH_MULTI_V7
+diff --git a/arch/arm/mach-hisi/Makefile b/arch/arm/mach-hisi/Makefile
+index 39476355e..34a736bbf 100644
+--- a/arch/arm/mach-hisi/Makefile
++++ b/arch/arm/mach-hisi/Makefile
+@@ -8,3 +8,5 @@ CFLAGS_platmcpm.o	:= -march=armv7-a
+ obj-y	+= hisilicon.o
+ obj-$(CONFIG_MCPM)		+= platmcpm.o
+ obj-$(CONFIG_SMP)		+= platsmp.o hotplug.o
++
++obj-$(CONFIG_ARCH_HI3516DV300) += hi3516dv300.o
+diff --git a/arch/arm/mach-hisi/hi3516dv300.c b/arch/arm/mach-hisi/hi3516dv300.c
+new file mode 100644
+index 000000000..20fbbcd74
+--- /dev/null
++++ b/arch/arm/mach-hisi/hi3516dv300.c
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* DERIVED: minimal machine match from the acquired DV300-compatible FDT.
++ * Physical chip marking is CV500. No SMP/reset/pinmux implementation here.
++ * This diagnostic platform has not been boot-validated on OET-213H.
++ */
++#include <asm/mach/arch.h>
++
++static const char *const hi3516dv300_compat[] __initconst = {
++	"hisilicon,hi3516dv300",
++	"hisilicon,hi3516cv500",
++	"hisilicon,hi3516av300",
++	NULL,
++};
++
++DT_MACHINE_START(HI3516DV300, "Hi3516DV300/CV500 diagnostic")
++	.dt_compat = hi3516dv300_compat,
++MACHINE_END
+diff --git a/drivers/clk/hisilicon/Kconfig b/drivers/clk/hisilicon/Kconfig
+index c1ec75aa4..7023877ec 100644
+--- a/drivers/clk/hisilicon/Kconfig
++++ b/drivers/clk/hisilicon/Kconfig
+@@ -74,3 +74,11 @@ config STUB_CLK_HI3660
+ 	default COMMON_CLK_HI3660
+ 	help
+ 	  Build the Hisilicon Hi3660 stub clock driver.
++
++config COMMON_CLK_HI3516DV300
++	bool "Hi3516DV300/CV500 diagnostic clock driver"
++	depends on ARCH_HISI
++	select RESET_HISI
++	help
++	  Public reference clock tables, adapted for diagnostic bring-up.
++	  Board-specific rates and unused-clock effects remain unvalidated.
+diff --git a/drivers/clk/hisilicon/Makefile b/drivers/clk/hisilicon/Makefile
+index 2978e56cb..baac724e0 100644
+--- a/drivers/clk/hisilicon/Makefile
++++ b/drivers/clk/hisilicon/Makefile
+@@ -18,3 +18,5 @@ obj-$(CONFIG_COMMON_CLK_HI6220)	+= clk-hi6220.o
+ obj-$(CONFIG_RESET_HISI)	+= reset.o
+ obj-$(CONFIG_STUB_CLK_HI6220)	+= clk-hi6220-stub.o
+ obj-$(CONFIG_STUB_CLK_HI3660)	+= clk-hi3660-stub.o
++
++obj-$(CONFIG_COMMON_CLK_HI3516DV300) += clk-hi3516dv300.o
+diff --git a/drivers/clk/hisilicon/clk-hi3516dv300.c b/drivers/clk/hisilicon/clk-hi3516dv300.c
+new file mode 100644
+index 000000000..4a610ffad
+--- /dev/null
++++ b/drivers/clk/hisilicon/clk-hi3516dv300.c
+@@ -0,0 +1,283 @@
++/*
++ * Hi3516DV300 Clock Driver
++ *
++ * Copyright (c) 2016-2017 HiSilicon Technologies Co., Ltd.
++ *
++ * This program is free software; you can redistribute  it and/or modify it
++ * under  the terms of  the GNU General Public License as published by the
++ * Free Software Foundation;  either version 2 of the  License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ *
++ */
++
++#include <dt-bindings/clock/hi3516dv300-clock.h>
++#include <linux/clk-provider.h>
++#include <linux/module.h>
++#include <linux/of_device.h>
++#include <linux/platform_device.h>
++#include "clk.h"
++#include "crg.h"
++#include "reset.h"
++
++static struct hisi_fixed_rate_clock hi3516dv300_fixed_rate_clks[] __initdata = {
++	{ HI3516DV300_FIXED_3M,		"3m",	NULL, 0, 3000000, },
++	{ HI3516DV300_FIXED_6M,		"6m",	NULL, 0, 6000000, },
++	{ HI3516DV300_FIXED_12M,	"12m",	NULL, 0, 12000000, },
++	{ HI3516DV300_FIXED_24M,	"24m",	NULL, 0, 24000000, },
++	{ HI3516DV300_FIXED_25M,	"25m",	NULL, 0, 25000000, },
++	{ HI3516DV300_FIXED_50M,	"50m",	NULL, 0, 50000000, },
++	{ HI3516DV300_FIXED_54M,	"54m",	NULL, 0, 54000000, },
++	{ HI3516DV300_FIXED_83P3M,	"83.3m",NULL, 0, 83300000, },
++	{ HI3516DV300_FIXED_100M,	"100m", NULL, 0, 100000000, },
++	{ HI3516DV300_FIXED_125M,	"125m", NULL, 0, 125000000, },
++	{ HI3516DV300_FIXED_150M,	"150m", NULL, 0, 150000000, },
++	{ HI3516DV300_FIXED_163M,	"163m", NULL, 0, 163000000, },
++	{ HI3516DV300_FIXED_200M,	"200m", NULL, 0, 200000000, },
++	{ HI3516DV300_FIXED_250M,	"250m", NULL, 0, 250000000, },
++	{ HI3516DV300_FIXED_257M,	"257m", NULL, 0, 257000000, },
++	{ HI3516DV300_FIXED_300M,	"300m", NULL, 0, 300000000, },
++	{ HI3516DV300_FIXED_324M,	"324m", NULL, 0, 324000000, },
++	{ HI3516DV300_FIXED_342M,	"342m", NULL, 0, 342000000, },
++	{ HI3516DV300_FIXED_375M,	"375m", NULL, 0, 375000000, },
++	{ HI3516DV300_FIXED_396M,	"396m", NULL, 0, 396000000, },
++	{ HI3516DV300_FIXED_400M,	"400m", NULL, 0, 400000000, },
++	{ HI3516DV300_FIXED_448M,	"448m", NULL, 0, 448000000, },
++	{ HI3516DV300_FIXED_500M,	"500m", NULL, 0, 500000000, },
++	{ HI3516DV300_FIXED_540M,	"540m", NULL, 0, 540000000, },
++	{ HI3516DV300_FIXED_600M,	"600m", NULL, 0, 600000000, },
++	{ HI3516DV300_FIXED_750M,	"750m",	NULL, 0, 750000000, },
++	{ HI3516DV300_FIXED_1000M,	"1000m",NULL, 0, 1000000000, },
++	{ HI3516DV300_FIXED_1500M,	"1500m",NULL, 0, 1500000000UL, },
++};
++
++static const char *sysaxi_mux_p[] __initconst = {
++	"24m", "200m", "300m"
++};
++static const char *sysapb_mux_p[] __initconst = {"24m", "50m"};
++static const char *uart_mux_p[] __initconst = {"24m", "6m"};
++static const char *fmc_mux_p[] __initconst = {"24m", "100m", "150m", "163m", "200m", "257m", "300m", "396m"};
++static const char *eth_mux_p[] __initconst = {"100m", "54m"};
++static const char *mmc_mux_p[] __initconst = {"100m", "50m", "25m"};
++static const char *pwm_mux_p[] __initconst = {"3m", "50m", "24m", "24m"};
++
++static u32 sysaxi_mux_table[] = {0, 1, 2};
++static u32 sysapb_mux_table[] = {0, 1};
++static u32 uart_mux_table[] = {0, 1};
++static u32 fmc_mux_table[] = {0, 1, 2, 3, 4, 5, 6, 7};
++static u32 eth_mux_table[] = {0, 1};
++static u32 mmc_mux_table[] = {1, 2, 3};
++static u32 pwm_mux_table[] = {0, 1, 2, 3};
++
++static struct hisi_mux_clock hi3516dv300_mux_clks[] __initdata = {
++	{
++		HI3516DV300_SYSAXI_CLK, "sysaxi_mux", sysaxi_mux_p,
++		ARRAY_SIZE(sysaxi_mux_p),
++		CLK_SET_RATE_PARENT, 0x80, 6, 2, 0, sysaxi_mux_table,
++	},
++	{
++		HI3516DV300_SYSAPB_CLK, "sysapb_mux", sysapb_mux_p,
++		ARRAY_SIZE(sysapb_mux_p),
++		CLK_SET_RATE_PARENT, 0x80, 10, 1, 0, sysapb_mux_table,
++	},
++	{
++		HI3516DV300_FMC_MUX, "fmc_mux", fmc_mux_p, ARRAY_SIZE(fmc_mux_p),
++		CLK_SET_RATE_PARENT, 0x144, 2, 3, 0, fmc_mux_table,
++	},
++	{
++		HI3516DV300_MMC0_MUX, "mmc0_mux", mmc_mux_p, ARRAY_SIZE(mmc_mux_p),
++		CLK_SET_RATE_PARENT, 0x148, 2, 2, 0, mmc_mux_table,
++	},
++	{
++		HI3516DV300_MMC1_MUX, "mmc1_mux", mmc_mux_p, ARRAY_SIZE(mmc_mux_p),
++		CLK_SET_RATE_PARENT, 0x160, 2, 2, 0, mmc_mux_table,
++	},
++	{
++		HI3516DV300_MMC2_MUX, "mmc2_mux", mmc_mux_p, ARRAY_SIZE(mmc_mux_p),
++		CLK_SET_RATE_PARENT, 0x154, 2, 2, 0, mmc_mux_table,
++	},
++	{
++		HI3516DV300_UART_MUX, "uart_mux0", uart_mux_p,
++		ARRAY_SIZE(uart_mux_p),
++		CLK_SET_RATE_PARENT, 0x1bc, 18, 1, 0, uart_mux_table,
++	},
++	{
++		HI3516DV300_UART1_MUX, "uart_mux1", uart_mux_p,
++		ARRAY_SIZE(uart_mux_p),
++		CLK_SET_RATE_PARENT, 0x1bc, 19, 1, 0, uart_mux_table,
++	},
++	{
++		HI3516DV300_UART2_MUX, "uart_mux2", uart_mux_p,
++		ARRAY_SIZE(uart_mux_p),
++		CLK_SET_RATE_PARENT, 0x1bc, 20, 1, 0, uart_mux_table,
++	},
++	{
++		HI3516DV300_UART3_MUX, "uart_mux3", uart_mux_p,
++		ARRAY_SIZE(uart_mux_p),
++		CLK_SET_RATE_PARENT, 0x1bc, 21, 1, 0, uart_mux_table,
++	},
++	{
++		HI3516DV300_UART4_MUX, "uart_mux4", uart_mux_p,
++		ARRAY_SIZE(uart_mux_p),
++		CLK_SET_RATE_PARENT, 0x1bc, 22, 1, 0, uart_mux_table,
++	},
++	{ 	HI3516DV300_PWM_MUX, "pwm_mux", pwm_mux_p,
++		ARRAY_SIZE(pwm_mux_p),
++                CLK_SET_RATE_PARENT, 0x1bc, 8, 2, 0, pwm_mux_table,
++	},
++	/* ethernet clock select */
++	{
++		HI3516DV300_ETH_MUX, "eth_mux", eth_mux_p, ARRAY_SIZE(eth_mux_p),
++		CLK_SET_RATE_PARENT, 0x16c, 7, 1, 0, eth_mux_table,
++	},
++};
++
++static struct hisi_fixed_factor_clock hi3516dv300_fixed_factor_clks[] __initdata = {
++	{
++		HI3516DV300_SYSAXI_CLK, "clk_sysaxi", "sysaxi_mux", 1, 4,
++		CLK_SET_RATE_PARENT
++	},
++};
++
++/* Diagnostic-only policy: keep firmware-enabled gates untouched by the
++ * common clock framework's late unused-clock sweep. Missing device-tree
++ * consumers do not prove that the corresponding physical engine is idle.
++ * This does not prevent explicit consumer operations or quiesce DMA.
++ */
++static struct hisi_gate_clock hi3516dv300_gate_clks[] __initdata = {
++	/* fmc */
++	{
++		HI3516DV300_FMC_CLK, "clk_fmc", "fmc_mux",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x144, 1, 0,
++	},
++	/* mmc */
++	{
++		HI3516DV300_MMC0_CLK, "clk_mmc0", "mmc0_mux",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x148, 1, 0,
++	},
++	{
++		HI3516DV300_MMC1_CLK, "clk_mmc1", "mmc1_mux",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x160, 1, 0,
++	},
++	{
++		HI3516DV300_MMC2_CLK, "clk_mmc2", "mmc2_mux",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x154, 1, 0,
++	},
++	/* uart */
++	{
++		HI3516DV300_UART0_CLK, "clk_uart0", "uart_mux0",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1b8, 0, 0,
++	},
++	{
++		HI3516DV300_UART1_CLK, "clk_uart1", "uart_mux1",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1b8, 1, 0,
++	},
++	{
++		HI3516DV300_UART2_CLK, "clk_uart2", "uart_mux2",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1b8, 2, 0,
++	},
++	{
++		HI3516DV300_UART3_CLK, "clk_uart3", "uart_mux3",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1b8, 3, 0,
++	},
++	{
++		HI3516DV300_UART4_CLK, "clk_uart4", "uart_mux4",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1b8, 4, 0,
++	},
++	/* i2c*/
++	{
++		HI3516DV300_I2C0_CLK, "clk_i2c0", "50m",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1b8, 11, 0,
++	},
++	{
++		HI3516DV300_I2C1_CLK, "clk_i2c1", "50m",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1b8, 12, 0,
++	},
++	{
++		HI3516DV300_I2C2_CLK, "clk_i2c2", "50m",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1b8, 13, 0,
++	},
++	{
++		HI3516DV300_I2C3_CLK, "clk_i2c3", "50m",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1b8, 14, 0,
++	},
++	{
++		HI3516DV300_I2C4_CLK, "clk_i2c4", "50m",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1b8, 15, 0,
++	},
++	{
++		HI3516DV300_I2C5_CLK, "clk_i2c5", "50m",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1b8, 16, 0,
++	},
++	{
++		HI3516DV300_I2C6_CLK, "clk_i2c6", "50m",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1b8, 17, 0,
++	},
++	{
++		HI3516DV300_I2C7_CLK, "clk_i2c7", "50m",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1b8, 18, 0,
++	},
++	/* spi */
++	{
++		HI3516DV300_SPI0_CLK, "clk_spi0", "100m",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1bc, 12, 0,
++	},
++	{
++		HI3516DV300_SPI1_CLK, "clk_spi1", "100m",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1bc, 13, 0,
++	},
++	{
++		HI3516DV300_SPI2_CLK, "clk_spi2", "100m",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1bc, 14, 0,
++	},
++	/* ethernet mac */
++	{
++		HI3516DV300_ETH0_CLK, "clk_eth0", "eth_mux",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x16c, 1, 0,
++	},
++	{
++		HI3516DV300_DMAC_CLK, "clk_dmac", NULL,
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x194, 1, 0,
++	},
++	{
++		HI3516DV300_DMAC_AXICLK, "axiclk_dmac", NULL,
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x194, 2, 0,
++	},
++	/*pwm*/
++	{ 	HI3516DV300_PWM_CLK, "clk_pwm", "pwm_mux",
++		CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0x1bc, 7, 0,
++	},
++};
++
++
++
++static void __init hi3516dv300_clk_init(struct device_node *np)
++{
++	struct hisi_clock_data *clk_data;
++
++	clk_data = hisi_clk_init(np, HI3516DV300_NR_CLKS);
++	if (!clk_data)
++		return;
++	if (IS_ENABLED(CONFIG_RESET_CONTROLLER))
++		hisi_reset_init_early(np, HI3516DV300_NR_RSTS);
++
++	hisi_clk_register_fixed_rate(hi3516dv300_fixed_rate_clks,
++				     ARRAY_SIZE(hi3516dv300_fixed_rate_clks),
++				     clk_data);
++	hisi_clk_register_mux(hi3516dv300_mux_clks, ARRAY_SIZE(hi3516dv300_mux_clks),
++			      clk_data);
++	hisi_clk_register_fixed_factor(hi3516dv300_fixed_factor_clks,
++				       ARRAY_SIZE(hi3516dv300_fixed_factor_clks), clk_data);
++	hisi_clk_register_gate(hi3516dv300_gate_clks,
++			       ARRAY_SIZE(hi3516dv300_gate_clks), clk_data);
++
++}
++
++CLK_OF_DECLARE(hi3516dv300_clk, "hisilicon,hi3516dv300-clock", hi3516dv300_clk_init);
+diff --git a/drivers/clk/hisilicon/reset.c b/drivers/clk/hisilicon/reset.c
+index 93cee17db..ff0f0e870 100644
+--- a/drivers/clk/hisilicon/reset.c
++++ b/drivers/clk/hisilicon/reset.c
+@@ -116,3 +116,34 @@ void hisi_reset_exit(struct hisi_reset_controller *rstc)
+ 	reset_controller_unregister(&rstc->rcdev);
+ }
+ EXPORT_SYMBOL_GPL(hisi_reset_exit);
++
++/* Early OF clock-provider counterpart to the platform-device reset setup.
++ * Based on OpenIPC's GPL HiSilicon helper, with registration failure cleanup.
++ */
++int __init hisi_reset_init_early(struct device_node *np, int nr_rsts)
++{
++	struct hisi_reset_controller *rstc;
++	int ret;
++
++	rstc = kzalloc(sizeof(*rstc), GFP_KERNEL);
++	if (!rstc)
++		return -ENOMEM;
++	rstc->membase = of_iomap(np, 0);
++	if (!rstc->membase) {
++		kfree(rstc);
++		return -ENOMEM;
++	}
++	spin_lock_init(&rstc->lock);
++	rstc->rcdev.owner = THIS_MODULE;
++	rstc->rcdev.ops = &hisi_reset_ops;
++	rstc->rcdev.of_node = np;
++	rstc->rcdev.of_reset_n_cells = 2;
++	rstc->rcdev.of_xlate = hisi_reset_of_xlate;
++	rstc->rcdev.nr_resets = nr_rsts;
++	ret = reset_controller_register(&rstc->rcdev);
++	if (ret) {
++		iounmap(rstc->membase);
++		kfree(rstc);
++	}
++	return ret;
++}
+diff --git a/drivers/clk/hisilicon/reset.h b/drivers/clk/hisilicon/reset.h
+index 81ff9e9e3..eeb00a2c0 100644
+--- a/drivers/clk/hisilicon/reset.h
++++ b/drivers/clk/hisilicon/reset.h
+@@ -22,4 +22,6 @@ static inline void hisi_reset_exit(struct hisi_reset_controller *rstc)
+ {}
+ #endif
+ 
++int hisi_reset_init_early(struct device_node *np, int nr_rsts);
++
+ #endif	/* __HISI_RESET_H */
+diff --git a/include/dt-bindings/clock/hi3516dv300-clock.h b/include/dt-bindings/clock/hi3516dv300-clock.h
+new file mode 100644
+index 000000000..408c9b09d
+--- /dev/null
++++ b/include/dt-bindings/clock/hi3516dv300-clock.h
+@@ -0,0 +1,100 @@
++/*
++ * Copyright (c) 2016-2017 HiSilicon Technologies Co., Ltd.
++ *
++ * This program is free software; you can redistribute  it and/or modify it
++ * under  the terms of  the GNU General Public License as published by the
++ * Free Software Foundation;  either version 2 of the  License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ *
++ */
++
++#ifndef __DTS_HI3516DV300_CLOCK_H
++#define __DTS_HI3516DV300_CLOCK_H
++
++/* clk in Hi3516CV500 CRG */
++/* fixed rate clocks */
++#define HI3516DV300_FIXED_3M        1
++#define HI3516DV300_FIXED_6M        2
++#define HI3516DV300_FIXED_12M       3
++#define HI3516DV300_FIXED_24M       4
++#define HI3516DV300_FIXED_50M       5
++#define HI3516DV300_FIXED_83P3M     6
++#define HI3516DV300_FIXED_100M      7
++#define HI3516DV300_FIXED_125M      8
++#define HI3516DV300_FIXED_148P5M    9
++#define HI3516DV300_FIXED_150M      10
++#define HI3516DV300_FIXED_200M      11
++#define HI3516DV300_FIXED_250M      12
++#define HI3516DV300_FIXED_300M      13
++#define HI3516DV300_FIXED_324M      14
++#define HI3516DV300_FIXED_342M      15
++#define HI3516DV300_FIXED_375M      16
++#define HI3516DV300_FIXED_400M      17
++#define HI3516DV300_FIXED_448M      18
++#define HI3516DV300_FIXED_500M      19
++#define HI3516DV300_FIXED_540M      20
++#define HI3516DV300_FIXED_600M      21
++#define HI3516DV300_FIXED_750M      22
++#define HI3516DV300_FIXED_1000M     23
++#define HI3516DV300_FIXED_1500M     24
++#define HI3516DV300_FIXED_54M       25
++#define HI3516DV300_FIXED_25M       26
++#define HI3516DV300_FIXED_163M      27
++#define HI3516DV300_FIXED_257M      28
++#define HI3516DV300_FIXED_396M      29
++
++/* mux clocks */
++#define HI3516DV300_SYSAXI_CLK      30
++#define HI3516DV300_SYSAPB_CLK      31
++#define HI3516DV300_FMC_MUX         32
++#define HI3516DV300_UART_MUX        33
++#define HI3516DV300_MMC0_MUX        34
++#define HI3516DV300_MMC1_MUX        35
++#define HI3516DV300_MMC2_MUX        36
++#define HI3516DV300_UART1_MUX       33
++#define HI3516DV300_UART2_MUX       37
++#define HI3516DV300_UART4_MUX       38
++#define HI3516DV300_ETH_MUX     39
++
++/* gate clocks */
++#define HI3516DV300_UART0_CLK       40
++#define HI3516DV300_UART1_CLK       41
++#define HI3516DV300_UART2_CLK       42
++#define HI3516DV300_FMC_CLK         43
++#define HI3516DV300_ETH0_CLK        44
++#define HI3516DV300_USB2_BUS_CLK    45
++#define HI3516DV300_USB2_CLK        46
++#define HI3516DV300_DMAC_CLK        47
++#define HI3516DV300_SPI0_CLK        48
++#define HI3516DV300_SPI1_CLK        49
++#define HI3516DV300_MMC0_CLK        50
++#define HI3516DV300_MMC1_CLK        51
++#define HI3516DV300_MMC2_CLK        52
++#define HI3516DV300_UART4_CLK       53
++#define HI3516DV300_SPI2_CLK        54
++#define HI3516DV300_I2C0_CLK        55
++#define HI3516DV300_I2C1_CLK        56
++#define HI3516DV300_I2C2_CLK        57
++#define HI3516DV300_I2C3_CLK        58
++#define HI3516DV300_I2C4_CLK        59
++#define HI3516DV300_I2C5_CLK        60
++#define HI3516DV300_I2C6_CLK        61
++#define HI3516DV300_I2C7_CLK        62
++#define HI3516DV300_UART3_MUX       63
++#define HI3516DV300_UART3_CLK       64
++#define HI3516DV300_DMAC_AXICLK     70
++#define HI3516DV300_PWM_CLK         71
++#define HI3516DV300_PWM_MUX         72
++
++#define HI3516DV300_NR_CLKS     256
++#define HI3516DV300_NR_RSTS     256
++
++#endif  /* __DTS_HI3516DV300_CLOCK_H */

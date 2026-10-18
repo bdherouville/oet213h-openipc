@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: MIT
+/include/ "oet213h-diagnostic.dts"
+
+/* Separate, disabled-by-default controller diagnostic specification.
+ * OBSERVED: acquired stock FDT supplies eMMC MMIO, IRQ, CRG clock50 and
+ * reset tuple0x148/0. DERIVED: modern provider names are ciu and reset.
+ * OBSERVED: isolated FIFO experiment measured256 32-bit words.
+ * Physical CRG reset effects and provider binding remain unqualified.
+ * No enumeration, phase programming, pinctrl states or clock-rate request.
+ */
+/ {
+    model = "Uniview OET-213H MMC controller-only review candidate";
+};
+
+&{/chosen} {
+    // DERIVED diagnostic policy: do not automatically restart after panic.
+    bootargs = "console=ttyAMA0,115200 panic=0 OET_DIAGNOSTIC_ACTION=reboot";
+};
+
+&{/soc} {
+    mmc_controller_only: mmc@10100000 {
+        compatible = "uniview,oet213h-dw-mshc-experimental";
+        reg = <0x10100000 0x1000>;
+        interrupts = <0 64 4>;
+        clocks = <&crg 50>;
+        clock-names = "ciu";
+        resets = <&crg 0x148 0>;
+        reset-names = "reset";
+        fifo-depth = <256>;
+        bus-width = <4>;
+        // DERIVED policy limit only; no card clock is configured in this mode.
+        max-frequency = <400000>;
+        non-removable;
+        no-sd;
+        no-sdio;
+        status = "disabled";
+    };
+};

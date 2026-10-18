@@ -1,0 +1,20 @@
+--- a/kernel/osal/hi3516cv500/osal.c
++++ b/kernel/osal/hi3516cv500/osal.c
+@@ -14,7 +14,7 @@
+ #include "osal_mmz.h"
+ #include "../../compat/kernel_compat.h"
+ 
+-static int __init osal_init(void)
++static int osal_init(void)
+ {
+     int ret;
+ 
+@@ -35,7 +35,7 @@
+     return 0;
+ }
+ 
+-static void __exit osal_exit(void)
++static void osal_exit(void)
+ {
+     osal_proc_exit();
+     himedia_exit();

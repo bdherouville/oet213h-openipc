@@ -1,0 +1,960 @@
+diff --git a/drivers/usb/host/xhci-hub.c b/drivers/usb/host/xhci-hub.c
+index b0264bd85..fb63b6cf3 100644
+--- a/drivers/usb/host/xhci-hub.c
++++ b/drivers/usb/host/xhci-hub.c
+@@ -641,7 +641,7 @@ struct xhci_hub *xhci_get_rhub(struct usb_hcd *hcd)
+  * It will release and re-acquire the lock while calling ACPI
+  * method.
+  */
+-static void xhci_set_port_power(struct xhci_hcd *xhci, struct xhci_port *port,
++static int xhci_set_port_power(struct xhci_hcd *xhci, struct xhci_port *port,
+ 				bool on, unsigned long *flags)
+ 	__must_hold(&xhci->lock)
+ {
+@@ -672,6 +672,10 @@ static void xhci_set_port_power(struct xhci_hcd *xhci, struct xhci_port *port,
+ 		usb_acpi_set_power_state(hcd->self.root_hub,
+ 					 port->hcd_portnum, on);
+ 	spin_lock_irqsave(&xhci->lock, *flags);
++	if (xhci_oet_shutdown_access(xhci))
++		return -ESHUTDOWN;
++
++	return 0;
+ }
+ 
+ static void xhci_port_set_test_mode(struct xhci_hcd *xhci, u16 test_mode, int portnum)
+@@ -708,6 +712,8 @@ static int xhci_enter_test_mode(struct xhci_hcd *xhci, u16 test_mode, int portnu
+ 				 i, retval);
+ 	}
+ 	spin_lock_irqsave(&xhci->lock, *flags);
++	if (xhci_oet_shutdown_access(xhci))
++		return -ESHUTDOWN;
+ 	/* Put all ports to the Disable state by clear PP */
+ 	xhci_dbg(xhci, "Disable all port (PP = 0)\n");
+ 	/* Power off USB3 ports*/
+@@ -973,6 +979,8 @@ static int xhci_handle_usb2_port_link_resume(struct xhci_port *port,
+ 			&port->rexit_done,
+ 			msecs_to_jiffies(XHCI_MAX_REXIT_TIMEOUT_MS));
+ 		spin_lock_irqsave(&xhci->lock, *flags);
++		if (xhci_oet_shutdown_access(xhci))
++			return -ESHUTDOWN;
+ 
+ 		if (time_left) {
+ 			if (!port->slot_id) {
+@@ -1098,7 +1106,10 @@ static void xhci_get_usb2_port_status(struct xhci_port *port, u32 *status,
+ 		if (link_state == XDEV_RESUME) {
+ 			err = xhci_handle_usb2_port_link_resume(port, portsc,
+ 								flags);
+-			if (err < 0)
++			if (err == -ESHUTDOWN &&
++			    xhci_oet_shutdown_access(hcd_to_xhci(port->rhub->hcd)))
++				*status = (u32)-ESHUTDOWN;
++			else if (err < 0)
+ 				*status = 0xffffffff;
+ 			else if (port->resume_timestamp || port->rexit_active)
+ 				*status |= USB_PORT_STAT_SUSPEND;
+@@ -1203,6 +1214,10 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
+ 	bus_state = &rhub->bus_state;
+ 
+ 	spin_lock_irqsave(&xhci->lock, flags);
++	if (xhci_oet_shutdown_access(xhci)) {
++		retval = -ESHUTDOWN;
++		goto oet_shutdown;
++	}
+ 	switch (typeReq) {
+ 	case GetHubStatus:
+ 		/* No power source, over-current reported per port */
+@@ -1248,6 +1263,8 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
+ 		}
+ 		trace_xhci_get_port_status(port, portsc);
+ 		status = xhci_get_port_status(hcd, bus_state, portnum, portsc, &flags);
++		if ((int)status == -ESHUTDOWN)
++			goto oet_shutdown;
+ 		if (status == 0xffffffff)
+ 			goto error;
+ 
+@@ -1292,6 +1309,8 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
+ 				spin_unlock_irqrestore(&xhci->lock, flags);
+ 				msleep(10);
+ 				spin_lock_irqsave(&xhci->lock, flags);
++				if (xhci_oet_shutdown_access(xhci))
++					goto oet_shutdown;
+ 			}
+ 			/* In spec software should not attempt to suspend
+ 			 * a port unless the port reports that it is in the
+@@ -1313,12 +1332,16 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
+ 			spin_unlock_irqrestore(&xhci->lock, flags);
+ 			xhci_stop_device(xhci, port->slot_id, 1);
+ 			spin_lock_irqsave(&xhci->lock, flags);
++			if (xhci_oet_shutdown_access(xhci))
++				goto oet_shutdown;
+ 
+ 			xhci_set_link_state(xhci, port, XDEV_U3);
+ 
+ 			spin_unlock_irqrestore(&xhci->lock, flags);
+ 			msleep(10); /* wait device to enter */
+ 			spin_lock_irqsave(&xhci->lock, flags);
++			if (xhci_oet_shutdown_access(xhci))
++				goto oet_shutdown;
+ 
+ 			portsc = xhci_portsc_readl(port);
+ 			bus_state->suspended_ports |= 1 << portnum;
+@@ -1429,6 +1452,8 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
+ 					xhci_dbg(xhci, "missing U0 port change event for port %d-%d\n",
+ 						 hcd->self.busnum, portnum + 1);
+ 				spin_lock_irqsave(&xhci->lock, flags);
++				if (xhci_oet_shutdown_access(xhci))
++					goto oet_shutdown;
+ 				portsc = xhci_portsc_readl(port);
+ 				break;
+ 			}
+@@ -1442,16 +1467,28 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
+ 								flags);
+ 					xhci_stop_device(xhci, port->slot_id, 1);
+ 					spin_lock_irqsave(&xhci->lock, flags);
++					if (xhci_oet_shutdown_access(xhci))
++						goto oet_shutdown;
+ 				}
+ 				xhci_set_link_state(xhci, port, XDEV_U3);
+ 				spin_unlock_irqrestore(&xhci->lock, flags);
+ 				while (retries--) {
+ 					usleep_range(4000, 8000);
+-					portsc = xhci_portsc_readl(port);
++					if (xhci->oet_diagnostic) {
++						spin_lock_irqsave(&xhci->lock, flags);
++						if (xhci_oet_shutdown_access(xhci))
++							goto oet_shutdown;
++						portsc = xhci_portsc_readl(port);
++						spin_unlock_irqrestore(&xhci->lock, flags);
++					} else {
++						portsc = xhci_portsc_readl(port);
++					}
+ 					if ((portsc & PORT_PLS_MASK) == XDEV_U3)
+ 						break;
+ 				}
+ 				spin_lock_irqsave(&xhci->lock, flags);
++				if (xhci_oet_shutdown_access(xhci))
++					goto oet_shutdown;
+ 				portsc = xhci_portsc_readl(port);
+ 				bus_state->suspended_ports |= 1 << portnum;
+ 			}
+@@ -1463,7 +1500,9 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
+ 			 * However, hub_wq will ignore the roothub events until
+ 			 * the roothub is registered.
+ 			 */
+-			xhci_set_port_power(xhci, port, true, &flags);
++			retval = xhci_set_port_power(xhci, port, true, &flags);
++			if (retval)
++				goto oet_shutdown;
+ 			break;
+ 		case USB_PORT_FEAT_RESET:
+ 			portsc |= PORT_RESET;
+@@ -1507,6 +1546,10 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
+ 			break;
+ 		case USB_PORT_FEAT_TEST:
+ 			/* 4.19.6 Port Test Modes (USB2 Test Mode) */
++			if (xhci->oet_diagnostic) {
++				retval = -EOPNOTSUPP;
++				break;
++			}
+ 			if (hcd->speed != HCD_USB2)
+ 				goto error;
+ 
+@@ -1553,6 +1596,8 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
+ 				spin_unlock_irqrestore(&xhci->lock, flags);
+ 				msleep(USB_RESUME_TIMEOUT);
+ 				spin_lock_irqsave(&xhci->lock, flags);
++				if (xhci_oet_shutdown_access(xhci))
++					goto oet_shutdown;
+ 				xhci_set_link_state(xhci, port, XDEV_U0);
+ 				clear_bit(portnum, &bus_state->resuming_ports);
+ 				usb_hcd_end_port_resume(&hcd->self, portnum);
+@@ -1581,7 +1626,9 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
+ 			xhci_disable_port(xhci, port);
+ 			break;
+ 		case USB_PORT_FEAT_POWER:
+-			xhci_set_port_power(xhci, port, false, &flags);
++			retval = xhci_set_port_power(xhci, port, false, &flags);
++			if (retval)
++				goto oet_shutdown;
+ 			break;
+ 		case USB_PORT_FEAT_TEST:
+ 			retval = xhci_exit_test_mode(xhci);
+@@ -1595,6 +1642,10 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
+ 		/* "stall" on error */
+ 		retval = -EPIPE;
+ 	}
++	goto out;
++oet_shutdown:
++	retval = -ESHUTDOWN;
++out:
+ 	spin_unlock_irqrestore(&xhci->lock, flags);
+ 	return retval;
+ }
+@@ -1635,6 +1686,10 @@ int xhci_hub_status_data(struct usb_hcd *hcd, char *buf)
+ 	 * a non-zero value even if there are no status changes.
+ 	 */
+ 	spin_lock_irqsave(&xhci->lock, flags);
++	if (xhci_oet_shutdown_access(xhci)) {
++		spin_unlock_irqrestore(&xhci->lock, flags);
++		return 0;
++	}
+ 
+ 	status = bus_state->resuming_ports;
+ 
+diff --git a/drivers/usb/host/xhci-plat.c b/drivers/usb/host/xhci-plat.c
+index 074d9c731..91a913efa 100644
+--- a/drivers/usb/host/xhci-plat.c
++++ b/drivers/usb/host/xhci-plat.c
+@@ -20,6 +20,8 @@
+ #include <linux/acpi.h>
+ #include <linux/usb/of.h>
+ #include <linux/reset.h>
++#include <linux/delay.h>
++#include <linux/ktime.h>
+ #include <linux/usb/xhci-sideband.h>
+ 
+ #include "xhci.h"
+@@ -31,6 +33,243 @@ static struct hc_driver __read_mostly xhci_plat_hc_driver;
+ static int xhci_plat_setup(struct usb_hcd *hcd);
+ static int xhci_plat_start(struct usb_hcd *hcd);
+ 
++#define OET_XHCI_BASE		0x100e0000
++#define OET_XHCI_SIZE		0x00010000
++#define OET_XHCI_CRG_BASE	0x12010140
++#define OET_XHCI_CRG_BASELINE	0x0000530f
++#define OET_XHCI_CRG_HOST	0x00001304
++#define OET_XHCI_GCTL		0x0000c110
++#define OET_XHCI_DCTL		0x0000c704
++#define OET_XHCI_GCTL_PRTCAPDIR	0x00003000
++#define OET_XHCI_GCTL_HOST	0x00001000
++#define OET_XHCI_GCTL_DEVICE	0x30c12004
++#define OET_XHCI_DCTL_ACTIVE	0xe0000000
++
++static int oet_xhci_set_host_mode(struct platform_device *pdev,
++				  struct usb_hcd *hcd);
++
++static int oet_xhci_crg_write(struct xhci_hcd *xhci, u32 expected, u32 target)
++{
++	if (expected == U32_MAX || readl(xhci->oet_crg) != expected)
++		return -EINVAL;
++	writel(target, xhci->oet_crg);
++	if (readl(xhci->oet_crg) != target)
++		return -EIO;
++	msleep(1);
++	return 0;
++}
++
++/* Diagnostic scheduling bound, not a hardware timing specification.
++ * Cleanup deliberately uses the unbounded-by-deadline primitive above.
++ * A stalled MMIO access cannot be bounded by this software deadline.
++ */
++static int oet_xhci_release_crg(struct xhci_hcd *xhci)
++{
++	static const u32 stages[] = { 0x530f, 0x130f, 0x130e, 0x130c, 0x1304 };
++	ktime_t deadline = ktime_add_ms(ktime_get(), 250);
++	int i, ret;
++
++	xhci->oet_crg_released = 1;
++	for (i = 0; i < ARRAY_SIZE(stages) - 1; i++) {
++		if (ktime_compare(ktime_get(), deadline) >= 0)
++			return -ETIMEDOUT;
++		ret = oet_xhci_crg_write(xhci, stages[i], stages[i + 1]);
++		if (ret)
++			return ret;
++		if (ktime_compare(ktime_get(), deadline) >= 0)
++			return -ETIMEDOUT;
++	}
++	return 0;
++}
++
++static int oet_xhci_restore_crg(struct xhci_hcd *xhci)
++{
++	int ret;
++	u32 crg_value;
++
++	if (!xhci->oet_crg_released)
++		return 0;
++	if (xhci->oet_host_started) {
++		ret = oet_xhci_crg_write(xhci, 0x1304, 0x130c);
++		if (!ret)
++			ret = oet_xhci_crg_write(xhci, 0x130c, OET_XHCI_CRG_BASELINE);
++	} else {
++		/* Pre-host unwind may have stopped between any release stages. */
++		crg_value = readl(xhci->oet_crg);
++		ret = oet_xhci_crg_write(xhci, crg_value, crg_value | 0x8);
++		if (!ret) {
++			crg_value = readl(xhci->oet_crg);
++			if (!(crg_value & 0x8))
++				return -EIO;
++			ret = oet_xhci_crg_write(xhci, crg_value, crg_value | 0x4003);
++		}
++	}
++	if (ret || readl(xhci->oet_crg) != OET_XHCI_CRG_BASELINE)
++		return ret ?: -EIO;
++	xhci->oet_crg_released = 0;
++	pr_info("oet-xhci diagnostic CRG restore complete\n");
++	return 0;
++}
++
++static int oet_xhci_preflight(struct platform_device *pdev, struct usb_hcd *hcd,
++				      struct resource *xhci_res)
++{
++	static const u32 caps[] = { 0x01100020, 0x01000140, 0x0c0000f1,
++		0x07ff000a, 0x0220fe6c, 0x00000480, 0x00000440 };
++	struct xhci_hcd *xhci = hcd_to_xhci(hcd);
++	struct resource *crg_res;
++	u32 irq[3], first[ARRAY_SIZE(caps)], value, offset, next, payload;
++	int i, ret;
++
++	if (!of_machine_is_compatible("uniview,oet213h") ||
++	    !of_machine_is_compatible("hisilicon,hi3516dv300") ||
++	    xhci_res->start != OET_XHCI_BASE || resource_size(xhci_res) != OET_XHCI_SIZE ||
++	    of_property_read_u32_array(pdev->dev.of_node, "interrupts", irq, 3) ||
++	    irq[0] || irq[1] != 27 || irq[2] != 4)
++		return -EINVAL;
++	crg_res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
++	if (!crg_res || crg_res->start != OET_XHCI_CRG_BASE || resource_size(crg_res) != 4)
++		return -EINVAL;
++	xhci->oet_crg = devm_ioremap_resource(&pdev->dev, crg_res);
++	if (IS_ERR(xhci->oet_crg))
++		return PTR_ERR(xhci->oet_crg);
++	if (readl(xhci->oet_crg) != OET_XHCI_CRG_BASELINE || readl(hcd->regs))
++		return -ENODEV;
++	ret = oet_xhci_release_crg(xhci);
++	if (ret)
++		return ret;
++	for (i = 0; i < ARRAY_SIZE(caps); i++)
++		first[i] = readl(hcd->regs + i * sizeof(u32));
++	msleep(1);
++	for (i = 0; i < ARRAY_SIZE(caps); i++)
++		if (first[i] != caps[i] || readl(hcd->regs + i * sizeof(u32)) != caps[i])
++			return -ENODEV;
++	/* All generic xHCI register bases and the standard ext-cap chain are
++	 * admitted only inside the observed 64 KiB aperture. */
++	/* Pinned snapshot: 64 slots, one port and one interrupter. Include
++	 * all doorbells, the complete interrupter and operational port block.
++	 */
++	if ((caps[5] & ~0x3) > OET_XHCI_SIZE - 4 * (HCS_MAX_SLOTS(caps[1]) + 1) ||
++	    (caps[6] & ~0x1f) > OET_XHCI_SIZE - 0x20 - 0x20 ||
++	    HC_LENGTH(caps[0]) > OET_XHCI_SIZE - 0x400 - 0x10 * HCS_MAX_PORTS(caps[1]))
++		return -ERANGE;
++	offset = (caps[4] >> 16) << 2;
++	for (i = 0; offset; i++) {
++		if (i == 64 || offset > OET_XHCI_SIZE - sizeof(u32))
++			return -ERANGE;
++		value = readl(hcd->regs + offset);
++		if (value == U32_MAX)
++			return -ENODEV;
++		/* Bound every payload the admitted generic handlers may read.
++		 * Reject other capability kinds until their accesses are reviewed.
++		 */
++		switch (XHCI_EXT_CAPS_ID(value)) {
++		case XHCI_EXT_CAPS_LEGACY:
++			payload = 8;
++			if (offset > OET_XHCI_SIZE - 8)
++				return -ERANGE;
++			break;
++		case XHCI_EXT_CAPS_PROTOCOL: {
++			u32 ports;
++
++			if (offset > OET_XHCI_SIZE - 16)
++				return -ERANGE;
++			ports = readl(hcd->regs + offset + 8);
++			if (ports == U32_MAX)
++				return -ENODEV;
++			payload = 16 + 4 * XHCI_EXT_PORT_PSIC(ports);
++			if (offset > OET_XHCI_SIZE - payload)
++				return -ERANGE;
++			break;
++		}
++		default:
++			return -EOPNOTSUPP;
++		}
++		next = (value >> 8) & 0xff;
++		if (!next)
++			break;
++		if (next * sizeof(u32) < payload ||
++		    next > (OET_XHCI_SIZE - offset) / sizeof(u32))
++			return -ERANGE;
++		offset += next * sizeof(u32);
++	}
++	value = readl(hcd->regs + 0x20);
++	if (value & (CMD_RUN | CMD_RESET))
++		return -EBUSY;
++	value = readl(hcd->regs + 0x24);
++	if (value == U32_MAX || !(value & STS_HALT) || value & STS_CNR)
++		return -ENODEV;
++	ret = oet_xhci_set_host_mode(pdev, hcd);
++	if (ret)
++		return ret;
++	dev_info(&pdev->dev, "oet-xhci diagnostic accessibility gate passed\n");
++	return 0;
++}
++
++/* The Hi3516DV300 manual (00B06 pp. 12-148/149) documents GCTL
++ * PRTCAPDIR[13:12] and pp. 12-164/165 documents DCTL.  The GPL
++ * phy-hi3516dv300-usb.c reference selects host then delays 20 us.
++ * This is one-way volatile initialization before generic xHCI setup.
++ */
++static int oet_xhci_set_host_mode(struct platform_device *pdev,
++				  struct usb_hcd *hcd)
++{
++	struct xhci_hcd *xhci = hcd_to_xhci(hcd);
++	void __iomem *gctl = hcd->regs + OET_XHCI_GCTL;
++	void __iomem *dctl = hcd->regs + OET_XHCI_DCTL;
++	u32 command, crg, dctl_value, gctl_value, observed_gctl, status;
++
++	gctl_value = readl(gctl);
++	crg = readl(xhci->oet_crg);
++	command = readl(hcd->regs + 0x20);
++	status = readl(hcd->regs + 0x24);
++	dctl_value = readl(dctl);
++	if (gctl_value != OET_XHCI_GCTL_DEVICE || crg != OET_XHCI_CRG_HOST ||
++	    command || status != STS_HALT || dctl_value == U32_MAX) {
++		dev_info(&pdev->dev,
++			 "oet-xhci diagnostic host-mode preflight reject dctl=0x%08x gctl=0x%08x\n",
++			 dctl_value, gctl_value);
++		return -ENODEV;
++	}
++	if (dctl_value & OET_XHCI_DCTL_ACTIVE) {
++		dev_info(&pdev->dev,
++			 "oet-xhci diagnostic host-mode preflight reject dctl=0x%08x gctl=0x%08x\n",
++			 dctl_value, gctl_value);
++		return -EBUSY;
++	}
++
++	/* Revalidate every observed prerequisite immediately before this write. */
++	gctl_value = readl(gctl);
++	crg = readl(xhci->oet_crg);
++	command = readl(hcd->regs + 0x20);
++	status = readl(hcd->regs + 0x24);
++	dctl_value = readl(dctl);
++	if (gctl_value != OET_XHCI_GCTL_DEVICE || crg != OET_XHCI_CRG_HOST ||
++	    command || status != STS_HALT || dctl_value == U32_MAX)
++		return -ENODEV;
++	if (dctl_value & OET_XHCI_DCTL_ACTIVE)
++		return -EBUSY;
++
++	observed_gctl = gctl_value;
++	gctl_value = (gctl_value & ~OET_XHCI_GCTL_PRTCAPDIR) |
++		     OET_XHCI_GCTL_HOST;
++	writel(gctl_value, gctl);
++	if (readl(gctl) != gctl_value)
++		return -EIO;
++	udelay(20);
++
++	crg = readl(xhci->oet_crg);
++	command = readl(hcd->regs + 0x20);
++	status = readl(hcd->regs + 0x24);
++	if (crg != OET_XHCI_CRG_HOST || command || status != STS_HALT ||
++	    readl(gctl) != gctl_value)
++		return -ENODEV;
++
++	dev_info(&pdev->dev, "oet-xhci diagnostic GCTL 0x%08x -> 0x%08x\n",
++		 observed_gctl, gctl_value);
++	return 0;
++}
++
+ static const struct xhci_driver_overrides xhci_plat_overrides __initconst = {
+ 	.extra_priv_size = sizeof(struct xhci_plat_priv),
+ 	.reset = xhci_plat_setup,
+@@ -107,8 +346,15 @@ static int xhci_plat_setup(struct usb_hcd *hcd)
+ 
+ static int xhci_plat_start(struct usb_hcd *hcd)
+ {
++	int ret;
++
+ 	xhci_priv_plat_start(hcd);
+-	return xhci_run(hcd);
++	ret = xhci_run(hcd);
++	if (ret && hcd_to_xhci(hcd)->oet_diagnostic)
++		xhci_oet_diagnostic_fatal(hcd_to_xhci(hcd), "host-start", ret);
++	if (!ret && hcd_to_xhci(hcd)->oet_diagnostic)
++		hcd_to_xhci(hcd)->oet_host_started = 1;
++	return ret;
+ }
+ 
+ #ifdef CONFIG_OF
+@@ -126,6 +372,8 @@ static const struct xhci_plat_priv xhci_plat_brcm = {
+ 
+ static const struct of_device_id usb_xhci_of_match[] = {
+ 	{
++		.compatible = "uniview,oet213h-xhci-diagnostic",
++	}, {
+ 		.compatible = "generic-xhci",
+ 	}, {
+ 		.compatible = "xhci-platform",
+@@ -164,11 +412,14 @@ int xhci_plat_probe(struct platform_device *pdev, struct device *sysdev, const s
+ 	int			irq;
+ 	struct xhci_plat_priv	*priv = NULL;
+ 	const struct of_device_id *of_match;
++	bool oet_diagnostic;
+ 
+ 	if (usb_disabled())
+ 		return -ENODEV;
+ 
+ 	driver = &xhci_plat_hc_driver;
++	oet_diagnostic = of_device_is_compatible(pdev->dev.of_node,
++					   "uniview,oet213h-xhci-diagnostic");
+ 
+ 	irq = platform_get_irq(pdev, 0);
+ 	if (irq < 0)
+@@ -177,7 +428,8 @@ int xhci_plat_probe(struct platform_device *pdev, struct device *sysdev, const s
+ 	if (!sysdev)
+ 		sysdev = &pdev->dev;
+ 
+-	ret = dma_set_mask_and_coherent(sysdev, DMA_BIT_MASK(64));
++	ret = dma_set_mask_and_coherent(sysdev,
++				oet_diagnostic ? DMA_BIT_MASK(32) : DMA_BIT_MASK(64));
+ 	if (ret)
+ 		return ret;
+ 
+@@ -203,6 +455,13 @@ int xhci_plat_probe(struct platform_device *pdev, struct device *sysdev, const s
+ 	hcd->rsrc_len = resource_size(res);
+ 
+ 	xhci = hcd_to_xhci(hcd);
++	if (oet_diagnostic) {
++		xhci->oet_diagnostic = 1;
++		xhci->quirks |= XHCI_NO_64BIT_SUPPORT;
++		ret = oet_xhci_preflight(pdev, hcd, res);
++		if (ret)
++			goto put_hcd;
++	}
+ 
+ 	xhci->allow_single_roothub = 1;
+ 
+@@ -383,6 +642,13 @@ int xhci_plat_probe(struct platform_device *pdev, struct device *sysdev, const s
+ 	reset_control_assert(xhci->reset);
+ 
+ put_hcd:
++	if (oet_diagnostic && hcd_to_xhci(hcd)->oet_crg_released) {
++		int restore_ret = oet_xhci_restore_crg(hcd_to_xhci(hcd));
++
++		if (restore_ret)
++			xhci_oet_diagnostic_fatal(hcd_to_xhci(hcd),
++						  "probe-crg-restore", restore_ret);
++	}
+ 	usb_put_hcd(hcd);
+ 
+ disable_runtime:
+@@ -628,10 +894,20 @@ static const struct acpi_device_id usb_xhci_acpi_match[] = {
+ MODULE_DEVICE_TABLE(acpi, usb_xhci_acpi_match);
+ #endif
+ 
++static void xhci_plat_shutdown(struct platform_device *pdev)
++{
++	struct usb_hcd *hcd = platform_get_drvdata(pdev);
++	struct xhci_hcd *xhci = hcd_to_xhci(hcd);
++
++	usb_hcd_platform_shutdown(pdev);
++	if (xhci->oet_diagnostic && oet_xhci_restore_crg(xhci))
++		xhci_oet_diagnostic_fatal(xhci, "crg-restore", -EIO);
++}
++
+ static struct platform_driver usb_generic_xhci_driver = {
+ 	.probe	= xhci_generic_plat_probe,
+ 	.remove = xhci_plat_remove,
+-	.shutdown = usb_hcd_platform_shutdown,
++	.shutdown = xhci_plat_shutdown,
+ 	.driver	= {
+ 		.name = "xhci-hcd",
+ 		.pm = &xhci_plat_pm_ops,
+diff --git a/drivers/usb/host/xhci-ring.c b/drivers/usb/host/xhci-ring.c
+index 567d7c37a..79219dd37 100644
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -537,6 +537,8 @@ static int xhci_abort_cmd_ring(struct xhci_hcd *xhci, unsigned long flags)
+ 	ret = wait_for_completion_timeout(&xhci->cmd_ring_stop_completion,
+ 					  msecs_to_jiffies(2000));
+ 	spin_lock_irqsave(&xhci->lock, flags);
++	if (xhci_oet_shutdown_access(xhci))
++		return -ESHUTDOWN;
+ 	if (!ret) {
+ 		xhci_dbg(xhci, "No stop event for abort, ring start fail?\n");
+ 		xhci_cleanup_command_queue(xhci);
+@@ -1383,6 +1385,9 @@ void xhci_hc_died(struct xhci_hcd *xhci)
+ 	bool notify;
+ 	int i, j;
+ 
++	if (xhci->oet_diagnostic)
++		xhci_oet_diagnostic_fatal(xhci, "hc-died", -ENODEV);
++
+ 	if (xhci->xhc_state & XHCI_STATE_DYING)
+ 		return;
+ 
+@@ -1726,6 +1731,10 @@ void xhci_handle_command_timeout(struct work_struct *work)
+ 	xhci = container_of(to_delayed_work(work), struct xhci_hcd, cmd_timer);
+ 
+ 	spin_lock_irqsave(&xhci->lock, flags);
++	if (xhci_oet_shutdown_access(xhci)) {
++		spin_unlock_irqrestore(&xhci->lock, flags);
++		return;
++	}
+ 
+ 	/*
+ 	 * If timeout work is pending, or current_cmd is NULL, it means we
+@@ -3105,6 +3114,8 @@ static int xhci_handle_events(struct xhci_hcd *xhci, struct xhci_interrupter *ir
+ 	while (unhandled_event_trb(ir->event_ring)) {
+ 		if (!skip_events)
+ 			err = xhci_handle_event_trb(xhci, ir, ir->event_ring->dequeue);
++		if (xhci_oet_shutdown_access(xhci))
++			return -ESHUTDOWN;
+ 
+ 		/*
+ 		 * If half a segment of events have been handled in one go then
+@@ -3174,6 +3185,8 @@ irqreturn_t xhci_irq(struct usb_hcd *hcd)
+ 	u32 status;
+ 
+ 	spin_lock(&xhci->lock);
++	if (xhci_oet_shutdown_access(xhci))
++		goto out;
+ 	/* Check if the xHC generated the interrupt, or the irq is shared */
+ 	status = readl(&xhci->op_regs->status);
+ 	if (status == ~(u32)0) {
+diff --git a/drivers/usb/host/xhci.c b/drivers/usb/host/xhci.c
+index 5c759ad28..1553679bd 100644
+--- a/drivers/usb/host/xhci.c
++++ b/drivers/usb/host/xhci.c
+@@ -20,6 +20,7 @@
+ #include <linux/string_choices.h>
+ #include <linux/dmi.h>
+ #include <linux/dma-mapping.h>
++#include <linux/panic.h>
+ #include <linux/usb/xhci-sideband.h>
+ 
+ #include "xhci.h"
+@@ -97,6 +98,48 @@ int xhci_handshake(void __iomem *ptr, u32 mask, u32 done, u64 timeout_us)
+ 	return ret;
+ }
+ 
++void __noreturn xhci_oet_diagnostic_fatal(struct xhci_hcd *xhci,
++					  const char *phase, int error)
++{
++	/* Probe failures can precede op_regs initialization. A failing bus may
++	 * also stall additional MMIO reads: report the supplied error only.
++	 */
++	panic("oet-xhci diagnostic fatal: %s err=%d", phase, error);
++}
++
++static void xhci_oet_diagnostic_snapshot(struct xhci_hcd *xhci,
++					 const char *phase, int ret)
++{
++	u32 command;
++	u32 status;
++	u32 crg = U32_MAX;
++	u32 gctl = U32_MAX;
++
++	if (!xhci->oet_diagnostic || !xhci->op_regs)
++		return;
++	if (ret == -ENODEV) {
++		pr_info("oet-xhci snapshot phase=%s ret=%d unavailable=%u command=0x%08x status=0x%08x gctl=0x%08x crg=0x%08x\n",
++			phase, ret, 1, U32_MAX, U32_MAX, U32_MAX, U32_MAX);
++		return;
++	}
++
++	command = readl(&xhci->op_regs->command);
++	status = readl(&xhci->op_regs->status);
++	if (xhci->cap_regs) {
++		/* Hi3516DV300 USB manual pp. 12-148/149: GCTL +0xc110 is
++		 * readable and PRTCAPDIR[13:12] reports host mode.  The OET
++		 * preflight has already validated the 64 KiB aperture.  This is
++		 * read-only diagnostic observation; it never writes GCTL.
++		 */
++		gctl = readl((void __iomem *)xhci->cap_regs + 0xc110);
++	}
++	if (xhci->oet_crg)
++		crg = readl(xhci->oet_crg);
++
++	pr_info("oet-xhci snapshot phase=%s ret=%d unavailable=%u command=0x%08x status=0x%08x gctl=0x%08x crg=0x%08x\n",
++		phase, ret, 0, command, status, gctl, crg);
++}
++
+ /*
+  * Disable interrupts and begin the xHCI halting process.
+  */
+@@ -122,13 +165,17 @@ int xhci_halt(struct xhci_hcd *xhci)
+ 	int ret;
+ 
+ 	xhci_dbg_trace(xhci, trace_xhci_dbg_init, "// Halt the HC");
++	xhci_oet_diagnostic_snapshot(xhci, "halt-before", 0);
+ 	xhci_quiesce(xhci);
+ 
+ 	ret = xhci_handshake(&xhci->op_regs->status,
+ 			STS_HALT, STS_HALT, XHCI_MAX_HALT_USEC);
++	xhci_oet_diagnostic_snapshot(xhci, "halt-after", ret);
+ 	if (ret) {
+ 		if (!(xhci->xhc_state & XHCI_STATE_DYING))
+ 			xhci_warn(xhci, "Host halt failed, %d\n", ret);
++		if (xhci->oet_diagnostic)
++			xhci_oet_diagnostic_fatal(xhci, "halt", ret);
+ 		return ret;
+ 	}
+ 
+@@ -146,6 +193,7 @@ int xhci_start(struct xhci_hcd *xhci)
+ 	u32 temp;
+ 	int ret;
+ 
++	xhci_oet_diagnostic_snapshot(xhci, "start-before", 0);
+ 	temp = readl(&xhci->op_regs->command);
+ 	temp |= (CMD_RUN);
+ 	xhci_dbg_trace(xhci, trace_xhci_dbg_init, "// Turn on HC, cmd = 0x%x.",
+@@ -158,6 +206,7 @@ int xhci_start(struct xhci_hcd *xhci)
+ 	 */
+ 	ret = xhci_handshake(&xhci->op_regs->status,
+ 			STS_HALT, 0, XHCI_MAX_HALT_USEC);
++	xhci_oet_diagnostic_snapshot(xhci, "start-after", ret);
+ 	if (ret == -ETIMEDOUT)
+ 		xhci_err(xhci, "Host took too long to start, "
+ 				"waited %u microseconds.\n",
+@@ -189,11 +238,15 @@ int xhci_reset(struct xhci_hcd *xhci, u64 timeout_us)
+ 	if (state == ~(u32)0) {
+ 		if (!(xhci->xhc_state & XHCI_STATE_DYING))
+ 			xhci_warn(xhci, "Host not accessible, reset failed.\n");
++		if (xhci->oet_diagnostic)
++			xhci_oet_diagnostic_fatal(xhci, "reset-inaccessible", -ENODEV);
+ 		return -ENODEV;
+ 	}
+ 
+ 	if ((state & STS_HALT) == 0) {
+ 		xhci_warn(xhci, "Host controller not halted, aborting reset.\n");
++		if (xhci->oet_diagnostic)
++			xhci_oet_diagnostic_fatal(xhci, "reset-not-halted", -EBUSY);
+ 		return 0;
+ 	}
+ 
+@@ -213,8 +266,11 @@ int xhci_reset(struct xhci_hcd *xhci, u64 timeout_us)
+ 		udelay(1000);
+ 
+ 	ret = xhci_handshake(&xhci->op_regs->command, CMD_RESET, 0, timeout_us);
+-	if (ret)
++	if (ret) {
++		if (xhci->oet_diagnostic)
++			xhci_oet_diagnostic_fatal(xhci, "reset-command", ret);
+ 		return ret;
++	}
+ 
+ 	if (xhci->quirks & XHCI_ASMEDIA_MODIFY_FLOWCONTROL)
+ 		usb_asmedia_modifyflowcontrol(to_pci_dev(xhci_to_hcd(xhci)->self.controller));
+@@ -226,6 +282,15 @@ int xhci_reset(struct xhci_hcd *xhci, u64 timeout_us)
+ 	 * than status until the "Controller Not Ready" flag is cleared.
+ 	 */
+ 	ret = xhci_handshake(&xhci->op_regs->status, STS_CNR, 0, timeout_us);
++	if (ret && xhci->oet_diagnostic)
++		xhci_oet_diagnostic_fatal(xhci, "reset-cnr", ret);
++	if (xhci->oet_diagnostic) {
++		state = readl(&xhci->op_regs->status);
++		command = readl(&xhci->op_regs->command);
++		if (command & (CMD_RUN | CMD_RESET) || !(state & STS_HALT) ||
++		    state & STS_CNR)
++			xhci_oet_diagnostic_fatal(xhci, "reset-verify", -EIO);
++	}
+ 
+ 	xhci->usb2_rhub.bus_state.port_c_suspend = 0;
+ 	xhci->usb2_rhub.bus_state.suspended_ports = 0;
+@@ -703,8 +768,10 @@ void xhci_stop(struct usb_hcd *hcd)
+ 	xhci_remove_dbc_dev(xhci);
+ 
+ 	spin_lock_irq(&xhci->lock);
+-	xhci->xhc_state |= XHCI_STATE_HALTED;
+-	xhci->cmd_ring_state = CMD_RING_STATE_STOPPED;
++	if (!xhci->oet_diagnostic) {
++		xhci->xhc_state |= XHCI_STATE_HALTED;
++		xhci->cmd_ring_state = CMD_RING_STATE_STOPPED;
++	}
+ 	xhci_halt(xhci);
+ 	xhci_reset(xhci, XHCI_RESET_SHORT_USEC);
+ 	spin_unlock_irq(&xhci->lock);
+@@ -749,6 +816,31 @@ EXPORT_SYMBOL_GPL(xhci_stop);
+ void xhci_shutdown(struct usb_hcd *hcd)
+ {
+ 	struct xhci_hcd *xhci = hcd_to_xhci(hcd);
++	bool diagnostic = xhci->oet_diagnostic;
++
++	/* The diagnostic controller's CRG is restored by the platform shutdown
++	 * callback.  Close every software access producer before returning there.
++	 */
++	if (diagnostic) {
++		spin_lock_irq(&xhci->lock);
++		xhci_halt(xhci);
++		xhci_reset(xhci, XHCI_RESET_SHORT_USEC);
++		xhci->oet_shutdown_access = 1;
++		clear_bit(HCD_FLAG_HW_ACCESSIBLE, &hcd->flags);
++		if (xhci->shared_hcd)
++			clear_bit(HCD_FLAG_HW_ACCESSIBLE, &xhci->shared_hcd->flags);
++		spin_unlock_irq(&xhci->lock);
++
++		cancel_delayed_work_sync(&xhci->cmd_timer);
++		clear_bit(HCD_FLAG_POLL_RH, &hcd->flags);
++		timer_delete_sync(&hcd->rh_timer);
++		if (xhci->shared_hcd) {
++			clear_bit(HCD_FLAG_POLL_RH, &xhci->shared_hcd->flags);
++			timer_delete_sync(&xhci->shared_hcd->rh_timer);
++		}
++		synchronize_irq(hcd->irq);
++		return;
++	}
+ 
+ 	if (xhci->quirks & XHCI_SPURIOUS_REBOOT)
+ 		usb_disable_xhci_ports(to_pci_dev(hcd->self.sysdev));
+@@ -766,7 +858,6 @@ void xhci_shutdown(struct usb_hcd *hcd)
+ 
+ 	spin_lock_irq(&xhci->lock);
+ 	xhci_halt(xhci);
+-
+ 	/*
+ 	 * Workaround for spurious wakeps at shutdown with HSW, and for boot
+ 	 * firmware delay in ADL-P PCH if port are left in U3 at shutdown
+@@ -776,7 +867,6 @@ void xhci_shutdown(struct usb_hcd *hcd)
+ 		xhci_reset(xhci, XHCI_RESET_SHORT_USEC);
+ 
+ 	spin_unlock_irq(&xhci->lock);
+-
+ 	xhci_dbg_trace(xhci, trace_xhci_dbg_init,
+ 			"xhci_shutdown completed - status = %x",
+ 			readl(&xhci->op_regs->status));
+@@ -1787,6 +1877,8 @@ static int xhci_urb_dequeue(struct usb_hcd *hcd, struct urb *urb, int status)
+ 		goto err_giveback;
+ 
+ 	/* If xHC is dead take it down and return ALL URBs in xhci_hc_died() */
++	if (xhci_oet_shutdown_access(xhci))
++		goto verify_ring;
+ 	temp = readl(&xhci->op_regs->status);
+ 	if (temp == ~(u32)0 || xhci->xhc_state & XHCI_STATE_DYING) {
+ 		xhci_hc_died(xhci);
+@@ -1798,6 +1890,7 @@ static int xhci_urb_dequeue(struct usb_hcd *hcd, struct urb *urb, int status)
+ 	 * make sure none of the ring related pointers in this URB private data
+ 	 * are touched, such as td_list, otherwise we overwrite freed data
+ 	 */
++verify_ring:
+ 	if (!td_on_ring(&urb_priv->td[0], ep_ring)) {
+ 		xhci_err(xhci, "Canceled URB td not found on endpoint ring");
+ 		for (i = urb_priv->num_tds_done; i < urb_priv->num_tds; i++) {
+@@ -1808,7 +1901,8 @@ static int xhci_urb_dequeue(struct usb_hcd *hcd, struct urb *urb, int status)
+ 		goto err_giveback;
+ 	}
+ 
+-	if (xhci->xhc_state & XHCI_STATE_HALTED) {
++	if (xhci->xhc_state & XHCI_STATE_HALTED ||
++	    xhci_oet_shutdown_access(xhci)) {
+ 		xhci_dbg_trace(xhci, trace_xhci_dbg_cancel_urb,
+ 				"HC halted, freeing TD manually.");
+ 		for (i = urb_priv->num_tds_done;
+@@ -4154,6 +4248,12 @@ int xhci_disable_slot(struct xhci_hcd *xhci, u32 slot_id)
+ 
+ 	spin_lock_irqsave(&xhci->lock, flags);
+ 	/* Don't disable the slot if the host controller is dead. */
++	if (xhci_oet_shutdown_access(xhci) ||
++	    (xhci->xhc_state & XHCI_STATE_HALTED)) {
++		spin_unlock_irqrestore(&xhci->lock, flags);
++		xhci_free_command(xhci, command);
++		return -ENODEV;
++	}
+ 	state = readl(&xhci->op_regs->status);
+ 	if (state == 0xffffffff || (xhci->xhc_state & XHCI_STATE_DYING) ||
+ 			(xhci->xhc_state & XHCI_STATE_HALTED)) {
+@@ -5368,8 +5468,20 @@ EXPORT_SYMBOL_GPL(xhci_update_hub_device);
+ static int xhci_get_frame(struct usb_hcd *hcd)
+ {
+ 	struct xhci_hcd *xhci = hcd_to_xhci(hcd);
++	unsigned long flags;
++	int frame;
++
++	if (!xhci->oet_diagnostic)
++		return readl(&xhci->run_regs->microframe_index) >> 3;
++
++	spin_lock_irqsave(&xhci->lock, flags);
++	if (xhci_oet_shutdown_access(xhci))
++		frame = -ESHUTDOWN;
++	else
++		frame = readl(&xhci->run_regs->microframe_index) >> 3;
++	spin_unlock_irqrestore(&xhci->lock, flags);
+ 	/* EHCI mods by the periodic size.  Why? */
+-	return readl(&xhci->run_regs->microframe_index) >> 3;
++	return frame;
+ }
+ 
+ static void xhci_hcd_init_usb2_data(struct xhci_hcd *xhci, struct usb_hcd *hcd)
+@@ -5471,7 +5583,7 @@ int xhci_gen_setup(struct usb_hcd *hcd, xhci_get_quirks_t get_quirks)
+ 	if (xhci->hci_version > 0x100)
+ 		xhci->hcc_params2 = readl(&xhci->cap_regs->hcc_params2);
+ 
+-	xhci->dma_mask_bits = 64;
++	xhci->dma_mask_bits = xhci->oet_diagnostic ? 32 : 64;
+ 	xhci->max_slots = min(HCS_MAX_SLOTS(hcs_params1), MAX_HC_SLOTS);
+ 	xhci->max_ports = min(HCS_MAX_PORTS(hcs_params1), MAX_HC_PORTS);
+ 	/* xhci-plat or xhci-pci might have set max_interrupters already */
+@@ -5530,7 +5642,14 @@ int xhci_gen_setup(struct usb_hcd *hcd, xhci_get_quirks_t get_quirks)
+ 	    !dma_set_mask(dev, DMA_BIT_MASK(xhci->dma_mask_bits))) {
+ 		xhci_dbg(xhci, "Enabling %u-bit DMA addresses.\n",
+ 			 xhci->dma_mask_bits);
+-		dma_set_coherent_mask(dev, DMA_BIT_MASK(xhci->dma_mask_bits));
++		if (xhci->oet_diagnostic) {
++			retval = dma_set_coherent_mask(dev,
++						       DMA_BIT_MASK(xhci->dma_mask_bits));
++			if (retval)
++				return retval;
++		} else {
++			dma_set_coherent_mask(dev, DMA_BIT_MASK(xhci->dma_mask_bits));
++		}
+ 	} else {
+ 		/*
+ 		 * This is to avoid error in cases where a 32-bit USB
+@@ -5540,7 +5659,13 @@ int xhci_gen_setup(struct usb_hcd *hcd, xhci_get_quirks_t get_quirks)
+ 		if (retval)
+ 			return retval;
+ 		xhci_dbg(xhci, "Enabling 32-bit DMA addresses.\n");
+-		dma_set_coherent_mask(dev, DMA_BIT_MASK(32));
++		if (xhci->oet_diagnostic) {
++			retval = dma_set_coherent_mask(dev, DMA_BIT_MASK(32));
++			if (retval)
++				return retval;
++		} else {
++			dma_set_coherent_mask(dev, DMA_BIT_MASK(32));
++		}
+ 	}
+ 
+ 	spin_lock_init(&xhci->lock);
+@@ -5581,6 +5706,10 @@ static void xhci_clear_tt_buffer_complete(struct usb_hcd *hcd,
+ 	xhci = hcd_to_xhci(hcd);
+ 
+ 	spin_lock_irqsave(&xhci->lock, flags);
++	if (xhci_oet_shutdown_access(xhci)) {
++		spin_unlock_irqrestore(&xhci->lock, flags);
++		return;
++	}
+ 	udev = (struct usb_device *)ep->hcpriv;
+ 	slot_id = udev->slot_id;
+ 	ep_index = xhci_get_endpoint_index(&ep->desc);
+diff --git a/drivers/usb/host/xhci.h b/drivers/usb/host/xhci.h
+index 708e3ccc5..fe7d814a1 100644
+--- a/drivers/usb/host/xhci.h
++++ b/drivers/usb/host/xhci.h
+@@ -1660,6 +1660,13 @@ struct xhci_hcd {
+ 	unsigned		broken_suspend:1;
+ 	/* Indicates that omitting hcd is supported if root hub has no ports */
+ 	unsigned		allow_single_roothub:1;
++	/* OET-213H one-shot host diagnostic; false for every normal xHCI. */
++	unsigned		oet_diagnostic:1;
++	/* Published under xhci->lock after diagnostic halt/reset. */
++	unsigned		oet_shutdown_access:1;
++	unsigned		oet_crg_released:1;
++	unsigned		oet_host_started:1;
++	void __iomem		*oet_crg;
+ 	/* cached extended protocol port capabilities */
+ 	struct xhci_port_cap	*port_caps;
+ 	unsigned int		num_port_caps;
+@@ -1878,6 +1885,14 @@ typedef void (*xhci_get_quirks_t)(struct device *, struct xhci_hcd *);
+ int xhci_handshake(void __iomem *ptr, u32 mask, u32 done, u64 timeout_us);
+ void xhci_quiesce(struct xhci_hcd *xhci);
+ int xhci_halt(struct xhci_hcd *xhci);
++void __noreturn xhci_oet_diagnostic_fatal(struct xhci_hcd *xhci,
++					  const char *phase, int error);
++
++static inline bool xhci_oet_shutdown_access(struct xhci_hcd *xhci)
++{
++	return xhci->oet_diagnostic && xhci->oet_shutdown_access;
++}
++
+ int xhci_start(struct xhci_hcd *xhci);
+ int xhci_reset(struct xhci_hcd *xhci, u64 timeout_us);
+ int xhci_run(struct usb_hcd *hcd);

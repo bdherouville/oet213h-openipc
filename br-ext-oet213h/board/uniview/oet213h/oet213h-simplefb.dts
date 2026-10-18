@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: MIT
+/* Retained-surface simplefb candidate; no hardware admission.
+ * OBSERVED: the selected stock logo is 256x153, stride512, code0x49 at
+ * 0x94000040. DERIVED: its 78,336-byte payload ends at 0x94013240.
+ * Evidence: build/graphics-handoff/physical-devtmpfs-result.json and
+ * analysis/runtime-evidence.json bootlogo_layout_audit_20260909.
+ * Inherit only the accepted Ethernet candidate; no display clock, reset,
+ * supply, power-domain, panel, DMA, or console binding is introduced here.
+ */
+/include/ "oet213h-ethernet.dts"
+
+&{/chosen} {
+    #address-cells = <1>;
+    #size-cells = <1>;
+    ranges;
+
+    framebuffer@94000040 {
+        compatible = "simple-framebuffer";
+        reg = <0x94000040 0x00013200>;
+        width = <256>;
+        height = <153>;
+        stride = <512>;
+        format = "a1r5g5b5";
+        status = "okay";
+    };
+};

@@ -1,0 +1,28 @@
+--- a/arch/arm/boot/dts/hi3516cv500-demb.dts
++++ b/arch/arm/boot/dts/hi3516cv500-demb.dts
+@@ -144,12 +144,20 @@
+ 	};
+ };
+ 
++/* OET-213H bounded RAM eMMC diagnostic; native host enforces 3.3 V,
++ * legacy 400 kHz requests and isolated read-only DMA. See TIB-009 evidence. */
+ &mmc0 {
+-#ifdef CONFIG_MTD
+-	status = "disabled";
+-#else
+-	status = "okay";
+-#endif
++	status = "okay";
++	min-frequency = <400000>;
++	max-frequency = <400000>;
++	bus-width = <4>;
++	uniview,strict-330-ram-diagnostic;
++	no-sdio;
++	no-sd;
++	non-removable;
++	/delete-property/ cap-mmc-highspeed;
++	/delete-property/ cap-mmc-hw-reset;
++	/delete-property/ mmc-hs200-1_8v;
+ };
+ 
+ &mmc1 {

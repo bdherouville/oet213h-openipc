@@ -1,0 +1,506 @@
+--- a/drivers/i2c/busses/hi3516dv300-i2c-platform.c
++++ b/drivers/i2c/busses/hi3516dv300-i2c-platform.c
+@@ -85,19 +85,29 @@
+ 
+ static int oet_hibvt_recheck_i2c0(struct device *dev,
+ 				   struct oet_hibvt_i2c *i2c);
+-
+-static u32 oet_hibvt_read(void *opaque, u32 offset)
++static bool oet_hibvt_i2c0_crg_accessible(struct device *dev,
++					    struct oet_hibvt_i2c *i2c);
++
++static int oet_hibvt_read(void *opaque, u32 offset, u32 *value)
+ {
+ 	struct oet_hibvt_i2c *i2c = opaque;
+ 
+-	return readl(i2c->base + offset);
+-}
+-
+-static void oet_hibvt_write(void *opaque, u32 offset, u32 value)
++	if (i2c->camera_i2c0 &&
++	    !oet_hibvt_i2c0_crg_accessible(i2c->adap.dev.parent, i2c))
++		return i2c->context.io_error ? i2c->context.io_error : -ENODEV;
++	*value = readl(i2c->base + offset);
++	return 0;
++}
++
++static int oet_hibvt_write(void *opaque, u32 offset, u32 value)
+ {
+ 	struct oet_hibvt_i2c *i2c = opaque;
+ 
++	if (i2c->camera_i2c0 &&
++	    !oet_hibvt_i2c0_crg_accessible(i2c->adap.dev.parent, i2c))
++		return i2c->context.io_error ? i2c->context.io_error : -ENODEV;
+ 	writel(value, i2c->base + offset);
++	return 0;
+ }
+ 
+ static u64 oet_hibvt_now_us(void *opaque)
+@@ -113,18 +123,38 @@
+ static int oet_hibvt_disable(struct oet_hibvt_i2c *i2c, u32 *raw)
+ {
+ 	u32 glb;
+-
+-	glb = readl(i2c->base + OET_HIBVT_GLB);
+-	writel(glb & ~OET_HIBVT_GLB_ENABLE, i2c->base + OET_HIBVT_GLB);
+-	writel(0, i2c->base + OET_HIBVT_INTR_EN);
+-	glb = readl(i2c->base + OET_HIBVT_GLB);
+-	*raw = readl(i2c->base + OET_HIBVT_INTR_RAW);
+-	writel(OET_HIBVT_RAW_CLEAR_MASK, i2c->base + OET_HIBVT_INTR_RAW);
++	int ret;
++
++	*raw = 0;
++	if (i2c->context.io_error)
++		return i2c->context.io_error;
++	ret = oet_hibvt_read(i2c, OET_HIBVT_GLB, &glb);
++	if (ret)
++		return ret;
++	ret = oet_hibvt_write(i2c, OET_HIBVT_GLB, glb & ~OET_HIBVT_GLB_ENABLE);
++	if (ret)
++		return ret;
++	ret = oet_hibvt_write(i2c, OET_HIBVT_INTR_EN, 0);
++	if (ret)
++		return ret;
++	ret = oet_hibvt_read(i2c, OET_HIBVT_GLB, &glb);
++	if (ret)
++		return ret;
++	ret = oet_hibvt_read(i2c, OET_HIBVT_INTR_RAW, raw);
++	if (ret)
++		return ret;
++	ret = oet_hibvt_write(i2c, OET_HIBVT_INTR_RAW, OET_HIBVT_RAW_CLEAR_MASK);
++	if (ret)
++		return ret;
+ 	if (glb & OET_HIBVT_GLB_ENABLE)
+ 		return -EIO;
+-	writel(readl(i2c->base + OET_HIBVT_CTRL1) &
+-	       ~(OET_HIBVT_CTRL1_DMA_MASK | OET_HIBVT_CTRL1_START),
+-	       i2c->base + OET_HIBVT_CTRL1);
++	ret = oet_hibvt_read(i2c, OET_HIBVT_CTRL1, &glb);
++	if (ret)
++		return ret;
++	ret = oet_hibvt_write(i2c, OET_HIBVT_CTRL1,
++		glb & ~(OET_HIBVT_CTRL1_DMA_MASK | OET_HIBVT_CTRL1_START));
++	if (ret)
++		return ret;
+ 
+ 	return 0;
+ }
+@@ -175,6 +205,8 @@
+ 		tx = msgs[0].buf;
+ 		tx_len = msgs[0].len;
+ 	}
++	if (i2c->context.io_error)
++		return i2c->context.io_error;
+ 	if (i2c->camera_i2c0 &&
+ 	    oet_hibvt_recheck_i2c0(adap->dev.parent, i2c))
+ 		return -ENODEV;
+@@ -434,12 +466,23 @@
+ static bool oet_hibvt_i2c0_crg_accessible(struct device *dev,
+ 					    struct oet_hibvt_i2c *i2c)
+ {
+-	u32 crg = readl(i2c->pad_regs[0]);
++	u32 crg;
++
++	if (i2c->context.io_error)
++		return false;
++	if (!i2c->pad_regs[0]) {
++		i2c->context.io_error = -ENODEV;
++		i2c->context.failed = 1U;
++		return false;
++	}
++	crg = readl(i2c->pad_regs[0]);
+ 
+ 	if ((crg & oet_hibvt_i2c0_guard[0].mask) ==
+ 	    oet_hibvt_i2c0_guard[0].expected)
+ 		return true;
+ 	dev_err(dev, "I2C0 inherited CRG guard rejected %#x\n", crg);
++	i2c->context.io_error = -ENODEV;
++	i2c->context.failed = 1U;
+ 	return false;
+ }
+ 
+@@ -628,13 +671,18 @@
+ 
+ 	if (!i2c->controller_touched)
+ 		return;
+-	if (!oet_hibvt_i2c0_crg_accessible(dev, i2c)) {
++	if (i2c->context.io_error || !oet_hibvt_i2c0_crg_accessible(dev, i2c)) {
+ 		dev_err(dev, "I2C0 CRG guard drifted; refusing %s cleanup\n", where);
+ 		return;
+ 	}
+-	if (oet_hibvt_disable(i2c, &raw))
+-		dev_err(dev, "I2C0 controller remained enabled during %s cleanup; raw %#x\n",
+-			where, raw);
++	if (oet_hibvt_disable(i2c, &raw)) {
++		if (i2c->context.io_error)
++			dev_err(dev, "I2C0 access lost during %s cleanup; quiescence unknown\n",
++				where);
++		else
++			dev_err(dev, "I2C0 controller remained enabled during %s cleanup; raw %#x\n",
++				where, raw);
++	}
+ }
+ 
+ static int oet_hibvt_probe(struct platform_device *pdev)
+@@ -731,7 +779,10 @@
+ 		i2c->controller_touched = true;
+ 	ret = oet_hibvt_disable(i2c, &raw);
+ 	if (ret) {
+-		dev_err(dev, "controller remained enabled; raw status %#x\n", raw);
++		if (i2c->context.io_error)
++			dev_err(dev, "controller access lost; quiescence unknown\n");
++		else
++			dev_err(dev, "controller remained enabled; raw status %#x\n", raw);
+ 		goto err_disable_clk;
+ 	}
+ 	if (raw)
+--- a/drivers/i2c/busses/hi3516dv300-i2c-poll.h
++++ b/drivers/i2c/busses/hi3516dv300-i2c-poll.h
+@@ -67,8 +67,8 @@
+ 
+ struct oet_hibvt_poll_backend {
+     void *opaque;
+-    oet_hibvt_u32 (*read)(void *opaque, oet_hibvt_u32 offset);
+-    void (*write)(void *opaque, oet_hibvt_u32 offset, oet_hibvt_u32 value);
++    int (*read)(void *opaque, oet_hibvt_u32 offset, oet_hibvt_u32 *value);
++    int (*write)(void *opaque, oet_hibvt_u32 offset, oet_hibvt_u32 value);
+     oet_hibvt_u64 (*now_us)(void *opaque);
+     void (*sleep_us)(void *opaque, oet_hibvt_u32 usec);
+ };
+@@ -85,18 +85,44 @@
+     oet_hibvt_u32 tx_count;
+     oet_hibvt_u32 rx_count;
+     oet_hibvt_u32 failed;
++    int io_error;
+ };
+ 
+-static inline oet_hibvt_u32 oet_hibvt_poll_read(const struct oet_hibvt_poll_backend *b,
+-                                           oet_hibvt_u32 offset)
+-{
+-    return b->read(b->opaque, offset);
+-}
+-
+-static inline void oet_hibvt_poll_write(const struct oet_hibvt_poll_backend *b,
+-                                        oet_hibvt_u32 offset, oet_hibvt_u32 value)
+-{
+-    b->write(b->opaque, offset, value);
++static inline int oet_hibvt_poll_callback_result(int ret)
++{
++    return ret > 0 ? -EIO : ret;
++}
++
++static inline int oet_hibvt_poll_read(struct oet_hibvt_poll_context *ctx,
++                                      const struct oet_hibvt_poll_backend *b,
++                                      oet_hibvt_u32 offset, oet_hibvt_u32 *value)
++{
++    int ret;
++
++    if (ctx->io_error)
++        return ctx->io_error;
++    ret = oet_hibvt_poll_callback_result(b->read(b->opaque, offset, value));
++    if (ret) {
++        ctx->io_error = ret;
++        ctx->failed = 1U;
++    }
++    return ret;
++}
++
++static inline int oet_hibvt_poll_write(struct oet_hibvt_poll_context *ctx,
++                                       const struct oet_hibvt_poll_backend *b,
++                                       oet_hibvt_u32 offset, oet_hibvt_u32 value)
++{
++    int ret;
++
++    if (ctx->io_error)
++        return ctx->io_error;
++    ret = oet_hibvt_poll_callback_result(b->write(b->opaque, offset, value));
++    if (ret) {
++        ctx->io_error = ret;
++        ctx->failed = 1U;
++    }
++    return ret;
+ }
+ 
+ static inline int oet_hibvt_poll_deadline(const struct oet_hibvt_poll_backend *b,
+@@ -119,19 +145,29 @@
+ static inline int oet_hibvt_poll_cleanup(struct oet_hibvt_poll_context *ctx,
+                                          const struct oet_hibvt_poll_backend *b)
+ {
+-    oet_hibvt_u32 glb = oet_hibvt_poll_read(b, OET_HIBVT_GLB);
+-
+-    oet_hibvt_poll_write(b, OET_HIBVT_GLB, glb & ~OET_HIBVT_GLB_ENABLE);
+-    oet_hibvt_poll_write(b, OET_HIBVT_INTR_EN, 0U);
+-    if (oet_hibvt_poll_read(b, OET_HIBVT_GLB) & OET_HIBVT_GLB_ENABLE) {
++    oet_hibvt_u32 glb;
++
++    if (ctx->io_error || oet_hibvt_poll_read(ctx, b, OET_HIBVT_GLB, &glb))
++        return ctx->io_error;
++    if (oet_hibvt_poll_write(ctx, b, OET_HIBVT_GLB, glb & ~OET_HIBVT_GLB_ENABLE) ||
++        oet_hibvt_poll_write(ctx, b, OET_HIBVT_INTR_EN, 0U) ||
++        oet_hibvt_poll_read(ctx, b, OET_HIBVT_GLB, &glb))
++        return ctx->io_error;
++    if (glb & OET_HIBVT_GLB_ENABLE) {
+         ctx->failed = 1U;
+-        ctx->last_raw |= oet_hibvt_poll_read(b, OET_HIBVT_INTR_RAW);
+-        oet_hibvt_poll_write(b, OET_HIBVT_INTR_RAW, OET_HIBVT_RAW_CLEAR_MASK);
++        if (oet_hibvt_poll_read(ctx, b, OET_HIBVT_INTR_RAW, &glb))
++            return ctx->io_error;
++        ctx->last_raw |= glb;
++        if (oet_hibvt_poll_write(ctx, b, OET_HIBVT_INTR_RAW, OET_HIBVT_RAW_CLEAR_MASK))
++            return ctx->io_error;
+         return -EIO;
+     }
+     /* Ordered callbacks make this a status boundary, not an atomic claim. */
+-    ctx->last_raw |= oet_hibvt_poll_read(b, OET_HIBVT_INTR_RAW);
+-    oet_hibvt_poll_write(b, OET_HIBVT_INTR_RAW, OET_HIBVT_RAW_CLEAR_MASK);
++    if (oet_hibvt_poll_read(ctx, b, OET_HIBVT_INTR_RAW, &glb))
++        return ctx->io_error;
++    ctx->last_raw |= glb;
++    if (oet_hibvt_poll_write(ctx, b, OET_HIBVT_INTR_RAW, OET_HIBVT_RAW_CLEAR_MASK))
++        return ctx->io_error;
+     return 0;
+ }
+ 
+@@ -143,8 +179,10 @@
+  * The transfer deadline is whole-transfer, never per FIFO byte.  The backend
+  * must make now_us monotonic and every callback must return in finite time; a
+  * backwards clock or iteration-limit expiry fails safely. sleep_us is called
+- * between service iterations and may sleep. Mandatory finite cleanup may run
+- * after the deadline, and success is only decided after it completes.
++ * between service iterations and may sleep. Finite cleanup may run after the
++ * deadline. A backend access error latches io_error and forbids further access,
++ * including cleanup; quiescence is then unknown and the context cannot be reused.
++ * Success is only decided after cleanup completes without an access error.
+  */
+ static inline int oet_hibvt_poll_xfer(struct oet_hibvt_poll_context *ctx,
+                                       const struct oet_hibvt_poll_config *cfg,
+@@ -158,12 +196,25 @@
+     oet_hibvt_u64 start, last_now;
+     int result = 0;
+ 
++#define OET_HIBVT_XFER_READ(_offset, _value) do { \
++    result = oet_hibvt_poll_read(ctx, b, (_offset), &(_value)); \
++    if (result) goto out; \
++} while (0)
++#define OET_HIBVT_XFER_WRITE(_offset, _value) do { \
++    result = oet_hibvt_poll_write(ctx, b, (_offset), (_value)); \
++    if (result) goto out; \
++} while (0)
++
+     if (!ctx || !cfg || !b || !b->read || !b->write || !b->now_us || !b->sleep_us ||
+-        ctx->failed || !cfg->deadline_us || cfg->iteration_limit > OET_HIBVT_POLL_MAX_ITERATIONS ||
++        !cfg->deadline_us || cfg->iteration_limit > OET_HIBVT_POLL_MAX_ITERATIONS ||
+         cfg->pclk_hz != OET_HIBVT_POLL_PCLK_HZ ||
+         cfg->bus_hz != OET_HIBVT_POLL_BUS_HZ || (tx_len && !tx) || (rx_len && !rx))
+         return -EINVAL;
+     if (oet_i2c_make_plan(address, tx_len, rx_len, &plan))
++        return -EINVAL;
++    if (ctx->io_error)
++        return ctx->io_error;
++    if (ctx->failed)
+         return -EINVAL;
+ 
+     ctx->last_raw = 0U;
+@@ -174,42 +225,43 @@
+     last_now = start;
+ 
+     /* Documented exception ordering first makes stale FIFO state irrelevant. */
+-    glb = oet_hibvt_poll_read(b, OET_HIBVT_GLB);
+-    oet_hibvt_poll_write(b, OET_HIBVT_GLB, glb & ~OET_HIBVT_GLB_ENABLE);
+-    if (oet_hibvt_poll_read(b, OET_HIBVT_GLB) & OET_HIBVT_GLB_ENABLE) {
++    OET_HIBVT_XFER_READ(OET_HIBVT_GLB, glb);
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_GLB, glb & ~OET_HIBVT_GLB_ENABLE);
++    OET_HIBVT_XFER_READ(OET_HIBVT_GLB, glb);
++    if (glb & OET_HIBVT_GLB_ENABLE) {
+         ctx->failed = 1U;
+         result = -EIO;
+         goto out;
+     }
+-    oet_hibvt_poll_write(b, OET_HIBVT_INTR_EN, 0U);
+-    oet_hibvt_poll_write(b, OET_HIBVT_INTR_RAW, OET_HIBVT_RAW_CLEAR_MASK);
+-    ctrl = oet_hibvt_poll_read(b, OET_HIBVT_CTRL1);
+-    oet_hibvt_poll_write(b, OET_HIBVT_CTRL1,
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_INTR_EN, 0U);
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_INTR_RAW, OET_HIBVT_RAW_CLEAR_MASK);
++    OET_HIBVT_XFER_READ(OET_HIBVT_CTRL1, ctrl);
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_CTRL1,
+                           ctrl & ~(OET_HIBVT_CTRL1_DMA_MASK | OET_HIBVT_CTRL1_START));
+-    oet_hibvt_poll_write(b, OET_HIBVT_SCL_H, 250U);
+-    oet_hibvt_poll_write(b, OET_HIBVT_SCL_L, 250U);
+-    glb = oet_hibvt_poll_read(b, OET_HIBVT_GLB);
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_SCL_H, 250U);
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_SCL_L, 250U);
++    OET_HIBVT_XFER_READ(OET_HIBVT_GLB, glb);
+     glb = (glb & ~OET_HIBVT_GLB_SDA_HOLD_MASK) | OET_HIBVT_GLB_SDA_HOLD_50MHZ;
+-    oet_hibvt_poll_write(b, OET_HIBVT_GLB, glb);
+-    oet_hibvt_poll_write(b, OET_HIBVT_TX_WATER, 32U);
+-    oet_hibvt_poll_write(b, OET_HIBVT_RX_WATER, 32U);
+-    oet_hibvt_poll_write(b, OET_HIBVT_DATA1, plan.address_word);
+-    oet_hibvt_poll_write(b, OET_HIBVT_LOOP1, plan.loop[0]);
+-    oet_hibvt_poll_write(b, OET_HIBVT_DST1, plan.destination[0]);
+-    oet_hibvt_poll_write(b, OET_HIBVT_LOOP2, plan.loop[1]);
+-    oet_hibvt_poll_write(b, OET_HIBVT_DST2, plan.destination[1]);
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_GLB, glb);
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_TX_WATER, 32U);
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_RX_WATER, 32U);
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_DATA1, plan.address_word);
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_LOOP1, plan.loop[0]);
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_DST1, plan.destination[0]);
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_LOOP2, plan.loop[1]);
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_DST2, plan.destination[1]);
+     for (oet_hibvt_u32 i = 0U; i < plan.count; ++i)
+-        oet_hibvt_poll_write(b, OET_HIBVT_CMD_BASE + i * 4U, plan.commands[i]);
++        OET_HIBVT_XFER_WRITE(OET_HIBVT_CMD_BASE + i * 4U, plan.commands[i]);
+ 
+     result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
+     if (result)
+         goto out;
+-    glb = oet_hibvt_poll_read(b, OET_HIBVT_GLB);
+-    oet_hibvt_poll_write(b, OET_HIBVT_GLB, glb | OET_HIBVT_GLB_ENABLE);
++    OET_HIBVT_XFER_READ(OET_HIBVT_GLB, glb);
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_GLB, glb | OET_HIBVT_GLB_ENABLE);
+     result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
+     if (result)
+         goto out;
+-    oet_hibvt_poll_write(b, OET_HIBVT_CTRL1, OET_HIBVT_CTRL1_START);
++    OET_HIBVT_XFER_WRITE(OET_HIBVT_CTRL1, OET_HIBVT_CTRL1_START);
+ 
+     for (;;) {
+         result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
+@@ -219,7 +271,7 @@
+             result = -ETIMEDOUT;
+             break;
+         }
+-        raw = oet_hibvt_poll_read(b, OET_HIBVT_INTR_RAW);
++        OET_HIBVT_XFER_READ(OET_HIBVT_INTR_RAW, raw);
+         ctx->last_raw |= raw;
+         if (raw & OET_HIBVT_RAW_ABORT_MASK) {
+             result = oet_hibvt_poll_result_from_raw(raw);
+@@ -227,17 +279,18 @@
+         }
+         if (raw & OET_HIBVT_RAW_EXIT)
+             goto terminal;
+-        stat = oet_hibvt_poll_read(b, OET_HIBVT_STAT);
++        OET_HIBVT_XFER_READ(OET_HIBVT_STAT, stat);
+         result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
+         if (result)
+             goto out;
+         for (oet_hibvt_u32 n = 0U; (stat & OET_HIBVT_STAT_RX_NOT_EMPTY) &&
+              ctx->rx_count < rx_len && n < OET_HIBVT_POLL_SERVICE_QUANTUM; ++n) {
+-            rx[ctx->rx_count++] = (oet_hibvt_u8)oet_hibvt_poll_read(b, OET_HIBVT_RXF);
+-            result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
+-            if (result)
+-                goto out;
+-            raw = oet_hibvt_poll_read(b, OET_HIBVT_INTR_RAW);
++            OET_HIBVT_XFER_READ(OET_HIBVT_RXF, raw);
++            rx[ctx->rx_count++] = (oet_hibvt_u8)raw;
++            result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
++            if (result)
++                goto out;
++            OET_HIBVT_XFER_READ(OET_HIBVT_INTR_RAW, raw);
+             ctx->last_raw |= raw;
+             if (raw & OET_HIBVT_RAW_ABORT_MASK) {
+                 result = oet_hibvt_poll_result_from_raw(raw);
+@@ -245,14 +298,14 @@
+             }
+             if (raw & OET_HIBVT_RAW_EXIT)
+                 goto terminal;
+-            stat = oet_hibvt_poll_read(b, OET_HIBVT_STAT);
++            OET_HIBVT_XFER_READ(OET_HIBVT_STAT, stat);
+             result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
+             if (result)
+                 goto out;
+         }
+         for (oet_hibvt_u32 n = 0U; (stat & OET_HIBVT_STAT_TX_NOT_FULL) &&
+              ctx->tx_count < tx_len && n < OET_HIBVT_POLL_SERVICE_QUANTUM; ++n) {
+-            raw = oet_hibvt_poll_read(b, OET_HIBVT_INTR_RAW);
++            OET_HIBVT_XFER_READ(OET_HIBVT_INTR_RAW, raw);
+             ctx->last_raw |= raw;
+             if (raw & OET_HIBVT_RAW_ABORT_MASK) {
+                 result = oet_hibvt_poll_result_from_raw(raw);
+@@ -260,16 +313,17 @@
+             }
+             if (raw & OET_HIBVT_RAW_EXIT)
+                 goto terminal;
+-            oet_hibvt_poll_write(b, OET_HIBVT_TXF, tx[ctx->tx_count++]);
+-            result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
+-            if (result)
+-                goto out;
+-            stat = oet_hibvt_poll_read(b, OET_HIBVT_STAT);
+-            result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
+-            if (result)
+-                goto out;
+-        }
+-        raw = oet_hibvt_poll_read(b, OET_HIBVT_INTR_RAW);
++            OET_HIBVT_XFER_WRITE(OET_HIBVT_TXF, tx[ctx->tx_count]);
++            ++ctx->tx_count;
++            result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
++            if (result)
++                goto out;
++            OET_HIBVT_XFER_READ(OET_HIBVT_STAT, stat);
++            result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
++            if (result)
++                goto out;
++        }
++        OET_HIBVT_XFER_READ(OET_HIBVT_INTR_RAW, raw);
+         ctx->last_raw |= raw;
+         if (raw & OET_HIBVT_RAW_ABORT_MASK) {
+             result = oet_hibvt_poll_result_from_raw(raw);
+@@ -284,17 +338,18 @@
+                 result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
+                 if (result)
+                     goto out;
+-                stat = oet_hibvt_poll_read(b, OET_HIBVT_STAT);
++                OET_HIBVT_XFER_READ(OET_HIBVT_STAT, stat);
+                 result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
+                 if (result)
+                     goto out;
+                 if (!(stat & OET_HIBVT_STAT_RX_NOT_EMPTY))
+                     break;
+-                rx[ctx->rx_count++] = (oet_hibvt_u8)oet_hibvt_poll_read(b, OET_HIBVT_RXF);
++                OET_HIBVT_XFER_READ(OET_HIBVT_RXF, raw);
++                rx[ctx->rx_count++] = (oet_hibvt_u8)raw;
+                 result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
+                 if (result)
+                     goto out;
+-                raw = oet_hibvt_poll_read(b, OET_HIBVT_INTR_RAW);
++                OET_HIBVT_XFER_READ(OET_HIBVT_INTR_RAW, raw);
+                 ctx->last_raw |= raw;
+                 if (raw & OET_HIBVT_RAW_ABORT_MASK) {
+                     result = oet_hibvt_poll_result_from_raw(raw);
+@@ -304,13 +359,13 @@
+             result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
+             if (result)
+                 goto out;
+-            raw = oet_hibvt_poll_read(b, OET_HIBVT_INTR_RAW);
++            OET_HIBVT_XFER_READ(OET_HIBVT_INTR_RAW, raw);
+             ctx->last_raw |= raw;
+             if (raw & OET_HIBVT_RAW_ABORT_MASK) {
+                 result = oet_hibvt_poll_result_from_raw(raw);
+                 goto out;
+             }
+-            stat = oet_hibvt_poll_read(b, OET_HIBVT_STAT);
++            OET_HIBVT_XFER_READ(OET_HIBVT_STAT, stat);
+             result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
+             if (result)
+                 goto out;
+@@ -323,12 +378,18 @@
+     }
+ 
+ out:
+-    if (oet_hibvt_poll_cleanup(ctx, b) && !result)
++    if (ctx->io_error)
++        result = ctx->io_error;
++    else if (oet_hibvt_poll_cleanup(ctx, b) && !result)
+         result = -EIO;
+     if (!result)
+         result = oet_hibvt_poll_deadline(b, start, &last_now, cfg->deadline_us);
+     if (!result && (ctx->last_raw & OET_HIBVT_RAW_ABORT_MASK))
+         result = oet_hibvt_poll_result_from_raw(ctx->last_raw);
++    if (ctx->io_error)
++        result = ctx->io_error;
++#undef OET_HIBVT_XFER_READ
++#undef OET_HIBVT_XFER_WRITE
+     return result;
+ }
+ 

@@ -1,0 +1,36 @@
+{
+  "purpose": "Isolated full kernel with experimental MMC adapter compiled; physical MMC absent from diagnostic DT",
+  "repository": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+  "revision": "5015d0d945b3d3f2b038d2667880d5762f7d9437",
+  "version": "7.2.4",
+  "clock_source_repository": "https://github.com/OpenIPC/linux.git",
+  "clock_source_revision": "a2f0620198d594b83832db0527d00394882065a9",
+  "dtb": "hisilicon/uniview-oet213h-diagnostic.dtb",
+  "source_date_epoch": 1788825600,
+  "patches": [
+    {
+      "path": "kernel/patches/0001-hi3516dv300-diagnostic.patch",
+      "sha256": "992c86158b20aaf20328f20333befe1bc84cb0163a39bec1504f175a48bee438"
+    },
+    {
+      "path": "kernel/patches/0002-dw-mmc-checked-ios.patch",
+      "sha256": "cf42a9ab887ce65fca2f3c89325ed67475566e14e27c9da7f7fcd00b9940c5d4"
+    },
+    {
+      "path": "kernel/patches/0003-oet-mmc-platform.patch",
+      "sha256": "3c6cc80cbe36efc9683329826139e7a163c91bf3ba4b2158ac690704940bc471"
+    },
+    {
+      "path": "kernel/patches/0004-hisi-reset-status.patch",
+      "sha256": "9f66100fded350cf311844ffcf226341448adf788427d030e7e4165b66744287"
+    }
+  ],
+  "components": {
+    "kernel/hi3516dv300-mmc.c": "0215220e2887a0439b93468d76e8284c459722f16d433428ab1da31bf3b0f517",
+    "kernel/hi3516dv300-mmc.h": "3793a086a29972f223d788b33f99d83f092104df3a49d12f83b39cce20fbab94",
+    "kernel/hi3516dv300-mmc-platform.c": "f9039533d36e4c6215d4cf88fc918e78229b3c2879387d26bc82c17be363dbea",
+    "kernel/hi3516dv300-tuning.h": "b9fbaaabd80cae7db09d95fdadd08773f340c0c71342e976a3d2ce8c7c76056d",
+    "kernel/hi3516dv300-mmc-policy.h": "e766f997a7674c8f51aab830f3239cbbf6e652cc32b10b5b9661314684350885"
+  },
+  "source_delta_sha256": "d19bf54218e3d2ea36bd5c622ca28e4109ea385f007cea26992fce6b9c5b7843"
+}

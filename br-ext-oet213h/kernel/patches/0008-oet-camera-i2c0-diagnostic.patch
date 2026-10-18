@@ -1,0 +1,418 @@
+diff --git a/drivers/i2c/busses/hi3516dv300-i2c-platform.c b/drivers/i2c/busses/hi3516dv300-i2c-platform.c
+index d3634c7..f23618a 100644
+--- a/drivers/i2c/busses/hi3516dv300-i2c-platform.c
++++ b/drivers/i2c/busses/hi3516dv300-i2c-platform.c
+@@ -26,7 +26,10 @@
+ #define OET_HIBVT_MIN_RESOURCE_SIZE 0xecU
+ #define OET_HIBVT_DEADLINE_US       1000000U
+ #define OET_HIBVT_I2C3_BASE          0x120b3000U
++#define OET_HIBVT_I2C0_BASE          0x120b0000U
++#define OET_HIBVT_I2C0_RESOURCE_SIZE 0x1000U
+ #define OET_HIBVT_CTRL2              0xd4U
++#define OET_HIBVT_FIFO_STAT          0xd8U
+ #define OET_HIBVT_CTRL1_IDLE_MASK    (OET_HIBVT_CTRL1_DMA_MASK | OET_HIBVT_CTRL1_START)
+ #define OET_HIBVT_CTRL2_RELEASE_MASK 0x11000100U
+ #define OET_HIBVT_CTRL2_RELEASE      0x11000000U
+@@ -56,16 +59,33 @@ static const struct oet_hibvt_pad_guard oet_hibvt_i2c3_guard[] = {
+ 	{ 0x112f0034U, 0xffffffffU, 0x00000470U },
+ };
+ 
++/* OBSERVED: CAMERA-I2C0-TRANSITION.md records the accepted RAM predecessor
++ * with I2C0 pads as GPIO (0x400), a released idle controller, and CRG110
++ * 0x0007f81f.  The CRG110 mask is DOCUMENTED: bit 11 is I2C0's gate and
++ * bit 19 is its active-high reset request.  This profile intentionally has
++ * no sensor clock/reset fields and never writes CRG110.
++ */
++static const struct oet_hibvt_pad_guard oet_hibvt_i2c0_guard[] = {
++	{ 0x120101b8U, 0x00080800U, 0x00000800U },
++	{ 0x114f0074U, 0xffffffffU, 0x00000400U }, /* SCL */
++	{ 0x114f0078U, 0xffffffffU, 0x00000400U }, /* SDA */
++};
++
+ struct oet_hibvt_i2c {
+ 	struct i2c_adapter adap;
+ 	struct clk *clk;
+ 	void __iomem *base;
+ 	void __iomem *pad_regs[ARRAY_SIZE(oet_hibvt_i2c3_guard)];
++	bool camera_i2c0;
++	bool controller_touched;
+ 	struct oet_hibvt_poll_backend backend;
+ 	struct oet_hibvt_poll_config config;
+ 	struct oet_hibvt_poll_context context;
+ };
+ 
++static int oet_hibvt_recheck_i2c0(struct device *dev,
++				   struct oet_hibvt_i2c *i2c);
++
+ static u32 oet_hibvt_read(void *opaque, u32 offset)
+ {
+ 	struct oet_hibvt_i2c *i2c = opaque;
+@@ -155,6 +175,9 @@ static int oet_hibvt_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs,
+ 		tx = msgs[0].buf;
+ 		tx_len = msgs[0].len;
+ 	}
++	if (i2c->camera_i2c0 &&
++	    oet_hibvt_recheck_i2c0(adap->dev.parent, i2c))
++		return -ENODEV;
+ 
+ 	ret = oet_hibvt_poll_xfer(&i2c->context, &i2c->config,
+ 				  &i2c->backend, msgs[0].addr, tx, tx_len, rx, rx_len);
+@@ -392,6 +415,228 @@ static int oet_hibvt_recheck_i2c3_pads(struct device *dev,
+ 	return 0;
+ }
+ 
++static int oet_hibvt_map_i2c0_guard(struct device *dev, void __iomem **regs)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(oet_hibvt_i2c0_guard); ++i) {
++		regs[i] = devm_ioremap(dev, oet_hibvt_i2c0_guard[i].address,
++					 sizeof(u32));
++		if (!regs[i])
++			return dev_err_probe(dev, -ENOMEM,
++				"could not map I2C0 guard %#llx\n",
++				(unsigned long long)oet_hibvt_i2c0_guard[i].address);
++	}
++
++	return 0;
++}
++
++static bool oet_hibvt_i2c0_crg_accessible(struct device *dev,
++					    struct oet_hibvt_i2c *i2c)
++{
++	u32 crg = readl(i2c->pad_regs[0]);
++
++	if ((crg & oet_hibvt_i2c0_guard[0].mask) ==
++	    oet_hibvt_i2c0_guard[0].expected)
++		return true;
++	dev_err(dev, "I2C0 inherited CRG guard rejected %#x\n", crg);
++	return false;
++}
++
++static bool oet_hibvt_i2c0_pads_ready(struct device *dev,
++				      struct oet_hibvt_i2c *i2c, u32 scl, u32 sda)
++{
++	return oet_hibvt_i2c0_crg_accessible(dev, i2c) &&
++		readl(i2c->pad_regs[1]) == scl && readl(i2c->pad_regs[2]) == sda;
++}
++
++static bool oet_hibvt_i2c0_predecessor(struct device *dev,
++					struct oet_hibvt_i2c *i2c, u32 scl, u32 sda)
++{
++	u32 glb;
++	u32 ctrl1;
++	u32 ctrl2;
++	u32 stat;
++	u32 raw;
++	u32 intr_en;
++
++	if (!oet_hibvt_i2c0_pads_ready(dev, i2c, scl, sda))
++		return false;
++
++	glb = readl(i2c->base + OET_HIBVT_GLB);
++	ctrl1 = readl(i2c->base + OET_HIBVT_CTRL1);
++	ctrl2 = readl(i2c->base + OET_HIBVT_CTRL2);
++	stat = readl(i2c->base + OET_HIBVT_FIFO_STAT);
++	raw = readl(i2c->base + OET_HIBVT_INTR_RAW);
++	intr_en = readl(i2c->base + OET_HIBVT_INTR_EN);
++	if (glb == 0 && ctrl1 == 0 && ctrl2 == 0x11110011U &&
++	    stat == 0x000a0000U && raw == 0 && intr_en == 0)
++		return true;
++	dev_err(dev,
++		"I2C0 predecessor rejected: GLB %#x CTRL1 %#x CTRL2 %#x STAT %#x RAW %#x EN %#x\n",
++		glb, ctrl1, ctrl2, stat, raw, intr_en);
++	return false;
++}
++
++/* After pad transition, this operational predicate admits only documented
++ * controller-idle fields plus the observed post-transfer SDA-hold GLB value
++ * (0xa00).  FIFO/RAW are not a post-transfer admission contract.
++ */
++static bool oet_hibvt_i2c0_owned_idle(struct device *dev,
++				      struct oet_hibvt_i2c *i2c, bool require_inputs)
++{
++	u32 glb;
++	u32 ctrl1;
++	u32 ctrl2;
++	u32 intr_en;
++
++	if (!oet_hibvt_i2c0_pads_ready(dev, i2c, 0x00000412U,
++				      0x00000412U))
++		return false;
++	glb = readl(i2c->base + OET_HIBVT_GLB);
++	ctrl1 = readl(i2c->base + OET_HIBVT_CTRL1);
++	ctrl2 = readl(i2c->base + OET_HIBVT_CTRL2);
++	intr_en = readl(i2c->base + OET_HIBVT_INTR_EN);
++	if ((glb == 0 || glb == 0x00000a00U) &&
++	    !(ctrl1 & OET_HIBVT_CTRL1_IDLE_MASK) &&
++	    (ctrl2 & OET_HIBVT_CTRL2_RELEASE_MASK) == OET_HIBVT_CTRL2_RELEASE &&
++	    !intr_en && (!require_inputs ||
++	    (ctrl2 & OET_HIBVT_CTRL2_INPUT_MASK) == OET_HIBVT_CTRL2_INPUT_MASK))
++		return true;
++	dev_err(dev, "I2C0 owned idle rejected: GLB %#x CTRL1 %#x CTRL2 %#x EN %#x\n",
++		glb, ctrl1, ctrl2, intr_en);
++	return false;
++}
++
++static bool oet_hibvt_i2c0_transition_idle(struct device *dev,
++					   struct oet_hibvt_i2c *i2c, u32 scl, u32 sda)
++{
++	u32 glb;
++	u32 ctrl1;
++	u32 ctrl2;
++	u32 intr_en;
++
++	if (!oet_hibvt_i2c0_pads_ready(dev, i2c, scl, sda))
++		return false;
++	glb = readl(i2c->base + OET_HIBVT_GLB);
++	ctrl1 = readl(i2c->base + OET_HIBVT_CTRL1);
++	ctrl2 = readl(i2c->base + OET_HIBVT_CTRL2);
++	intr_en = readl(i2c->base + OET_HIBVT_INTR_EN);
++	if (!glb && !(ctrl1 & OET_HIBVT_CTRL1_IDLE_MASK) &&
++	    (ctrl2 & OET_HIBVT_CTRL2_RELEASE_MASK) == OET_HIBVT_CTRL2_RELEASE &&
++	    !intr_en)
++		return true;
++	dev_err(dev, "I2C0 transition idle rejected: GLB %#x CTRL1 %#x CTRL2 %#x EN %#x\n",
++		glb, ctrl1, ctrl2, intr_en);
++	return false;
++}
++
++static int oet_hibvt_wait_i2c0_inputs(struct device *dev,
++				      struct oet_hibvt_i2c *i2c)
++{
++	u64 start = oet_hibvt_now_us(i2c);
++	u64 last = start;
++	u32 last_ctrl2 = 0;
++	unsigned int polls;
++
++	for (polls = 0; polls < OET_HIBVT_PAD_INPUT_MAX_POLLS; ++polls) {
++		u32 ctrl2;
++		u64 now = oet_hibvt_now_us(i2c);
++
++		if (now < last || now - start >= OET_HIBVT_PAD_INPUT_WAIT_US)
++			break;
++		last = now;
++		/* CRG/pad reads precede every controller read in this bounded wait. */
++		if (!oet_hibvt_i2c0_pads_ready(dev, i2c, 0x00000412U,
++					      0x00000412U))
++			return -ENODEV;
++		if (!oet_hibvt_controller_released(dev, i2c, &ctrl2))
++			return -ENODEV;
++		last_ctrl2 = ctrl2;
++		now = oet_hibvt_now_us(i2c);
++		if (now < last || now - start >= OET_HIBVT_PAD_INPUT_WAIT_US)
++			break;
++		last = now;
++		if ((ctrl2 & OET_HIBVT_CTRL2_INPUT_MASK) == OET_HIBVT_CTRL2_INPUT_MASK)
++			return 0;
++		oet_hibvt_sleep_us(i2c, 10U);
++	}
++
++	dev_err(dev, "I2C0 input admission timed out: CTRL2 %#x\n", last_ctrl2);
++	return -ETIMEDOUT;
++}
++
++static int oet_hibvt_setup_i2c0_pads(struct device *dev,
++				      struct oet_hibvt_i2c *i2c)
++{
++	u32 value;
++	unsigned int round;
++	int ret;
++
++	ret = oet_hibvt_map_i2c0_guard(dev, i2c->pad_regs);
++	if (ret)
++		return ret;
++	i2c->clk = devm_clk_get(dev, NULL);
++	if (IS_ERR(i2c->clk))
++		return dev_err_probe(dev, PTR_ERR(i2c->clk), "clock unavailable\n");
++	if (clk_get_rate(i2c->clk) != OET_HIBVT_POLL_PCLK_HZ)
++		return dev_err_probe(dev, -EINVAL, "expected inherited 50 MHz clock\n");
++
++	for (round = 0; round < 2; ++round)
++		if (!oet_hibvt_i2c0_predecessor(dev, i2c, 0x00000400U,
++					     0x00000400U))
++			return -ENODEV;
++
++	value = readl(i2c->pad_regs[1]);
++	if (value != 0x00000400U)
++		return -ENODEV;
++	writel((value & ~OET_HIBVT_PAD_LOW_MASK) | 0x12U, i2c->pad_regs[1]);
++	if (readl(i2c->pad_regs[1]) != 0x00000412U)
++		return -ENODEV;
++	if (!oet_hibvt_i2c0_transition_idle(dev, i2c, 0x00000412U,
++						 0x00000400U))
++		return -ENODEV;
++
++	value = readl(i2c->pad_regs[2]);
++	if (value != 0x00000400U)
++		return -ENODEV;
++	writel((value & ~OET_HIBVT_PAD_LOW_MASK) | 0x12U, i2c->pad_regs[2]);
++	if (readl(i2c->pad_regs[2]) != 0x00000412U)
++		return -ENODEV;
++	if (!oet_hibvt_i2c0_transition_idle(dev, i2c, 0x00000412U,
++						 0x00000412U))
++		return -ENODEV;
++
++	ret = oet_hibvt_wait_i2c0_inputs(dev, i2c);
++	if (ret)
++		return ret;
++	return oet_hibvt_i2c0_owned_idle(dev, i2c, true) ? 0 : -ENODEV;
++}
++
++static int oet_hibvt_recheck_i2c0(struct device *dev,
++				   struct oet_hibvt_i2c *i2c)
++{
++	if (!oet_hibvt_i2c0_owned_idle(dev, i2c, true))
++		return -ENODEV;
++	return 0;
++}
++
++static void oet_hibvt_cleanup_i2c0(struct device *dev,
++				   struct oet_hibvt_i2c *i2c, const char *where)
++{
++	u32 raw;
++
++	if (!i2c->controller_touched)
++		return;
++	if (!oet_hibvt_i2c0_crg_accessible(dev, i2c)) {
++		dev_err(dev, "I2C0 CRG guard drifted; refusing %s cleanup\n", where);
++		return;
++	}
++	if (oet_hibvt_disable(i2c, &raw))
++		dev_err(dev, "I2C0 controller remained enabled during %s cleanup; raw %#x\n",
++			where, raw);
++}
++
+ static int oet_hibvt_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -400,6 +645,8 @@ static int oet_hibvt_probe(struct platform_device *pdev)
+ 	u32 bus_hz, raw;
+ 	unsigned long pclk_hz;
+ 	bool pad_setup;
++	bool camera_pad_setup;
++	bool camera_i2c0;
+ 	int ret;
+ 
+ 	ret = device_property_read_u32(dev, "clock-frequency", &bus_hz);
+@@ -409,9 +656,14 @@ static int oet_hibvt_probe(struct platform_device *pdev)
+ 		return dev_err_probe(dev, -EINVAL, "unsupported bus rate %u\n", bus_hz);
+ 
+ 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+-	if (!res || res->start != OET_HIBVT_I2C3_BASE ||
+-	    resource_size(res) < OET_HIBVT_MIN_RESOURCE_SIZE)
+-		return dev_err_probe(dev, -EINVAL, "requires I2C3 controller resource\n");
++	if (!res)
++		return dev_err_probe(dev, -EINVAL, "requires I2C controller resource\n");
++	camera_i2c0 = res->start == OET_HIBVT_I2C0_BASE &&
++		resource_size(res) == OET_HIBVT_I2C0_RESOURCE_SIZE;
++	if (!camera_i2c0 &&
++	    (res->start != OET_HIBVT_I2C3_BASE ||
++	     resource_size(res) < OET_HIBVT_MIN_RESOURCE_SIZE))
++		return dev_err_probe(dev, -EINVAL, "requires I2C3 or exact I2C0 resource\n");
+ 
+ 	i2c = devm_kzalloc(dev, sizeof(*i2c), GFP_KERNEL);
+ 	if (!i2c)
+@@ -421,7 +673,20 @@ static int oet_hibvt_probe(struct platform_device *pdev)
+ 		return PTR_ERR(i2c->base);
+ 	pad_setup = device_property_read_bool(dev,
+ 			"uniview,oet213h-touch-pad-setup");
+-	if (pad_setup) {
++	camera_pad_setup = device_property_read_bool(dev,
++			"uniview,oet213h-camera-i2c0-pad-setup");
++	if (camera_i2c0 && (pad_setup || !camera_pad_setup))
++		return dev_err_probe(dev, -EINVAL,
++			"I2C0 requires only camera pad setup property\n");
++	if (!camera_i2c0 && camera_pad_setup)
++		return dev_err_probe(dev, -EINVAL,
++			"camera pad setup property requires exact I2C0 resource\n");
++	i2c->camera_i2c0 = camera_i2c0;
++	if (camera_i2c0) {
++		ret = oet_hibvt_setup_i2c0_pads(dev, i2c);
++		if (ret)
++			return ret;
++	} else if (pad_setup) {
+ 		ret = oet_hibvt_setup_i2c3_pads(dev, i2c);
+ 		if (ret)
+ 			return ret;
+@@ -433,9 +698,11 @@ static int oet_hibvt_probe(struct platform_device *pdev)
+ 		if (IS_ERR(i2c->clk))
+ 			return dev_err_probe(dev, PTR_ERR(i2c->clk), "clock unavailable\n");
+ 	}
+-	ret = clk_prepare_enable(i2c->clk);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "could not enable clock\n");
++	if (!camera_i2c0) {
++		ret = clk_prepare_enable(i2c->clk);
++		if (ret)
++			return dev_err_probe(dev, ret, "could not enable clock\n");
++	}
+ 	pclk_hz = clk_get_rate(i2c->clk);
+ 	if (pclk_hz != OET_HIBVT_POLL_PCLK_HZ) {
+ 		ret = dev_err_probe(dev, -EINVAL, "expected 50 MHz clock, got %lu Hz\n",
+@@ -452,6 +719,16 @@ static int oet_hibvt_probe(struct platform_device *pdev)
+ 	i2c->config.bus_hz = OET_HIBVT_POLL_BUS_HZ;
+ 	i2c->config.deadline_us = OET_HIBVT_DEADLINE_US;
+ 
++	/* The first controller write still needs the full observed predecessor,
++	 * rather than the looser owned-controller predicate used after transfers.
++	 */
++	if (camera_i2c0 && !oet_hibvt_i2c0_predecessor(dev, i2c,
++						  0x00000412U, 0x00000412U)) {
++		ret = -ENODEV;
++		goto err_disable_clk;
++	}
++	if (camera_i2c0)
++		i2c->controller_touched = true;
+ 	ret = oet_hibvt_disable(i2c, &raw);
+ 	if (ret) {
+ 		dev_err(dev, "controller remained enabled; raw status %#x\n", raw);
+@@ -460,7 +737,11 @@ static int oet_hibvt_probe(struct platform_device *pdev)
+ 	if (raw)
+ 		dev_warn(dev, "cleared latched controller status %#x before registration\n",
+ 			 raw);
+-	if (pad_setup) {
++	if (camera_i2c0) {
++		ret = oet_hibvt_recheck_i2c0(dev, i2c);
++		if (ret)
++			goto err_disable_clk;
++	} else if (pad_setup) {
+ 		ret = oet_hibvt_recheck_i2c3_pads(dev, i2c);
+ 		if (ret) {
+ 			/* A stable inherited clock/reset state permits one final quiesce.
+@@ -493,11 +774,14 @@ static int oet_hibvt_probe(struct platform_device *pdev)
+ 	return 0;
+ 
+ err_disable_controller:
+-	if (oet_hibvt_disable(i2c, &raw))
++	if (!camera_i2c0 && oet_hibvt_disable(i2c, &raw))
+ 		dev_err(dev, "controller remained enabled during probe unwind; raw status %#x\n",
+ 			raw);
+ err_disable_clk:
+-	clk_disable_unprepare(i2c->clk);
++	if (camera_i2c0)
++		oet_hibvt_cleanup_i2c0(dev, i2c, "probe unwind");
++	else
++		clk_disable_unprepare(i2c->clk);
+ 	return ret;
+ }
+ 
+@@ -507,10 +791,14 @@ static void oet_hibvt_remove(struct platform_device *pdev)
+ 	u32 raw;
+ 
+ 	i2c_del_adapter(&i2c->adap);
+-	if (oet_hibvt_disable(i2c, &raw))
+-		dev_err(&pdev->dev, "controller remained enabled at remove; raw status %#x\n",
+-			raw);
+-	clk_disable_unprepare(i2c->clk);
++	if (i2c->camera_i2c0)
++		oet_hibvt_cleanup_i2c0(&pdev->dev, i2c, "remove");
++	else {
++		if (oet_hibvt_disable(i2c, &raw))
++			dev_err(&pdev->dev, "controller remained enabled at remove; raw status %#x\n",
++				raw);
++		clk_disable_unprepare(i2c->clk);
++	}
+ }
+ 
+ static const struct of_device_id oet_hibvt_of_match[] = {

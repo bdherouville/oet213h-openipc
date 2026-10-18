@@ -1,0 +1,43 @@
+--- a/arch/arm/mm/mmu.c
++++ b/arch/arm/mm/mmu.c
+@@ -1620,22 +1620,40 @@
+ {
+ 	void *zero_page;
+ 
++	pr_info("OET_PAGING before 0 build_mem_type_table\n");
+ 	build_mem_type_table();
++	pr_info("OET_PAGING after 0\n");
++	pr_info("OET_PAGING before 1 prepare_page_table\n");
+ 	prepare_page_table();
++	pr_info("OET_PAGING after 1\n");
++	pr_info("OET_PAGING before 2 map_lowmem\n");
+ 	map_lowmem();
++	pr_info("OET_PAGING after 2\n");
+ 	memblock_set_current_limit(arm_lowmem_limit);
++	pr_info("OET_PAGING before 3 dma_contiguous_remap\n");
+ 	dma_contiguous_remap();
++	pr_info("OET_PAGING after 3\n");
++	pr_info("OET_PAGING before 4 early_fixmap_shutdown\n");
+ 	early_fixmap_shutdown();
++	pr_info("OET_PAGING after 4\n");
++	pr_info("OET_PAGING before 5 devicemaps_init\n");
+ 	devicemaps_init(mdesc);
++	pr_info("OET_PAGING after 5\n");
++	pr_info("OET_PAGING before 6 kmap_init\n");
+ 	kmap_init();
++	pr_info("OET_PAGING after 6\n");
++	pr_info("OET_PAGING before 7 tcm_init\n");
+ 	tcm_init();
++	pr_info("OET_PAGING after 7\n");
+ 
+ 	top_pmd = pmd_off_k(0xffff0000);
+ 
+ 	/* allocate the zero page. */
+ 	zero_page = early_alloc(PAGE_SIZE);
+ 
++	pr_info("OET_PAGING before 8 bootmem_init\n");
+ 	bootmem_init();
++	pr_info("OET_PAGING after 8\n");
+ 
+ 	empty_zero_page = virt_to_page(zero_page);
+ 	__flush_dcache_page(NULL, empty_zero_page);

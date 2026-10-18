@@ -1,0 +1,38 @@
+--- a/kernel/hifb/hi3516cv500/hifb_vou_drv.c
++++ b/kernel/hifb/hi3516cv500/hifb_vou_drv.c
+@@ -400,21 +400,28 @@
+ hi_s32 hifb_drv_init(hi_void)
+ {
+     hi_s32 ret;
++    hi_s32 close_ret;
+     hi_tde_export_func *tde_export_func = HI_NULL;
+ 
+     tde_export_func = func_entry(hi_tde_export_func, HI_ID_TDE);
+-    if ((tde_export_func == HI_NULL) || (tde_export_func->drv_tde_module_open == HI_NULL)) {
++    if ((tde_export_func == HI_NULL) || (tde_export_func->drv_tde_module_open == HI_NULL) ||
++        (tde_export_func->drv_tde_module_close == HI_NULL)) {
+         hi_trace_fb(HI_DBG_ERR, "TDE pTdeExportFunc is HI_NULL!\n");
+-    } else {
+-        ret = tde_export_func->drv_tde_module_open();
+-        if (ret) {
+-            hi_trace_fb(HI_DBG_ERR, "TDE open failed\n");
+-            return ret;
+-        }
++        return HI_FAILURE;
++    }
++
++    ret = tde_export_func->drv_tde_module_open();
++    if (ret) {
++        hi_trace_fb(HI_DBG_ERR, "TDE open failed\n");
++        return ret;
+     }
+ 
+     ret = vou_graphics_resource_init();
+     if (ret) {
++        close_ret = tde_export_func->drv_tde_module_close();
++        if (close_ret) {
++            hi_trace_fb(HI_DBG_ERR, "TDE close failed\n");
++        }
+         hi_trace_fb(HI_DBG_ERR, "resource init failed\n");
+         return ret;
+     }
