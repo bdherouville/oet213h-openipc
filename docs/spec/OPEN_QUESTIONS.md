@@ -103,6 +103,10 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
   4. 2026-10-25, new hypothesis "sensor 2 is on another bus": the same setup, plus the I2C2 pads 0x111F0018/1C = 0x501, then a read-only scan of
      buses 0, 1 and 2 → bus 0: only the SC2310 (0x30, 3107=0x23); bus 1: nothing (idle timeout, so likely no pull-ups); bus 2: nothing (`wait idle abort, RIS 0x611`,
      so the bus is alive but nothing ACKs).
+  5. 2026-10-25, power-enable candidates from sensor2.md §9, one at a time, each restored afterwards: GPIO90 (was in/0), GPIO15 (was in/1)
+     and GPIO86 (was in/1), each set to output high (readback 1), then the full camera2 setup and a scan of buses 0–2 → no change: only the SC2310 on bus 0.
+     Caveat: the pad mux of these GPIOs was not checked. If a pad is not in its GPIO function, sysfs does not reach the pin.
+     GPIO15 and GPIO86 already read 1 as inputs, which suggests an external pull-up or a line that is already high.
 - The user confirms that both cameras are physically wired on the unit (2026-10-25). The likeliest missing piece is sensor 2's power, which stock never enables.
 - The newer stock firmware QPTS-B2209.6.13 (Obsidian file drop) has an encrypted `uimage.bin` as well as an encrypted `program.bin`, so it cannot be read without reversing the update decryption.
 - **Observed on stock (2026-10-25, evidence E#stock-boot):** `Manuparse:OET-213H-WH DoubleSnsType is FALSE SensorNum 1`, `sensor0: sc2310`,
