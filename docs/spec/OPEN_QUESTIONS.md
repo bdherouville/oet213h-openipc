@@ -66,7 +66,11 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
 - Known: stock GPIOs 47/46 in, 65/68 out; `/dev/wiegand%lu` from kwiegand.ko.
 - Next: decide between a GPIO-bitbang driver and userspace edge timing.
 
-## rs485: which UART carries RS-485?
+## rs485: answered by the stock boot log; UART1 0x120a1000 is disabled in the native DT
+- Observed (E#stock-boot): `uart-pl011 120a1000.uart: set rs485 config, gpio[48]`.
+- Next: enable `uart@120a1000` in the native DT (L1), then test with an RS-485 adapter.
+
+## rs485 (original question): which UART carries RS-485?
 - Known: DE = GPIO48; stock opens `/dev/ttyAMA2`, `/dev/ttyAMA3` and `/dev/ttyAMA4`; the DT has uart@120a1000 and uart@120a2000 disabled.
 - Next: decompile `Rs485GetTxEnPin` and its caller in `libdriver.so` (REA).
 
@@ -96,6 +100,8 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
      bit 7 of 0x12090000 (0x00100160→0x001001e0), plus the same clock, reset and MIPI steps → again no ACK at any address on I2C1, `wait idle timeout`.
 - **Status: blocked.** Spec §8 infers that the stock firmware itself never starts sensor 2 on this product. kmanuparse sets the sensor count from the
   product type, and QPTSV2R2B09 maps to single-sensor names, so stock uses `sns1=NULL`. No power rail or GPIO for sensor 2 appears anywhere in stock.
+- **Observed on stock (2026-10-25, evidence E#stock-boot):** `Manuparse:OET-213H-WH DoubleSnsType is FALSE SensorNum 1`, `sensor0: sc2310`,
+  `sensor1: NULL`, and I2C1 is not in the stock pin-mux list (`i2c0`, `i2c2` and `i2c3` only). The stock firmware never uses a second sensor on this unit.
 - To unblock (user): (a) open the unit and check whether a second sensor module is actually fitted and connected (the second LENS code may be an IR/light part, not a sensor);
   or (b) boot this unit's stock firmware once and read `/proc/driver/productname` (expect qptsv2r2b09) and `/proc/driver/sensortype` (expect sc2310).
   If a module is fitted, find its power enable on the PCB (the I2C1 lines stay idle-timeout, which fits an unpowered sensor with no pull-ups).

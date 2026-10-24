@@ -25,7 +25,7 @@ The only place that holds peripheral status. Status values and sourcing rules:
 | Lock relay | out | elec_lock GPIO3 (flag out-low) | GPIO | — | unknown | `lock` | vendor-firmware E#gpio-table |
 | Alarm output | out | alarm_out GPIO6 (flag out-low) | GPIO | — | unknown | `alarm-out` | vendor-firmware E#gpio-table |
 | Wiegand in/out | in/out | in GPIO47/46, out GPIO65/68 | stock `/dev/wiegand%lu` | kwiegand.ko (stock only) | unknown | `wiegand` | vendor-firmware E#gpio-table, E#wiegand-rs485 |
-| RS-485 | in/out | DE rs485_en0 GPIO48 (flag out-low); UART unknown | — | — | unknown | `rs485` | vendor-firmware E#gpio-table, E#wiegand-rs485 |
+| RS-485 | in/out | UART1 0x120a1000 (`uart@120a1000`, disabled in the native DT); DE rs485_en0 GPIO48 | stock `ttyAMA1` | pl011 (DT disabled) | driver-missing | `rs485` | measured on stock E#stock-boot; vendor-firmware E#gpio-table |
 | BLE module | in/out | reset GPIO26, mode GPIO28 (out-high), status GPIO27 (in); bus unknown | — | — | unknown | `ble` | vendor-firmware E#gpio-table |
 | Aux MCUs (security NU76, temperature) | in/out | mcu rst GPIO39 (out-high); stock UART "ttyAMA1"→ttyHI0 at 9600/115200 | — | — | unknown | `mcu` | vendor-firmware E#gpio-table, init.sh:64,77 E#uart |
 | Wi-Fi (USB dongle, optional) | in/out | USB; wifi_pwr_en GPIO18 (flag out-high); RTL8188FTV/8188EUS/8821CU | `wlan0` | 8188fu/8188eu/rtl8821cu (stock) | unknown | `wifi` | measured E#usb (no dongle); vendor-firmware init.sh:509 E#usb |

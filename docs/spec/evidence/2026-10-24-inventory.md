@@ -178,3 +178,48 @@ stock module `kwiegand.ko` is present in `kernel_bak`; it is loaded at `init.sh:
 The demo-board DT carries generic spidev placeholders: `spi0.0`, `spi1.0`, `spi1.1` and `spi2.0`, all `rohm,dh2228fv`.
 No SPI peripheral is named in the GPIO table, `libdriver.so` or `init.sh`.
 `/media/ir@120f0000 hisilicon,hi_ir`; `/media/gyro hisi-gyro-dis`; `/media/adc@120e0000 lsadc disabled`.
+
+## stock-boot
+
+2026-10-25: unit `48:ea:63:xx:xx:aa` boots its own stock firmware (U-Boot autoboot, `kernel` partition, uImage built 2020-05-15).
+The console was only listened to, never written. Relevant lines, verbatim:
+
+```
+[BootLogo] : LCD Width:600
+[BootLogo] : LCD Height:1024
+Linux version 4.9.37 (z03221@localhost.localdomain) (gcc version 6.3.0 (HC&C V100R002C00B035_20190218) ) #2 SMP Fri May 15 11:55:47 CST 2020
+120a0000.uart: ttyAMA0 at MMIO 0x120a0000 (irq = 23, base_baud = 0) is a PL011 rev2
+120a1000.uart: ttyAMA1 at MMIO 0x120a1000 (irq = 24, base_baud = 0) is a PL011 rev2
+120a2000.uart: ttyAMA2 at MMIO 0x120a2000 (irq = 25, base_baud = 0) is a PL011 rev2
+120a3000.uart: ttyAMA3 at MMIO 0x120a3000 (irq = 26, base_baud = 0) is a PL011 rev2
+120a4000.uart: ttyAMA4 at MMIO 0x120a4000 (irq = 27, base_baud = 0) is a PL011 rev2
+[ManuparseInfo][Manuparse_AnalysisDoubleSnsType@102]:[    5.412250] Manuparse:OET-213H-WH DoubleSnsType is FALSE SensorNum 1
+[ManuparseInfo][Manuparse_AnalysisSensorType@128]:[    5.436899] One Borad Multi Sensor[0] type[1] name[sc2310] laneMode[2]
+gpio_info[periph_pin_mux@615]: [    5.578791] i2c0 mux init ok
+gpio_info[periph_pin_mux@615]: [    5.585670] i2c2 mux init ok
+gpio_info[periph_pin_mux@615]: [    5.592561] i2c3 mux init ok
+gpio_info[periph_pin_mux@615]: [    5.599447] uart1 mux init ok
+gpio_info[periph_pin_mux@615]: [    5.606407] uart2 mux init ok
+gpio_info[periph_pin_mux@615]: [    5.613386] uart3 mux init ok
+gpio_info[periph_pin_mux@615]: [    5.620358] uart4 mux init ok
+gpio_info[periph_pin_mux@615]: [    5.627319] spi1 mux init ok
+gpio_info[periph_pin_mux@615]: [    5.634202] pwm0 mux init ok
+gpio_info[periph_pin_mux@615]: [    5.641087] pwm1 mux init ok
+gpio_info[periph_pin_mux@615]: [    5.647962] mipi_rx mux init ok
+gpio_info[periph_pin_mux@615]: [    5.655107] sensor_cfg mux init ok
+gpio_info[periph_pin_mux@615]: [    5.662512] mipi_tx mux init ok
+gpio_info[product_pin_mux@651]: [    5.669820] all pin mux success
+gpio_info[SetAllLedGpio@666]: [    5.723310] no [gstGreenRunLedGpio] led pin
+gpio_info[SetAllLedGpio@667]: [    5.731409] no [gstRedRunLedGpio] led pin
+gpio_info[SetAllLedGpio@668]: [    5.739337] no [gstBlueRunLedGpio] led pin
+gpio_info[PwmLightInit@142]: [    5.760352] Pwm val min[160] max[435]
+==========sensor0: sc2310==========
+==========sensor1: NULL==========[    5.892241] Module himedia: init ok
+<<-GTP-INFO->> GTP I2C Address: 0x5d
+uart-pl011 120a1000.uart: set rs485 config, gpio[48]
+f[    8.022702] uart-pl011 120a1000.uart: set rs485 config, gpio[48]
+Sensor Type Value > Sensor Total Num, Sensor Value:255, Total:17 [   10.132492] uart-pl011 120a1000.uart: set rs485 config, gpio[48]
+===SC2310 1080P 30fps 12bit LINE Init OK!===
+........===SC2310 1080P 30fps 12bit LINE Init OK!===
+Control set run light to bright failed, slot is 0, status is 1
+```
