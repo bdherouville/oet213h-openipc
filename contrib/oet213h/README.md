@@ -22,6 +22,8 @@ writes only when given `--execute`. Every output directory must be a new, immedi
 Every build input under `br-ext-oet213h/` and `tools/firmware/` is listed with its sha256 in
 `locks/oet213h-platform.json`. When you edit one of those files, update its hash in the same change.
 
+`make BOARD=oet213h_s543_platform` runs both steps below into a fresh `build/oet213h-<timestamp>-*`.
+
 ## Platform build (kernel and modules)
 
 ```sh
@@ -43,7 +45,7 @@ python3 contrib/oet213h/build_ram_admission.py \
   --output $PWD/build/oet213h-ram-<name> --execute
 ```
 
-This takes the kernel from `build/oet213h-platform-first` and the reference rootfs
+This takes the kernel from `--platform` (default `build/oet213h-platform-first`) and the reference rootfs
 (sha256 `1e224a7e…`), and replaces only init with `ram-admission-init.sh`. To boot the result,
 copy it to `/var/lib/tftpboot/`; then, from U-Boot, `tftpboot 82000000 <host>:<file>; bootm 82000000`.
 Booting it is the user's step. Nothing is written to eMMC.

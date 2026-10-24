@@ -100,13 +100,13 @@ def uimage(payload, name):
     return h[:4] + struct.pack('>I', zlib.crc32(h)) + h[8:] + payload
 
 
-def build(reference, output, execute=False):
+def build(reference, output, execute=False, platform=None):
     reference = files.regular(reference)
     files.checked(reference, REFERENCE_SHA)
     output = files.canonical(output, exists=False)
     if output.parent != ROOT / 'build' or os.path.lexists(output):
         raise ValueError('Fresh immediate OS build output required')
-    platform = ROOT / 'build/oet213h-platform-first'
+    platform = files.canonical(platform or ROOT / 'build/oet213h-platform-first')
     proof = files.read_json(platform / 'platform.json')
     if proof.get('status') != 'platform_packages_built_not_boot_qualified':
         raise ValueError('Native platform build required')
@@ -194,6 +194,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--reference-rootfs', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--platform', type=Path, help='platform build directory (default build/oet213h-platform-first)')
     parser.add_argument('--execute', action='store_true')
     args = parser.parse_args()
-    print(json.dumps(build(args.reference_rootfs, args.output, args.execute), indent=2))
+    print(json.dumps(build(args.reference_rootfs, args.output, args.execute, args.platform), indent=2))

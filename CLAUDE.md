@@ -85,24 +85,24 @@ and `OET_SSH_USER`. `CLAUDE.local.md` holds the local values.
 
 ## Build
 
-Paths given to these tools must be absolute (they refuse relative paths). The working build is the offline Python flow in `contrib/oet213h/` (see its `README.md`), not the
-upstream `make BOARD=`. `br-ext-oet213h/configs/oet213h_s543_platform_defconfig.in` is a template
-filled in by `configure_platform.py`, and its `@INPUTS@`/`@LINUX@` placeholders come from the
-offline cache in `build/oet213h-platform-cache`. Downloads are disabled (`BR2_WGET=/bin/false`).
+```sh
+make BOARD=oet213h_s543_platform     # kernel + modules, then the RAM-bootable uImage, into build/oet213h-<timestamp>-{platform,ram}
+```
+
+The Makefile branch hands off to the offline Python tools in `contrib/oet213h/` (see its
+`README.md`). It never goes through the upstream defconfig path:
+`br-ext-oet213h/configs/oet213h_s543_platform_defconfig.in` is a template that `configure_platform.py`
+fills in from the offline cache in `build/oet213h-platform-cache`. Downloads are disabled. To run the
+steps by hand (the tools refuse relative paths):
 
 ```sh
-python3 contrib/oet213h/configure_platform.py --output $PWD/build/oet213h-platform-<name>            # read-only preflight
 python3 contrib/oet213h/configure_platform.py --output $PWD/build/oet213h-platform-<name> --execute --build --jobs 6
+python3 contrib/oet213h/build_ram_admission.py --platform $PWD/build/oet213h-platform-<name> \
+  --reference-rootfs $PWD/build/oet213h-reference-rootfs.cpio --output $PWD/build/oet213h-ram-<name> --execute
 ```
 
-The build is kernel and modules only (`BR2_INIT_NONE`, no rootfs). The bootable RAM image is
-composed by a second step: the platform kernel from `build/oet213h-platform-first`, plus the reference
-rootfs `build/oet213h-reference-rootfs.cpio`, with only init replaced:
-
-```sh
-python3 contrib/oet213h/build_ram_admission.py --reference-rootfs $PWD/build/oet213h-reference-rootfs.cpio --output $PWD/build/oet213h-ram-<name>             # plan
-python3 contrib/oet213h/build_ram_admission.py --reference-rootfs $PWD/build/oet213h-reference-rootfs.cpio --output $PWD/build/oet213h-ram-<name> --execute
-```
+The platform step builds a kernel and modules only (`BR2_INIT_NONE`, no rootfs). The RAM step
+links that kernel with the reference rootfs, replacing only init (`contrib/oet213h/ram-admission-init.sh`).
 
 Every input file is hash-pinned in `locks/oet213h-platform.json`, and `configure_platform.py`
 refuses to run if one changes. That lock is the build manifest, not ceremony: an edit to an L1
