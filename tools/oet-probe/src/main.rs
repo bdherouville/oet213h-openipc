@@ -3,7 +3,10 @@
 //!   oet-probe fb            colour bars on /dev/fb1 (check them by eye)
 //!   oet-probe tone [db]     1 kHz for 2 s through the speaker (amp on GPIO50)
 //!   oet-probe mic  [db]     record 2 s, print RMS and peak
-//!   oet-probe camera        SC2310 ID, MIPI RX, VI, sensor mode, one RAW12 frame, stats, stop
+//!   oet-probe camera        SC2310 ID, MIPI RX, VI, sensor mode, one RAW12 frame, SDK AE/AWB, 10 s of NV21,
+//!                           frame-rate readbacks, stats, stop
+//!   oet-probe camera --fixed  the same through the reference path with fixed AE/AWB (the earlier behaviour)
+//!   oet-probe camera2 [--lanes01]  second sensor (SC2232): clock, pads, MIPI RX1, VI dev 1 / pipe 2, one RAW10 frame
 use std::{env, fs, thread, time::Duration};
 
 const RATE: usize = 48_000;
@@ -77,9 +80,30 @@ fn raw12_stats(data: &[u8], width: usize, height: usize, stride: usize) -> (f64,
     (sum as f64 / (width * height).max(1) as f64, lo, hi)
 }
 
+/// Mean, min, max of a packed RAW10 frame: four pixels per five bytes, least significant bits first.
+// ponytail: same LSB-first assumption as raw12_stats; min/max/mean stay sane either way.
+fn raw10_stats(data: &[u8], width: usize, height: usize, stride: usize) -> (f64, u16, u16) {
+    let (mut sum, mut lo, mut hi) = (0u64, u16::MAX, 0u16);
+    for row in data.chunks(stride).take(height) {
+        for p in row[..width * 5 / 4].chunks_exact(5) {
+            let bits = u64::from_le_bytes([p[0], p[1], p[2], p[3], p[4], 0, 0, 0]);
+            for i in 0..4 {
+                let v = (bits >> (10 * i) & 0x3ff) as u16;
+                sum += v as u64;
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+    }
+    (sum as f64 / (width * height).max(1) as f64, lo, hi)
+}
+
 #[cfg(target_arch = "arm")]
 extern "C" {
     fn oet_camera_main(argc: i32, argv: *const *const std::ffi::c_char) -> i32;
+    fn oet_camera_auto() -> i32;
+    fn oet_camera2(lanes01: i32) -> i32;
+    fn oet_crg_report() -> i32;
     fn oet_ao_play(pcm: *const i16, samples: u32, volume_db: i32) -> i32;
     fn oet_ai_record(pcm: *mut i16, samples: u32, input_db: u32) -> i32;
 }
@@ -108,34 +132,62 @@ fn mic(db: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// csrc/camera.c runs the reference sequence and saves ./frame.raw (O_EXCL), so it runs in a fresh directory.
+/// Runs one capture in a fresh directory (the C side creates its files with O_EXCL) and returns
+/// the RAW frame it saved. A kept NV21 frame goes next to that directory for a human check.
 #[cfg(target_arch = "arm")]
-fn camera() -> Result<(), String> {
-    let dir = env::temp_dir().join(format!("oet-probe-camera-{}", std::process::id()));
+fn capture(name: &str, raw_name: &str, run: impl FnOnce() -> i32) -> Result<Vec<u8>, String> {
+    let dir = env::temp_dir().join(format!("oet-probe-{name}-{}", std::process::id()));
     fs::create_dir(&dir).and_then(|_| env::set_current_dir(&dir)).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let args = [c"camera".as_ptr(), c"--mode-trial".as_ptr(), std::ptr::null()];
-    let rc = unsafe { oet_camera_main(2, args.as_ptr()) };
-    let raw = fs::read("frame.raw");
-    let _ = fs::remove_file("frame.raw");
-    // Keep the ISP colour frame for a human check (pulled to the host and converted to PNG).
-    if fs::rename("frame.nv21", dir.with_file_name("oet-camera.nv21")).is_ok() {
-        println!("OET_PROBE_CAMERA_NV21 {}", dir.with_file_name("oet-camera.nv21").display());
+    let rc = run();
+    let raw = fs::read(raw_name);
+    let _ = fs::remove_file(raw_name);
+    let kept = dir.with_file_name(format!("oet-{name}.nv21"));
+    if fs::rename("frame.nv21", &kept).is_ok() {
+        println!("OET_PROBE_CAMERA_NV21 {}", kept.display());
     }
     let _ = fs::remove_dir(&dir);
     if rc != 0 {
-        return Err(format!("camera sequence rc={rc}"));
+        return Err(format!("{name} sequence rc={rc}"));
     }
-    // The reference only saves a 1920x1080 RAW12 uncompressed frame; the stride is what is left.
-    let raw = raw.map_err(|e| format!("frame.raw: {e}"))?;
+    raw.map_err(|e| format!("{raw_name}: {e}"))
+}
+
+/// camera: csrc/cam.c with the SDK AE/AWB. camera --fixed: the reference sequence, unchanged.
+#[cfg(target_arch = "arm")]
+fn camera(fixed: bool) -> Result<(), String> {
+    let raw = if fixed {
+        unsafe { oet_crg_report() };
+        let args = [c"camera".as_ptr(), c"--mode-trial".as_ptr(), std::ptr::null()];
+        capture("camera", "frame.raw", || unsafe { oet_camera_main(2, args.as_ptr()) })?
+    } else {
+        capture("camera", "frame.raw", || unsafe { oet_camera_auto() })?
+    };
+    // Both paths save a 1920x1080 RAW12 uncompressed frame; the stride is what is left.
     let (w, h) = (1920, 1080);
     let (mean, min, max) = raw12_stats(&raw, w, h, raw.len() / h);
-    println!("OET_PROBE_CAMERA width={w} height={h} bits=12 stride={} mean={mean:.1} min={min} max={max}", raw.len() / h);
+    println!("OET_PROBE_CAMERA width={w} height={h} bits=12 stride={} mean={mean:.1} min={min} max={max} ae={}",
+        raw.len() / h, if fixed { "fixed" } else { "sdk" });
+    Ok(())
+}
+
+#[cfg(target_arch = "arm")]
+fn camera2(lanes01: bool) -> Result<(), String> {
+    let raw = capture("camera2", "frame2.raw", || unsafe { oet_camera2(lanes01 as i32) })?;
+    let (w, h) = (1920, 1080);
+    let (mean, min, max) = raw10_stats(&raw, w, h, raw.len() / h);
+    println!("OET_PROBE_CAMERA2 width={w} height={h} bits=10 stride={} lanes={} mean={mean:.1} min={min} max={max}",
+        raw.len() / h, if lanes01 { "0,1" } else { "1,3" });
     Ok(())
 }
 
 #[cfg(not(target_arch = "arm"))]
-fn camera() -> Result<(), String> {
+fn camera(_: bool) -> Result<(), String> {
     Err("camera runs on the board only".into())
+}
+
+#[cfg(not(target_arch = "arm"))]
+fn camera2(_: bool) -> Result<(), String> {
+    Err("camera2 runs on the board only".into())
 }
 
 #[cfg(not(target_arch = "arm"))]
@@ -155,8 +207,11 @@ fn main() {
         Some("fb") => fb(),
         Some("tone") => tone(num(0) as i32),
         Some("mic") => mic(num(20) as u32),
-        Some("camera") => camera(),
-        _ => Err("usage: oet-probe fb | tone [volume_db] | mic [input_db] | camera".into()),
+        Some("camera") if args.len() == 1 => camera(false),
+        Some("camera") if args.len() == 2 && args[1] == "--fixed" => camera(true),
+        Some("camera2") if args.len() == 1 => camera2(false),
+        Some("camera2") if args.len() == 2 && args[1] == "--lanes01" => camera2(true),
+        _ => Err("usage: oet-probe fb | tone [volume_db] | mic [input_db] | camera [--fixed] | camera2 [--lanes01]".into()),
     };
     if let Err(e) = result {
         eprintln!("OET_PROBE_FAILED {e}");
@@ -194,5 +249,17 @@ mod tests {
         let (mean, min, max) = raw12_stats(&frame, 4, 2, row.len());
         assert_eq!((min, max), (0, 0xfff));
         assert_eq!(mean, (0x123 + 0xabc + 0xfff) as f64 / 4.0);
+    }
+
+    #[test]
+    fn raw10_unpacks_four_pixels_per_five_bytes() {
+        // Pixels 0x3ff, 0x000, 0x155, 0x2aa packed LSB first, then one byte of stride padding.
+        let bits: u64 = 0x3ff | 0x155 << 20 | 0x2aa << 30;
+        let mut row = bits.to_le_bytes()[..5].to_vec();
+        row.push(0xee);
+        let frame = [row.clone(), row.clone()].concat();
+        let (mean, min, max) = raw10_stats(&frame, 4, 2, row.len());
+        assert_eq!((min, max), (0, 0x3ff));
+        assert_eq!(mean, (0x3ff + 0x155 + 0x2aa) as f64 / 4.0);
     }
 }

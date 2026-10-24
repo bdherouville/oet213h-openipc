@@ -85,6 +85,12 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
 ## temp: does the CV500 tsensor work under this kernel?
 - Next: find the tsensor registers in the SDK; read them with `devmem` (read-only).
 
-## camera2: is there a second sensor or a gyro?
-- Known: an earlier RE run got an I/O error at 0x30 on I²C1; the DT `/media/gyro` node has no address.
-- Next: probe again with the media modules loaded (sensor clock on).
+## camera2: why does the SC2232 (sensor 2) not answer on I2C1?
+- Known: this unit is the dual-sensor build (manuinfo HardVer `SEN-0302C290`, `LENS-4801C09P,4801C09Y`). Spec:
+  [cleanroom/sensor2.md](cleanroom/sensor2.md) gives SC2232, I2C1 at 0x30, sensor clock CRG+0xF0 bits 11:8 = 0xA, and the reset through the MIPI driver.
+- Tried:
+  1. 2026-10-25: `oet-probe camera2`. Pads 0x114F007C=0x412, 0x80=0x512, 0x60/0x64=0x452; CRG 0x869→0xA69; MIPI HS mode 1, RX1 clock and reset,
+     ENABLE_SENSOR_CLOCK(1), RESET/UNRESET_SENSOR(1) → `sensor_id_read rc=0xffffffff`, `hibvt-i2c 120b1000.i2c: wait idle abort!, RIS: 0xc10`.
+  2. The same run with retries at 100 and 300 ms, then a read-only scan of 0x08–0x77 on /dev/i2c-1 → no ACK at any address; `wait idle timeout, RIS: 0x10, SR: 0xa0000`.
+- Next: the spec side is identifying the real controller and pads, any power or GPIO enable, the reset pad and the address. Then attempt 3; if that fails, `blocked`.
+

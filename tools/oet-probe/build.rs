@@ -12,7 +12,7 @@ fn main() {
     let reference = "../../br-ext-oet213h/imported/reference/package/oet-hwd";
     println!("cargo:rerun-if-changed={reference}");
     cc::Build::new()
-        .files(["csrc/mpp_shim.c", "csrc/camera.c"])
+        .files(["csrc/mpp_shim.c", "csrc/camera.c", "csrc/cam.c"])
         .include(include)
         .include("csrc")
         .include(reference)
