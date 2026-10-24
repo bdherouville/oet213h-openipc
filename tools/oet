@@ -88,14 +88,14 @@ def run(port, cmd, timeout=15, allow_flash=False):
     if FLASH.search(cmd) and not allow_flash:
         raise PermissionError(f"refused, writes flash: {cmd!r}; ask the user, then pass --allow-flash")
     linux_prompt(port)
-    tag = f"__OET{os.getpid()}__"
-    port.write(f"{cmd}; echo {tag}$?\n".encode())
-    # The echoed command line holds "tag$?", which never matches tag + digits.
-    out = read_until(port, re.compile(tag.encode() + rb"(\d+)"), timeout)
-    m = re.search(tag.encode() + rb"(\d+)", out)
-    # The shell wraps a long echoed command over several lines; output starts after the line holding "$?".
-    start = out.find(b"\n", out.rfind(b"$?", 0, m.start())) + 1
-    body = out[start: m.start()].replace(b"\r", b"")
+    pid = os.getpid()
+    # The "" splits the marker in the echoed command line (which the shell may wrap anywhere), so only
+    # the executed echoes print the contiguous __OET<pid>__ markers.
+    port.write(f'echo __OET""{pid}__S; {cmd}; echo __OET""{pid}__$?\n'.encode())
+    tag = f"__OET{pid}__".encode()
+    out = read_until(port, re.compile(tag + rb"(\d+)"), timeout)
+    m = re.search(tag + rb"(\d+)", out)
+    body = out[re.search(tag + rb"S\r?\n", out).end(): m.start()].replace(b"\r", b"")
     return body.decode(errors="replace").rstrip("\n"), int(m.group(1))
 
 

@@ -23,9 +23,10 @@ def fake_console(fd, prompt):
             os.write(fd, b"^C\r\n" + prompt)
         elif c == b"\n":
             os.write(fd, b"\r\n".join(line[i:i + 40] for i in range(0, len(line), 40)) + b"\r\n")  # echo, wrapped like ash
-            m = re.search(rb"echo (__OET\d+__)\$\?", line)
-            if m:
-                os.write(fd, b"hello\r\nworld\r\n" + m.group(1) + b"3\r\n" + prompt)
+            m = re.search(rb'echo __OET""(\d+)__\$\?', line)
+            if m:  # what ash prints once it has removed the "" quoting
+                tag = b"__OET" + m.group(1) + b"__"
+                os.write(fd, tag + b"S\r\nhello\r\nworld\r\n" + tag + b"3\r\n" + prompt)
             line = b""
         else:
             line += c
@@ -40,6 +41,12 @@ def console(prompt):
 with console(b"~ # ") as port:
     assert oet.run(port, "cat /proc/version") == ("hello\nworld", 3)
     assert oet.run(port, "cat /sys/class/net/eth0/address; ip -4 addr show eth0; uname -a") == ("hello\nworld", 3)
+    # Pad the command so the 40-column wrap falls between "$" and "?".
+    tag = f'__OET""{os.getpid()}__'
+    cmd = "true"
+    while len(f"echo {tag}S; {cmd}; echo {tag}$") % 40:
+        cmd += " "
+    assert oet.run(port, cmd) == ("hello\nworld", 3)
 
 with console(b"uboot # ") as port:
     try:
