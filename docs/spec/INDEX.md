@@ -29,7 +29,7 @@ The only place that holds peripheral status. Status values and sourcing rules:
 | BLE module | in/out | reset GPIO26, mode GPIO28 (out-high), status GPIO27 (in); bus unknown | — | — | unknown | `ble` | vendor-firmware E#gpio-table |
 | Aux MCUs (security NU76, temperature) | in/out | mcu rst GPIO39 (out-high); stock UART "ttyAMA1"→ttyHI0 at 9600/115200 | — | — | unknown | `mcu` | vendor-firmware E#gpio-table, init.sh:64,77 E#uart |
 | Wi-Fi (USB dongle, optional) | in/out | USB; wifi_pwr_en GPIO18 (flag out-high); RTL8188FTV/8188EUS/8821CU | `wlan0` | 8188fu/8188eu/rtl8821cu (stock) | unknown | `wifi` | measured E#usb (no dongle); vendor-firmware init.sh:509 E#usb |
-| Ethernet, PHY id 0x001cc816 | in/out | FEMAC 0x10010000, MDIO 0x10011100 addr 0, RMII 100M | `eth0` | hisi-femac | detected | `network` | measured E#network |
+| Ethernet, PHY id 0x001cc816 | in/out | FEMAC 0x10010000, MDIO 0x10011100 addr 0, RMII 100M | `eth0`, factory MAC from the U-Boot env, DHCP at boot | hisi-femac | working | `network` | measured E#network, [peripherals/network.md](peripherals/network.md) |
 | USB host + Cypress hub | in | xHCI 0x100e0000 irq 29; hub 04b4:6570 (4 ports); usb hub power GPIO87 | `/dev/sd*` when a stick is plugged | xhci-hcd, usb-storage | detected | `usb` | measured E#usb; vendor-firmware E#gpio-table |
 | eMMC, 004GA0 3.69 GiB | in/out | HIMCI 0x10100000 | `/dev/mmcblk0`, p1 `oet-data` @ 724.5 MiB | himci | detected | `storage` | measured E#emmc |
 | SD card slot | in/out | HIMCI 0x100f0000 (mmc1) | `/dev/mmcblk1` when a card is inserted | himci | detected | `sd` | measured E#emmc |

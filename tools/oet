@@ -62,7 +62,7 @@ def boot(port, filename, timeout=120):
     port.write(b"\x03")
     if not read_until(port, PROMPT, 3).endswith(b"uboot # "):
         # Ctrl-C stops the autoboot countdown; an Enter could repeat a stale command.
-        port.write(b"reboot\n")
+        port.write(b"reboot -f\n")  # PID 1 is a plain script in the RAM image; only -f reboots
         buf, end = b"", time.monotonic() + 60
         while not UBOOT.search(buf):
             if time.monotonic() > end:
@@ -145,7 +145,7 @@ def main(argv=None):
             return 0
         if a.action == "reboot":
             linux_prompt(port)
-            port.write(b"reboot\n")
+            port.write(b"reboot -f\n")  # PID 1 is a plain script in the RAM image; only -f reboots
             return 0
 
 

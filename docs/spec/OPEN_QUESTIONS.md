@@ -18,26 +18,6 @@ Format:
   the photobooth unit (<serial redacted>) the same hardware revision?
 - Next idea / who can answer: the user.
 
-## network: Linux uses a random MAC on every boot
-- Symptom / need: a DHCP reservation needs a stable MAC. U-Boot uses the factory `ethaddr` but
-  Linux does not receive it. The DTB is appended to the uImage, so U-Boot cannot fix it up, and
-  the kernel command line is built in.
-- Raw output (2026-10-24, image oet213h-ram-cleanup):
-  ```
-  uboot # printenv ethaddr ipaddr serverip
-  ethaddr=48:ea:63:xx:xx:bb
-  ipaddr=192.168.0.4
-  hisi-femac 10010000.ethernet: using random MAC address fa:11:38:39:e8:2c
-  2: eth0: <BROADCAST,MULTICAST> mtu 1500 qdisc noop qlen 1000
-  ```
-- Found: the U-Boot env sits at 0x80000 on `mmcblk0` (CRC, then `key=value\0` pairs). With the
-  factory MAC set by hand, the DHCP reservation answers:
-  ```
-  udhcpc: lease of 192.168.0.4 obtained from 192.168.0.254, lease time 604800
-  ```
-- Fix committed in `contrib/oet213h/ram-admission-init.sh` (d4feab69), **not yet booted**. Close this
-  item once a cold boot prints `OET_NET mac=48:ea:63:xx:xx:bb` and gets 192.168.0.4.
-
 ## Inventory unknowns (2026-10-24)
 
 Each heading is `oetd id: question`. Evidence: `evidence/2026-10-24-inventory.md`. Every next probe
