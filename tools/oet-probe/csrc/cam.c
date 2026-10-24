@@ -149,12 +149,13 @@ int oet_crg_report(void) { return crg_report(NULL); }
 /* ---- sensor 1 clock select and pads (sensor2 3.1, 3.2); restored on cleanup ---- */
 static struct { uint32_t addr, want, orig; int changed; } pads[] = {
     {0x114f0070, 0x671}, /* sensor 1 clock pad */
-    {0x114f0060, 0x452}, /* sensor reset pads, index UNKNOWN: written only if they differ */
-    {0x114f0064, 0x452},
+    {0x114f0060, 0x662}, /* sensor reset pads as kgpio's sensor_cfg_mux writes them (sensor2.md §8) */
+    {0x114f0064, 0x672}, /* sensor 2 reset (inferred, §8) */
     {0x114f007c, 0x412}, /* I2C1 SCL */
     {0x114f0080, 0x512}, /* I2C1 SDA */
 };
-static uint32_t crg_orig;
+static uint32_t crg_orig, misc_orig;
+static int misc_changed;
 static int crg_read, crg_changed;
 
 static int sensor1_setup(void)
@@ -173,6 +174,13 @@ static int sensor1_setup(void)
         if (v != pads[i].want) step(-1, "pad_readback_mismatch"); /* reported; the ID read decides */
     }
     if (mem_access(0x114f006c, &v, 0) == 0) printf("%s pad addr=0x114f006c sensor0_clock=0x%03x\n", cam->tag, v);
+    /* sensor2.md §8: kgpio also sets bit 7 of 0x12090000 before the sensors start. */
+    if (mem_access(0x12090000, &misc_orig, 0) == 0) {
+        v = misc_orig | 0x80;
+        if (v != misc_orig && mem_access(0x12090000, &v, 1) == 0) misc_changed = 1;
+        mem_access(0x12090000, &v, 0);
+        printf("%s misc addr=0x12090000 was=0x%08x now=0x%08x\n", cam->tag, misc_orig, v);
+    }
     v = (crg_orig & ~0xf00u) | (0xau << 8); /* sensor 1 clock select, bits 11:8 = 0xA: 27 MHz */
     if (v != crg_orig) {
         if (mem_access(CRG_SENSOR, &v, 1)) return step(-1, "crg_sns1_sel_write");
@@ -187,6 +195,7 @@ static void sensor1_restore(void)
     uint32_t v;
     for (unsigned i = sizeof pads / sizeof *pads; i-- > 0;)
         if (pads[i].changed) mem_access(pads[i].addr, &pads[i].orig, 1);
+    if (misc_changed) mem_access(0x12090000, &misc_orig, 1);
     /* Bits 6-11 (sensor 1 enable, reset, select) back to what sys_config left. */
     if (crg_read && (crg_changed || st_rx)) {
         if (mem_access(CRG_SENSOR, &v, 0) == 0) {

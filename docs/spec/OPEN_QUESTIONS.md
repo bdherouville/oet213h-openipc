@@ -92,5 +92,11 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
   1. 2026-10-25: `oet-probe camera2`. Pads 0x114F007C=0x412, 0x80=0x512, 0x60/0x64=0x452; CRG 0x869→0xA69; MIPI HS mode 1, RX1 clock and reset,
      ENABLE_SENSOR_CLOCK(1), RESET/UNRESET_SENSOR(1) → `sensor_id_read rc=0xffffffff`, `hibvt-i2c 120b1000.i2c: wait idle abort!, RIS: 0xc10`.
   2. The same run with retries at 100 and 300 ms, then a read-only scan of 0x08–0x77 on /dev/i2c-1 → no ACK at any address; `wait idle timeout, RIS: 0x10, SR: 0xa0000`.
-- Next: the spec side is identifying the real controller and pads, any power or GPIO enable, the reset pad and the address. Then attempt 3; if that fails, `blocked`.
+  3. 2026-10-25, with spec §8 (the pads kgpio actually writes): 0x60=0x662, 0x64=0x672 (sensor 2 reset, inferred), 0x6C=0x461, 0x70=0x671,
+     bit 7 of 0x12090000 (0x00100160→0x001001e0), plus the same clock, reset and MIPI steps → again no ACK at any address on I2C1, `wait idle timeout`.
+- **Status: blocked.** Spec §8 infers that the stock firmware itself never starts sensor 2 on this product. kmanuparse sets the sensor count from the
+  product type, and QPTSV2R2B09 maps to single-sensor names, so stock uses `sns1=NULL`. No power rail or GPIO for sensor 2 appears anywhere in stock.
+- To unblock (user): (a) open the unit and check whether a second sensor module is actually fitted and connected (the second LENS code may be an IR/light part, not a sensor);
+  or (b) boot this unit's stock firmware once and read `/proc/driver/productname` (expect qptsv2r2b09) and `/proc/driver/sensortype` (expect sc2310).
+  If a module is fitted, find its power enable on the PCB (the I2C1 lines stay idle-timeout, which fits an unpowered sensor with no pull-ups).
 

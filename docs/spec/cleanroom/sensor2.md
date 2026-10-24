@@ -61,6 +61,14 @@ UNKNOWN means the artifacts do not establish it. Sensor 0 (SC2310) is specified 
 | R3 | ev_ee078c65e8d50e5542c1056c37e828fbbe4c9b21d9753589c71c2b35c16837ca | libdriver 0xa913c | MIPI HS (lane-divide) mode, set once |
 | R4 | ev_462619f42176571912edf57250d8a5366af0b4d0410b4dfdc86cabf1441b88b7 | libdriver 0xe04fc | dual VI link creation (two VI devices) |
 | L4 | local dump | libdriver vaddr 0x1369f8 (MIPI_2lane_CHN0_SENSOR_SC2232_10BIT_2M_NOWDR_ATTR), 0x136d18 (SC2310 12-bit), 0x11084c-0x11086b (lane maps), GOT 0x129200 / 0x129258 | MIPI attribute templates and lane maps |
+| K4 | ev_7100e875f8895976f9dd0b0423d6c88bd5f521fca4784d199c84ada0b5c45e7f, ev_542f00ad80007d67ffaacee3b78d2098d5b4bc1878021376b393b72561436301 | kmanuparse init_module 0x12d08 | which string feeds which analysis (product name -> double-sensor count; BUILD_INFO -> sensor types) |
+| L5 | local dump | kmanuparse `.rodata` gastProductInfoTab, gastProductNameTab | product type name -> product id -> product profile name |
+| G1 | ev_41e519276cadae30a3a90c3366f162ad56c6e18af1a7be7c3d33b0c8193d1d7b | kgpio product_pin_mux 0x1640c | per-product peripheral pin-mux mask, then GPIO mux of the product pin table |
+| L6 | local dump | kgpio `.data` gastProductPinTab, gastPeriphPin | product -> pin table and peripheral mask; mask bit -> mux routine |
+| G2 | ev_4369f1282a35754986dd02fd84f90820b0b988818b329abc77044c57fb285c89 | kgpio 0x15f64 | kgpio sensor_cfg_mux (the one that runs) |
+| G3 | ev_6327280e88909299e2207567dc4ece3c89be9d3bed3e14bed408328512309cd7 | kgpio 0x15f94 | MIPI RX pad mux |
+| G4 | ev_fa25a354da55798c7fb405fbfe7d0707f3d36438bd11e1c702876498140acfe9, ev_5b8bfacc22fa546b90804f43b2aabacfd1751458cf437bbf095513cfdcd4449b, ev_a0ad43997fa0535671a5a8b41665a7e4091b408227612f1425c1f71b2d0e1214, ev_1fc57fbea765605b95f84864c7bcb36f1a5b5dcaef1eff2bac5fb7896e546e38 | kgpio 0x15db4, 0x15dd0, 0x15df0, 0x15e0c | I2C0 to I2C3 pad mux |
+| H1 | orchestrator report | this unit | HardVer `ENC-0302C2S4;SEN-0302C290;LCD-2304C00J;LENS-4801C09P,4801C09Y`; I2C1 scan with the section 3 settings: no ACK at any address |
 
 ## 1. Identity
 
@@ -70,8 +78,11 @@ D6, L4).
 
 How the stock firmware decides the product has two sensors (K1, K2, L1, I1, K3):
 
-1. `kmanuparse.ko` is loaded with the manufacturing BUILD_INFO string. If BUILD_INFO contains
-   any of `ET-S51H@`, `D20@`, `D21@` or `ET-S32L@`, the sensor count is 2; otherwise 1.
+1. `kmanuparse.ko` is loaded with two manufacturing strings, the product type name
+   (PROTOTYPE_NAME) and BUILD_INFO (K4). The sensor count comes from the **product type name**,
+   not from BUILD_INFO: if it contains any of `ET-S51H@`, `D20@`, `D21@` or `ET-S32L@`, the
+   count is 2; otherwise 1 (K1, K4). (Corrected; an earlier revision of this file said
+   BUILD_INFO.)
 2. The sensor type is first looked up in a single-sensor table keyed on board codes in
    BUILD_INFO (`0302C1P9`, `0302C2GL`, `0302C2FT` = sc2310; `3304C04H` = sc2232; `0302C21Q`,
    `0302C212`, `0302C1YU`, `0302C1MW` = sc4210; `0302C_GZ` = GZ_TEST). If none matches, the
@@ -82,8 +93,9 @@ How the stock firmware decides the product has two sensors (K1, K2, L1, I1, K3):
    `-sensor0 sc2310 -sensor1 sc2232`, which loads `sys_config.ko sensors=sns0=sc2310,sns1=sc2232,`,
    and links `/tmp/libsns.so` to `libsns_sc2310_sc2232.so`.
 
-Whether this particular unit's BUILD_INFO contains `0302C290` and a double-sensor marker is
-UNKNOWN from the artifacts (no captured `manuinfotool` output exists in the workspace).
+For this unit see section 8: the board code `SEN-0302C290` is present, but the double-sensor
+decision depends on the product type name, which for the QPTSV2R2B09 profile is not a
+double-sensor name.
 
 **Chip ID:** the library never reads the chip (its read-register routine is an 8-byte stub and
 nothing calls it for identification) (D1, D2). The chip-ID register location and value are
@@ -158,9 +170,8 @@ init (S7, S8). Their values, for reference only:
 | IOCFG + 0x60 (0x114F0060) | 0x452 | sensor reset pad (index UNKNOWN) |
 | IOCFG + 0x64 (0x114F0064) | 0x452 | sensor reset pad (index UNKNOWN) |
 
-Who programs these pads on the stock image (bootloader, kernel or nothing) is UNKNOWN; an
-implementer should read them back on the board and, if they differ, write the values above
-(inferred).
+Superseded by section 8.3: on stock these pads are programmed by `kgpio.ko`, and its reset-pad
+values are 0x662 (0x60) and 0x672 (0x64), not 0x452.
 
 ### 3.3 Reset sequence (stock libdriver, per VI device) (R2)
 
@@ -517,15 +528,104 @@ In addition, every gain update writes **0x5781 = 0x60** and **0x5785 = 0x30** di
 sensor, immediately, outside the table (D8). The sequence itself leaves 0x5781 = 0x04 and
 0x5785 = 0x18 (D6).
 
+## 8. Bring-up prerequisites
+
+### 8.1 Does the stock firmware ever start sensor 2 on this unit?
+
+On this unit, probably not (inferred from K1, K2, K4, L1, L5, I1, H1):
+
+- kmanuparse derives the **sensor count from the product type name** and the **sensor types from
+  BUILD_INFO** (K4). The board code `SEN-0302C290` in this unit's HardVer only selects the type
+  pair sc2310 + sc2232 (L1). It does not make the count 2.
+- The count is 2 only for product names containing `ET-S51H@` (profile qptsv2r2b10), `D20@`
+  (dipcv1r2b51), `D21@` (dipcv1r2b51_1) or `ET-S32L@` (qptsv2r3b02) (K1, L5).
+- This unit runs the **QPTSV2R2B09** profile (repository spec, `docs/spec/README.md`). The only
+  product names that map to that profile are `ET-B31H-M@`, `ET-B31H-M-WH`, `ET-B31H-WH` and
+  `DET-231H-M-WH` (L5). None of them is a double-sensor name.
+- With a count of 1, the multi-sensor table yields only sensor 0, so `/proc/driver/sensortype`
+  reads `sc2310`. init.sh then passes `-sensor1 NULL`, loads `sys_config sns1=NULL` and links the
+  single `libsns_sc2310.so` (K2, K3, I1). The dual library, the sns1 clock field, the I2C1 pad
+  mux and VI device 1 are never used.
+
+The unit's actual product type name was not captured, so the chain above is inferred, not
+observed. The `/proc/driver/productname` value (expected `qptsv2r2b09`) and
+`/proc/driver/sensortype` (expected `sc2310`) on the stock image would settle it. The stock
+firmware's behaviour therefore cannot show that a sensor is fitted on the second port of this
+unit. The H1 result (no ACK at any address on I2C1) is consistent with no SC2232 being fitted.
+It is also consistent with a fitted sensor that is unpowered.
+
+### 8.2 Controller and pads for sensor 2 in the stock dual configuration
+
+When the dual configuration is active, sensor 2 is on **I2C1** (hibvt controller at
+0x120B1000, `/dev/i2c-1`). The dual library uses bus 1 for pipe 2 (D3, D4). sys_config muxes the
+I2C1 pads for sns1 (S3, S5). No other controller or pad pair is used for sensor 2 anywhere in
+the analysed code.
+
+| Pad register | Value | Written by | Function |
+| --- | --- | --- | --- |
+| 0x114F007C | 0x412 | sys_config, only when sns1 is a valid name (S5); same routine in kgpio (G4) | I2C1 SCL (inferred) |
+| 0x114F0080 | 0x512 | as above | I2C1 SDA (inferred) |
+
+kgpio muxes I2C pads by product mask. The mask has no I2C1 bit in any QPTS or DIPC profile
+(L6). For QPTSV2R2B09 the mask is 0x5B5E0D, which enables I2C0, I2C2 and I2C3, UART1 to UART4,
+SPI1, PWM0 and PWM1, the MIPI RX pads, sensor_cfg and MIPI TX (G1, L6). So on stock, only
+sys_config ever puts the 0x7C / 0x80 pads into I2C mode, and only for a dual product. The other
+I2C pad pairs belong to other peripherals:
+
+| Controller | Pad registers | Value | Evidence |
+| --- | --- | --- | --- |
+| I2C0 | 0x114F0074, 0x114F0078 | 0x412, 0x412 | G4 |
+| I2C2 | 0x111F0018, 0x111F001C | 0x501, 0x501 | G4 |
+| I2C3 | 0x112F008C, 0x112F0090 (plus 0x112F0034 = 0x470) | 0x511 | G4 |
+
+### 8.3 Pad, CRG, GPIO and power writes not already in sections 3 and 4
+
+| Register | Value | Written by | Notes |
+| --- | --- | --- | --- |
+| 0x114F006C | 0x461 | kgpio sensor_cfg_mux (runs: bit 20 is in the product mask) | sensor 0 clock pad (inferred) |
+| 0x114F0070 | 0x671 | kgpio sensor_cfg_mux | sensor 1 clock pad (inferred) |
+| 0x114F0060 | **0x662** | kgpio sensor_cfg_mux | reset pad, sensor 0 (inferred) |
+| 0x114F0064 | **0x672** | kgpio sensor_cfg_mux | **reset pad, sensor 1** (inferred) |
+| 0x114F0018 to 0x114F003C (10 registers) | 0x400 each | kgpio MIPI RX mux (G3) | MIPI RX pads |
+| 0x12090000 | bit 7 set (read-modify-write) | kgpio product_pin_mux (G1) | PMC control; meaning UNKNOWN |
+
+The kgpio sensor_cfg_mux is the one stock actually runs. Its reset-pad values (0x662 / 0x672)
+differ from the sys_config copy given in section 3.2 (0x452 / 0x452), which is never called (S8,
+G2). Use 0x662 and 0x672. Both values select the same low-nibble function (2) as 0x452; they
+differ in the drive and pull fields (inferred).
+
+**Which reset pad is sensor 2's:** the routine writes the pads in the order clock 0x6C, clock
+0x70, reset 0x60, reset 0x64. By that ordering, 0x64 belongs to sensor 2 and 0x60 to sensor 0
+(inferred; no name in the code). Required value 0x672.
+
+**GPIO and power:** the QPTSV2R2B09 GPIO table and the kgpio pin names hold no sensor power,
+sensor reset or camera-enable line. The names include power_5v_en, power_12_en, power_12v_en,
+id_power_en, wifi_pwr_en, usb hub power, ChipRst, CcmRst and VDRst. None is tied to a sensor in
+the analysed code, and the QPTSV2R2B09 table holds none of the sensor-looking ones (L6;
+repository GPIO table). No libdriver, sensor-library or sys_config path writes a GPIO or power
+enable for sensor 2. Sensor 2 power is therefore UNKNOWN. If the rail is switched, it is either
+always on or switched by something outside the analysed files.
+
+Order on stock: kmanuparse, then kgpio (product pad mux, including sensor_cfg and MIPI RX), then
+`load3516dv300` / sys_config (CRG clock word and the sns1 I2C1 pads), then libdriver's
+per-device MIPI and sensor reset (section 3.3) (I1, G1, S1, R2).
+
+### 8.4 I2C address
+
+The dual library uses only **0x30** for the SC2232: I2C_SLAVE_FORCE 0x30, and 0x60 in the
+register table (D3, D9). There is no alternative address, address probe or second address
+anywhere in the library.
+
 ## UNKNOWN
 
-- Whether this unit's BUILD_INFO selects the dual configuration (board code `0302C290` plus a
-  double-sensor marker); no manufacturing-info capture exists.
+- This unit's product type name. The double-sensor decision hangs on it, and the profile
+  QPTSV2R2B09 implies a single-sensor name.
+- Whether an SC2232 is physically fitted on this unit at all (stock never starts one on a
+  QPTSV2R2B09 product; I2C1 does not ACK).
 - The SC2232 chip-ID value (the stock code never reads it); the register location is inferred.
 - The CRG clock-select code to frequency mapping (27 MHz for code 0xA is inferred from the
   SC2310 board name).
-- Who programs the sensor clock / reset pads (IOCFG + 0x60/0x64/0x6C/0x70) on the stock image,
-  and which reset pad belongs to which sensor.
+- Which reset pad belongs to which sensor (0x64 for sensor 2 is inferred from write order).
 - Power rails or any GPIO for sensor 2 (none named).
 - The MIPI lane ids the stock unit actually uses for sensor 2: template {1, 3} versus stock
   override {0, 1}.

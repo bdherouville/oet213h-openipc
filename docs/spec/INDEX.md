@@ -36,4 +36,4 @@ The only place that holds peripheral status. Status values and sourcing rules:
 | RTC | in | 0x12080000, CR2032 | `/dev/rtc0` | hibvt_rtc | detected | `rtc` | measured E#rtc-wdt |
 | Watchdog | — | SP805 0x12051000 (DT okay), hi_wdg 0x12050000 | none (no `/sys/class/watchdog`) | not bound; stock hi3516cv500_wdt.ko | driver-missing | `watchdog` | measured E#rtc-wdt |
 | SoC temperature | in | SoC tsensor (address unknown) | none (no `/sys/class/thermal`) | — | unknown | `temp` | measured E#rtc-wdt |
-| Second camera, SmartSens SC2232 | in | I²C1 0x120b1000 addr 0x30 (spec, no ACK yet); MIPI RX dev 1, lanes {1,3}; VI dev 1 / pipe 2, RAW10 | MPP VI/ISP | `oet-probe camera2` (not working yet) | unknown | `camera2` | spec [cleanroom/sensor2.md](cleanroom/sensor2.md); unit manuinfo `SEN-0302C290` (dual) |
+| Second camera, SmartSens SC2232 | in | I²C1 0x120b1000 addr 0x30 (spec, no ACK yet); MIPI RX dev 1, lanes {1,3}; VI dev 1 / pipe 2, RAW10 | MPP VI/ISP | `oet-probe camera2` (no ACK on I2C1) | blocked | `camera2` | spec [cleanroom/sensor2.md](cleanroom/sensor2.md); unit manuinfo `SEN-0302C290` (dual) |
