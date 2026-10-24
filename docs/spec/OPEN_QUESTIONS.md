@@ -85,19 +85,6 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
 ## temp: does the CV500 tsensor work under this kernel?
 - Next: find the tsensor registers in the SDK; read them with `devmem` (read-only).
 
-## camera: which SC2310 init sequence may the OS use?
-- Symptom / need: the modules load at boot (`OET_CAMERA_MODULES_READY`, `/dev/isp_dev`, `/dev/vi`), but no OS-side
-  code can start the sensor. The proven path, `imported/reference/package/oet-hwd/sensor_native_id.c` with `vi_native_capture.h`,
-  `#include`s `sc2310_public_mode.h`, a 162-register init table. The old
-  `oet-photobooth/tools/firmware/build_sensor_native_id.py:117` generated that table from `work/private/re-20260913-sc2310-colour-tuning.json`,
-  which was reverse-engineered from the vendor `libsns_sc2310`/`libimg` and no longer exists anywhere on this host.
-- Tried: 1. 2026-10-24: build the reference capture path → the header is missing (search across all trees and the SDK: none).
-- Options, each needing the user's decision:
-  (a) dlopen the board's own stock `/program/lib/libsns_sc2310.so` from the eMMC at runtime (the vendor blob stays on the device; ABI fit with open_isp is unknown);
-  (b) re-derive the register table from the stock `libsns_sc2310.so`, which is a register table copied from a vendor driver (see docs/upstream-CLAUDE.md);
-  (c) write the init from the SmartSens SC2310 datasheet, if one can be obtained.
-- Status stays `driver-missing` (1 attempt so far, not blocked).
-
 ## camera2: is there a second sensor or a gyro?
 - Known: an earlier RE run got an I/O error at 0x30 on I²C1; the DT `/media/gyro` node has no address.
 - Next: probe again with the media modules loaded (sensor clock on).

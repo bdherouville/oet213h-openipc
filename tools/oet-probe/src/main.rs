@@ -3,6 +3,7 @@
 //!   oet-probe fb            colour bars on /dev/fb1 (check them by eye)
 //!   oet-probe tone [db]     1 kHz for 2 s through the speaker (amp on GPIO50)
 //!   oet-probe mic  [db]     record 2 s, print RMS and peak
+//!   oet-probe camera        SC2310 ID, MIPI RX, VI, sensor mode, one RAW12 frame, stats, stop
 use std::{env, fs, thread, time::Duration};
 
 const RATE: usize = 48_000;
@@ -60,8 +61,25 @@ fn amp(on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Mean, min, max of a packed RAW12 frame: two pixels per three bytes, least significant bits first.
+// ponytail: the LSB-first packing is assumed, not read from the SDK; min/max/mean stay sane either way.
+fn raw12_stats(data: &[u8], width: usize, height: usize, stride: usize) -> (f64, u16, u16) {
+    let (mut sum, mut lo, mut hi) = (0u64, u16::MAX, 0u16);
+    for row in data.chunks(stride).take(height) {
+        for p in row[..width * 3 / 2].chunks_exact(3) {
+            for v in [p[0] as u16 | (p[1] as u16 & 0xf) << 8, (p[1] >> 4) as u16 | (p[2] as u16) << 4] {
+                sum += v as u64;
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+    }
+    (sum as f64 / (width * height).max(1) as f64, lo, hi)
+}
+
 #[cfg(target_arch = "arm")]
 extern "C" {
+    fn oet_camera_main(argc: i32, argv: *const *const std::ffi::c_char) -> i32;
     fn oet_ao_play(pcm: *const i16, samples: u32, volume_db: i32) -> i32;
     fn oet_ai_record(pcm: *mut i16, samples: u32, input_db: u32) -> i32;
 }
@@ -90,6 +108,36 @@ fn mic(db: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// csrc/camera.c runs the reference sequence and saves ./frame.raw (O_EXCL), so it runs in a fresh directory.
+#[cfg(target_arch = "arm")]
+fn camera() -> Result<(), String> {
+    let dir = env::temp_dir().join(format!("oet-probe-camera-{}", std::process::id()));
+    fs::create_dir(&dir).and_then(|_| env::set_current_dir(&dir)).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let args = [c"camera".as_ptr(), c"--mode-trial".as_ptr(), std::ptr::null()];
+    let rc = unsafe { oet_camera_main(2, args.as_ptr()) };
+    let raw = fs::read("frame.raw");
+    let _ = fs::remove_file("frame.raw");
+    // Keep the ISP colour frame for a human check (pulled to the host and converted to PNG).
+    if fs::rename("frame.nv21", dir.with_file_name("oet-camera.nv21")).is_ok() {
+        println!("OET_PROBE_CAMERA_NV21 {}", dir.with_file_name("oet-camera.nv21").display());
+    }
+    let _ = fs::remove_dir(&dir);
+    if rc != 0 {
+        return Err(format!("camera sequence rc={rc}"));
+    }
+    // The reference only saves a 1920x1080 RAW12 uncompressed frame; the stride is what is left.
+    let raw = raw.map_err(|e| format!("frame.raw: {e}"))?;
+    let (w, h) = (1920, 1080);
+    let (mean, min, max) = raw12_stats(&raw, w, h, raw.len() / h);
+    println!("OET_PROBE_CAMERA width={w} height={h} bits=12 stride={} mean={mean:.1} min={min} max={max}", raw.len() / h);
+    Ok(())
+}
+
+#[cfg(not(target_arch = "arm"))]
+fn camera() -> Result<(), String> {
+    Err("camera runs on the board only".into())
+}
+
 #[cfg(not(target_arch = "arm"))]
 fn tone(_: i32) -> Result<(), String> {
     Err("tone runs on the board only".into())
@@ -107,7 +155,8 @@ fn main() {
         Some("fb") => fb(),
         Some("tone") => tone(num(0) as i32),
         Some("mic") => mic(num(20) as u32),
-        _ => Err("usage: oet-probe fb | tone [volume_db] | mic [input_db]".into()),
+        Some("camera") => camera(),
+        _ => Err("usage: oet-probe fb | tone [volume_db] | mic [input_db] | camera".into()),
     };
     if let Err(e) = result {
         eprintln!("OET_PROBE_FAILED {e}");
@@ -135,5 +184,15 @@ mod tests {
         assert!((rms - 8000.0 / 2f64.sqrt()).abs() < 5.0, "{rms}");
         assert!((7990..=8000).contains(&peak));
         assert_eq!(level(&[0; 10]), (0.0, 0));
+    }
+
+    #[test]
+    fn raw12_unpacks_two_pixels_per_three_bytes() {
+        // Pixels 0x123, 0xabc, then 0x000, 0xfff; a seventh byte of stride padding is ignored.
+        let row = [0x23, 0xc1, 0xab, 0x00, 0xf0, 0xff, 0xee];
+        let frame = [row, row].concat();
+        let (mean, min, max) = raw12_stats(&frame, 4, 2, row.len());
+        assert_eq!((min, max), (0, 0xfff));
+        assert_eq!(mean, (0x123 + 0xabc + 0xfff) as f64 / 4.0);
     }
 }
