@@ -15,7 +15,7 @@ another repository and talks to the hardware only through oetd.
 - SoC **Hi3516CV500**, Cortex-A7, Linux 4.9.37, glibc, EABI with the soft-float calling convention.
   U-Boot strings, file names and imported artifacts that say `hi3516dv300` are historical.
   Never "fix" the board towards DV300.
-- Panel: 600×1024 portrait LVDS. Framebuffer `/dev/fb1`, ARGB1555. Touch: GT911. Camera: SC2310.
+- Panel: 7" 600×1024 portrait **MIPI DSI** (not LVDS; U-Boot brings it up). Framebuffer `/dev/fb1`, ARGB1555. Touch: GT911. Camera: SC2310.
 - Serial console: `/dev/ttyUSB0`, 115200 8N1. The U-Boot prompt is `uboot # `. The Linux RAM
   console prints `OET_OS_RAM_ADMISSION_ONLY` (older images: `OET_OPENIPC_RAM_CONSOLE_READY`), then
   shows a `~ # ` or `/ # ` prompt.

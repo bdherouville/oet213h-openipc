@@ -10,8 +10,10 @@ The source of truth for app developers and the oetd MCP server. Rules for editin
 | Vendor / board | Uniview OET-213H | br-ext-oet213h/README.md |
 | SoC | HiSilicon Hi3516CV500, ARM Cortex-A7, NEON/VFPv4 | br-ext-oet213h/README.md (hardware-verified); defconfig |
 | SoC naming caveat | U-Boot and old artifacts say "hi3516dv300"; this is historical | br-ext-oet213h/README.md |
-| RAM | — | — |
-| Storage | eMMC, size — | dts (`attic/board/uniview/oet213h/oet213h-mmc-*.dts`); size — |
+| RAM | 320 MiB to Linux (stock `mem=320M`); MemTotal 316800 kB under this kernel; MMZ 64 MiB at 0x90000000 | measured (evidence E#soc); stock bootargs E#emmc |
+| Storage | eMMC "004GA0", 3.69 GiB + 2×2 MiB boot areas; SD slot on HIMCI 0x100f0000 | measured (evidence E#emmc) |
+| Display | 7" 600×1024 MIPI DSI; panel vendor varies per unit (HOLITECH, YIQING, QIUTIANWEI, RUIFUHUA profiles) | vendor-firmware (stock init.sh, evidence E#display) |
+| Product profile | `QPTSV2R2B09` (stock GPIO table `gstGpioQPTSV2R2B09`); stock firmware QPTS-B2209.3.19 | vendor-firmware (evidence E#gpio-table) |
 | Kernel | Linux 4.9.37 (OpenHisilicon tree), uImage load address 0x80008000 | contrib/oet213h/README.md; defconfig |
 | Userland ABI | ARMv7 EABI, glibc, soft-float calling convention | contrib/oet213h/README.md |
 | Toolchain | `arm-openipc-linux-gnueabi-` GCC 13, kernel headers 4.9 | defconfig |
@@ -29,7 +31,23 @@ The source of truth for app developers and the oetd MCP server. Rules for editin
 
 ## Flash / eMMC layout
 
-— (to be read from `cat /proc/partitions` and the U-Boot `bootargs`; **read-only**)
+Stock layout, from `bootargs` in the U-Boot env (evidence E#emmc). Offsets are in MiB from the start of `mmcblk0`:
+
+| Offset | Size | Name | Content today |
+| ---: | ---: | --- | --- |
+| 0 | 1 | boot | U-Boot; its env is at 0x80000 (CRC + `key=value\0`) |
+| 1 | 16 | bootlogo | |
+| 17 | 16 | kernel | **overwritten**: uImage "OET213H OpenIPC" (measured) |
+| 33 | 16 | kernel_bak | stock uImage "Linux-4.9.37", 2020-04-23, sha256 `a20d2670…` |
+| 49 | 16+16 | config, config_bak | |
+| 81 | 1+1+1 | cliinfo, cliinfo_bak, mtd_runtime | |
+| 84 | 32 | calibration | |
+| 116 | 0.5 | update | |
+| 116.5 | 304 | program | stock ext4 userland, sha256 `a3bab1ca…` |
+| 420.5 | 304 | cache | |
+| 724.5 | rest | data | used here as `oet-data` (`blkdevparts=mmcblk0:-@759693312`) |
+
+Stock U-Boot boots `mmc read 0 82000000 8800 8000`, i.e. the `kernel` partition, which now holds the OpenIPC image.
 
 ## Debug interfaces
 
