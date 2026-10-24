@@ -35,6 +35,5 @@ history. It must be short, factual, and current.
 | `unknown` | suspected, not yet seen on the device |
 | `detected` | the device shows it (bus address, IRQ, compatible), but there is no working driver path |
 | `driver-missing` | detected, and the driver is known to be absent from the image |
-| `working` | the smoke test passes on the device; oetd does not expose it yet |
-| `enabled` | the whole definition of done holds (CLAUDE.md), including the oetd tile |
+| `enabled` | the L1 definition of done holds (CLAUDE.md): driver in the image, page filled, smoke test passed after a fresh boot. Ready for oetd |
 | `blocked` | 3 failed attempts, see `OPEN_QUESTIONS.md` |

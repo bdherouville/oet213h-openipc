@@ -36,16 +36,17 @@ An application need is never implemented here. Write it as a request for a gener
 `from-openipc/`. `br-ext-oet213h/attic/` holds DV300-era bring-up files that no build reads;
 consult them, never build from them.
 
-## Definition of done: one peripheral
+## Definition of done: one peripheral (L1)
 
 1. Its driver or module is in the image built from `br-ext-oet213h/`.
-2. `docs/spec/peripherals/<name>.md` is filled in from `_TEMPLATE.md`.
-3. oetd exposes it (an input event or an output command) and shows it as a tile on the screen.
-4. One smoke-test command runs on the device through `tools/oet run`, and its **actual output** is
-   pasted into the spec.
+2. `docs/spec/peripherals/<name>.md` is filled in from `_TEMPLATE.md`, including its oetd contract
+   (`get`/`set` and the screen tile).
+3. One smoke-test command runs on the device through `tools/oet run`, **after a fresh boot**, and its
+   **actual output** is pasted into the spec.
 
-`INDEX.md` says `enabled` only once all four are true. A successful build or a passing host test
-proves nothing about the hardware; only the device does.
+`INDEX.md` says `enabled` once all three are true. `enabled` means ready to be implemented in oetd;
+the oetd work itself is L2, phase 4. A successful build or a passing host test proves nothing about the
+hardware; only the device does.
 
 ## Anti-loop rules
 

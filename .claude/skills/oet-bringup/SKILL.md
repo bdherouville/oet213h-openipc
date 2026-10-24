@@ -19,7 +19,7 @@ Say first: **"Layer L1, peripheral <name>"**. One peripheral per session. No ref
    the user starts. Never flash.
 5. **Record** with the `oet-spec` skill: fill in the peripheral page, paste the smoke-test output,
    update the `INDEX.md` row.
-6. **Expose** it in oetd (`oetd-dev` agent). Only then can the status become `enabled`.
+6. **Write** the oetd contract in the page (`get`/`set` and the tile). The status becomes `enabled`, ready for the `oetd-dev` agent.
 
 **3 attempts per hypothesis.** After the third failure, write it to `OPEN_QUESTIONS.md`
 (symptom, attempts, raw output), set the status to `blocked`, stop.

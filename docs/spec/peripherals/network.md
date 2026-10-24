@@ -67,7 +67,7 @@ has a reservation and got 192.168.0.4 (OPEN_QUESTIONS, network).
 - Kind: input (state)
 - `get`: `{ "link": bool, "speed": 100, "mac": "…", "ipv4": "a.b.c.d/nn" | null }`
 - `set`: none
-- Screen tile: link icon with the IPv4 address. **Not implemented: oetd does not exist yet.**
+- Screen tile: link icon (green up, red down) with the IPv4 address. To be implemented in oetd (phase 4).
 
 ## Known limits
 

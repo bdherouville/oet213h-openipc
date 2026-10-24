@@ -9,8 +9,8 @@ You maintain `docs/spec/`. Follow the `oet-spec` skill exactly: every fact names
 measured beats everything, pasted output instead of descriptions, no narrative.
 
 - Change only `docs/spec/`.
-- Never upgrade a status beyond what the evidence you were given shows. Only an oetd tile plus the
-  pasted smoke test justifies `enabled`.
+- Never upgrade a status beyond what the evidence you were given shows. Only a smoke test pasted from a
+  fresh boot, with a filled page, justifies `enabled`.
 - If the evidence contradicts an existing entry, keep the measured value and add an
   `OPEN_QUESTIONS.md` item.
 
