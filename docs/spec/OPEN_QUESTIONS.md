@@ -107,7 +107,10 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
      and GPIO86 (was in/1), each set to output high (readback 1), then the full camera2 setup and a scan of buses 0–2 → no change: only the SC2310 on bus 0.
      Caveat: the pad mux of these GPIOs was not checked. If a pad is not in its GPIO function, sysfs does not reach the pin.
      GPIO15 and GPIO86 already read 1 as inputs, which suggests an external pull-up or a line that is already high.
-- The user confirms that both cameras are physically wired on the unit (2026-10-25). The likeliest missing piece is sensor 2's power, which stock never enables.
+- The user confirms that both cameras are physically wired on the unit (2026-10-25). The datasheet says "Double objectif avec IR et WDR": an IR camera plus a WDR colour camera (SC2310, which works).
+  This unit's stock config has DoubleEye=0, so its firmware never uses the IR camera. Hypothesis (user): there is no actionable IR-cut filter, and the system relies on one camera per role.
+- Lighting test (2026-10-25, inconclusive): fixed-AE RAW mean 528 with both PWM channels off, against 1024 with PWM0 or PWM1 at 333334/99000 ns.
+  The colour frames look the same in all three cases, and the bright spot on the left is present even with both PWM off, so it is not the PWM light. Needs the user to watch the LEDs. The likeliest missing piece is sensor 2's power, which stock never enables.
 - The newer stock firmware QPTS-B2209.6.13 (Obsidian file drop) has an encrypted `uimage.bin` as well as an encrypted `program.bin`, so it cannot be read without reversing the update decryption.
 - **Observed on stock (2026-10-25, evidence E#stock-boot):** `Manuparse:OET-213H-WH DoubleSnsType is FALSE SensorNum 1`, `sensor0: sc2310`,
   `sensor1: NULL`, and I2C1 is not in the stock pin-mux list (`i2c0`, `i2c2` and `i2c3` only). The stock firmware never uses a second sensor on this unit.

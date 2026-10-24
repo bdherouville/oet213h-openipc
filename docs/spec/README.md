@@ -13,6 +13,7 @@ The source of truth for app developers and the oetd MCP server. Rules for editin
 | RAM | 320 MiB to Linux (stock `mem=320M`); MemTotal 316800 kB under this kernel; MMZ 64 MiB at 0x90000000 | measured (evidence E#soc); stock bootargs E#emmc |
 | Storage | eMMC "004GA0", 3.69 GiB + 2×2 MiB boot areas; SD slot on HIMCI 0x100f0000 | measured (evidence E#emmc) |
 | Display | 7" 600×1024 MIPI DSI; panel vendor varies per unit (HOLITECH, YIQING, QIUTIANWEI, RUIFUHUA profiles) | vendor-firmware (stock init.sh, evidence E#display) |
+| Datasheet (UV-OET-213H-BTS1) | [UV-OET-213H-BTS1.html](UV-OET-213H-BTS1.html): "Caméra à double capteur pour reconnaissance faciale", sensor "Double objectif avec IR et WDR"; MF 13.56 MHz card reader; wrist thermopile (30–45 °C, ±0.3 °C, 1–2.5 cm); 7" 600×1024 touch LCD; TCP/IP, USB, RS485, Wiegand IN/OUT; door sensor, push button, doorbell, relay; 1 alarm out, 2 alarm in; DC 12 V / 2 A; IP54 | vendor datasheet |
 | Product profile | `QPTSV2R2B09` (stock GPIO table `gstGpioQPTSV2R2B09`); stock firmware QPTS-B2209.3.19 | vendor-firmware (evidence E#gpio-table) |
 | Kernel | Linux 4.9.37 (OpenHisilicon tree), uImage load address 0x80008000 | contrib/oet213h/README.md; defconfig |
 | Userland ABI | ARMv7 EABI, glibc, soft-float calling convention | contrib/oet213h/README.md |
