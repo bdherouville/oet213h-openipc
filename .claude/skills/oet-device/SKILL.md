@@ -17,6 +17,7 @@ tools/oet log -t 40                            # passive: watch a boot, sends no
 tools/oet push target/armv7-unknown-linux-gnueabi/release/oetd /tmp/oetd
 tools/oet run "chmod +x /tmp/oetd && /tmp/oetd --version"
 tools/oet reboot
+tools/oet boot oet213h-ram-x.uImage            # RAM boot from TFTP; prints U-Boot env and the boot log
 ```
 
 Settings: `OET_SERIAL`, `OET_HOST_OPENIPC` (SSH; U-Boot has its own IP, `OET_HOST_UBOOT`), `OET_SSH_USER`. Load them with `source <(sed -n '/^export/p' CLAUDE.local.md)`.

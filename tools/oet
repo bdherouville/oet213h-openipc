@@ -5,8 +5,9 @@
   oet log [-t SECS]                           listen to the console (boot); sends nothing
   oet push FILE DEST                          copy over SSH (cat > DEST works with busybox)
   oet reboot                                  reboot, does not wait
+  oet boot FILE                               RAM-boot FILE from the TFTP server (reboots into U-Boot if needed)
 
-Settings: OET_SERIAL, OET_BAUD, OET_HOST_OPENIPC, OET_SSH_USER (see CLAUDE.local.md).
+Settings: OET_SERIAL, OET_BAUD, OET_HOST_OPENIPC, OET_SSH_USER, OET_TFTP_SERVER (see CLAUDE.local.md).
 """
 import argparse
 import os
@@ -19,6 +20,7 @@ SERIAL = os.environ.get("OET_SERIAL", "/dev/ttyUSB0")
 BAUD = int(os.environ.get("OET_BAUD", "115200"))
 HOST = os.environ.get("OET_HOST_OPENIPC")  # the board IP once OpenIPC runs; U-Boot uses another one
 USER = os.environ.get("OET_SSH_USER", "root")
+TFTP_SERVER = os.environ.get("OET_TFTP_SERVER", "192.168.0.116")
 
 # Shared with .claude/hooks/flash_guard.py: one list of what may write flash.
 FLASH = re.compile(
@@ -26,6 +28,8 @@ FLASH = re.compile(
     r"|\bsaveenv\b|\bflash_erase\b|\bflashcp\b|\bnandwrite\b|\bdd\b[^|;&]*\bof=/dev/(mmcblk|mtd)"
 )
 PROMPT = re.compile(rb"(uboot # |[#$] )$")
+UBOOT = re.compile(rb"uboot # $")
+LINUX = re.compile(rb"(^|\n)[~/] # $")
 
 
 def read_until(port, pattern, timeout):
@@ -47,6 +51,39 @@ def linux_prompt(port):
         raise RuntimeError("board is at the U-Boot prompt; ask the user before doing anything there")
 
 
+def uboot(port, cmd, timeout=15):
+    port.write(cmd.encode() + b"\r")
+    return read_until(port, UBOOT, timeout).decode(errors="replace").replace("\r", "")
+
+
+def boot(port, filename, timeout=120):
+    """RAM-boot only: tftpboot + bootm. Never touches the U-Boot environment or flash."""
+    port.reset_input_buffer()
+    port.write(b"\x03")
+    if not read_until(port, PROMPT, 3).endswith(b"uboot # "):
+        # Ctrl-C stops the autoboot countdown; an Enter could repeat a stale command.
+        port.write(b"reboot\n")
+        buf, end = b"", time.monotonic() + 60
+        while not UBOOT.search(buf):
+            if time.monotonic() > end:
+                raise TimeoutError(f"U-Boot prompt not reached after reboot; got {buf[-200:]!r}")
+            port.write(b"\x03")
+            buf += port.read(port.in_waiting or 1)
+    print(uboot(port, "printenv ethaddr ipaddr serverip"), end="")
+    out = uboot(port, f"tftpboot 82000000 {TFTP_SERVER}:{filename}", 120)
+    print(out, end="")
+    if "Bytes transferred" not in out:
+        raise RuntimeError("TFTP transfer failed; the board stays at U-Boot")
+    port.write(b"bootm 82000000\r")
+    buf, end = b"", time.monotonic() + timeout
+    while not LINUX.search(buf.replace(b"\r", b"")):
+        if time.monotonic() > end or UBOOT.search(buf):
+            sys.stdout.write(buf.decode(errors="replace").replace("\r", ""))
+            raise RuntimeError("no Linux prompt after bootm")
+        buf += port.read(port.in_waiting or 1)
+    sys.stdout.write(buf.decode(errors="replace").replace("\r", "") + "\n")
+
+
 def run(port, cmd, timeout=15, allow_flash=False):
     if FLASH.search(cmd) and not allow_flash:
         raise PermissionError(f"refused, writes flash: {cmd!r}; ask the user, then pass --allow-flash")
@@ -62,7 +99,10 @@ def run(port, cmd, timeout=15, allow_flash=False):
 
 def open_port():
     import serial
-    return serial.Serial(SERIAL, BAUD, timeout=0.2)
+    try:
+        return serial.Serial(SERIAL, BAUD, timeout=0.2, exclusive=True)
+    except serial.SerialException as e:
+        raise RuntimeError(f"{SERIAL}: {e}; close screen/picocom on it first") from None
 
 
 def main(argv=None):
@@ -77,6 +117,7 @@ def main(argv=None):
     s.add_argument("file")
     s.add_argument("dest")
     sub.add_parser("reboot")
+    sub.add_parser("boot").add_argument("file", help="file name inside the TFTP root")
     a = p.parse_args(argv)
 
     if a.action == "push":
@@ -96,6 +137,9 @@ def main(argv=None):
             while time.monotonic() < end:
                 sys.stdout.write(port.read(port.in_waiting or 1).decode(errors="replace").replace("\r", ""))
                 sys.stdout.flush()
+            return 0
+        if a.action == "boot":
+            boot(port, a.file)
             return 0
         if a.action == "reboot":
             linux_prompt(port)

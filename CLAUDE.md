@@ -66,6 +66,7 @@ tools/oet run -t 60 "<slow cmd>"      # timeout in seconds (default 15)
 tools/oet log -t 30                   # listen to the console without sending anything (boot)
 tools/oet push build/x /tmp/x         # over SSH (cat > dest), works with busybox
 tools/oet reboot
+tools/oet boot oet213h-ram-x.uImage   # RAM boot: reboot -> Ctrl-C at autoboot -> tftpboot -> bootm (file must be in /var/lib/tftpboot)
 python3 tools/test_oet.py             # the tool's self-test against a fake pty
 ```
 
@@ -78,7 +79,9 @@ and `OET_SSH_USER`. `CLAUDE.local.md` holds the local values.
   (`.claude/hooks/flash_guard.py`) asks the user before any Bash command that contains one.
   Ask in the current turn, every time.
 - At U-Boot, a bare Enter **repeats the last command**. `tools/oet run` refuses to act at the
-  U-Boot prompt. If you must use U-Boot, ask the user.
+  U-Boot prompt. `tools/oet boot` is the only sanctioned U-Boot path: it sends just
+  `printenv`, `tftpboot` and `bootm`. Anything else at U-Boot, ask the user. Staging a file in
+  the TFTP root needs `sudo install -m 0644 <uImage> /var/lib/tftpboot/<name>`.
 
 ## Build
 

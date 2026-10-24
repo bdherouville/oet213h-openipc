@@ -47,6 +47,33 @@ with console(b"uboot # ") as port:
     except RuntimeError:
         pass
 
+def fake_uboot(fd):
+    line = b""
+    while True:
+        try:
+            c = os.read(fd, 1)
+        except OSError:
+            return
+        if c == b"\x03":
+            os.write(fd, b"<INTERRUPT>\r\nuboot # ")
+        elif c == b"\r":
+            os.write(fd, line + b"\r\n")
+            if line.startswith(b"printenv"):
+                os.write(fd, b"ethaddr=00:11:22:33:44:55\r\nuboot # ")
+            elif line.startswith(b"tftpboot"):
+                os.write(fd, b"Bytes transferred = 16581184\r\nuboot # ")
+            elif line.startswith(b"bootm"):
+                os.write(fd, b"Starting kernel ...\r\nOET_OS_RAM_ADMISSION_ONLY\r\n~ # ")
+            line = b""
+        else:
+            line += c
+
+
+master, slave = pty.openpty()
+threading.Thread(target=fake_uboot, args=(master,), daemon=True).start()
+with serial.Serial(os.ttyname(slave), 115200, timeout=0.2) as port:
+    oet.boot(port, "x.uImage", timeout=5)
+
 for cmd in ["sf erase 0 100000", "mmc write 82000000 0 10", "dd if=x of=/dev/mmcblk0p3", "sysupgrade -n",
             "fw_setenv bootargs x", "saveenv"]:
     assert oet.FLASH.search(cmd), cmd
