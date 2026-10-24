@@ -93,8 +93,10 @@ def run(port, cmd, timeout=15, allow_flash=False):
     # The echoed command line holds "tag$?", which never matches tag + digits.
     out = read_until(port, re.compile(tag.encode() + rb"(\d+)"), timeout)
     m = re.search(tag.encode() + rb"(\d+)", out)
-    body = out[: m.start()].replace(b"\r", b"").split(b"\n", 1)
-    return (body[1] if len(body) > 1 else b"").decode(errors="replace").rstrip("\n"), int(m.group(1))
+    # The shell wraps a long echoed command over several lines; output starts after the line holding "$?".
+    start = out.find(b"\n", out.rfind(b"$?", 0, m.start())) + 1
+    body = out[start: m.start()].replace(b"\r", b"")
+    return body.decode(errors="replace").rstrip("\n"), int(m.group(1))
 
 
 def open_port():

@@ -22,7 +22,7 @@ def fake_console(fd, prompt):
         if c == b"\x03":
             os.write(fd, b"^C\r\n" + prompt)
         elif c == b"\n":
-            os.write(fd, line + b"\r\n")  # echo, like a tty
+            os.write(fd, b"\r\n".join(line[i:i + 40] for i in range(0, len(line), 40)) + b"\r\n")  # echo, wrapped like ash
             m = re.search(rb"echo (__OET\d+__)\$\?", line)
             if m:
                 os.write(fd, b"hello\r\nworld\r\n" + m.group(1) + b"3\r\n" + prompt)
@@ -39,6 +39,7 @@ def console(prompt):
 
 with console(b"~ # ") as port:
     assert oet.run(port, "cat /proc/version") == ("hello\nworld", 3)
+    assert oet.run(port, "cat /sys/class/net/eth0/address; ip -4 addr show eth0; uname -a") == ("hello\nworld", 3)
 
 with console(b"uboot # ") as port:
     try:
