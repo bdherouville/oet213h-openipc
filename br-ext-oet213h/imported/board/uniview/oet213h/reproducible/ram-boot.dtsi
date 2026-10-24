@@ -1,0 +1,52 @@
+/* Match the boot contract of the physically qualified RAM DTB.
+ * Keep the media range named for later camera work, without importing an
+ * additional reserved-memory pool absent from that qualified tree.
+ */
+&{/chosen} {
+    bootargs = "console=ttyAMA0,115200 earlycon=pl011,0x120a0000 keep_bootcon rdinit=/init init=/init root=/dev/ram0 blkdevparts=mmcblk0:-@759693312(oet-data) mmz=anonymous,0,0x90000000,0x4000000";
+};
+
+&{/reserved-memory} {
+    /delete-node/ media@90000000;
+};
+
+/* Only the two illumination pads documented in the vendor PWM table.
+ * Preserve drive/pull bits; keep the PWM outputs disabled until the UI starts.
+ */
+/ {
+    oet_light_pinctrl: pinctrl@111f0024 {
+        compatible = "pinctrl-single";
+        reg = <0x111f0024 0x8>;
+        #pinctrl-cells = <1>;
+        pinctrl-single,register-width = <32>;
+        pinctrl-single,function-mask = <0xf>;
+        oet_light_pins: light-pins {
+            pinctrl-single,pins = <0x0 0x1 0x4 0x1>;
+        };
+    };
+};
+
+&pwm {
+    pinctrl-names = "default";
+    pinctrl-0 = <&oet_light_pins>;
+    status = "okay";
+};
+
+/* S534: native UART4 pinctrl, vendor function + input-enable, preserve pulls. */
+/ {
+    oet_reader_pinctrl: pinctrl@111f0000 {
+        compatible = "pinctrl-single";
+        reg = <0x111f0000 0x8>;
+        #pinctrl-cells = <1>;
+        pinctrl-single,register-width = <32>;
+        pinctrl-single,function-mask = <0x3f>;
+        oet_reader_pins: reader-pins {
+            pinctrl-single,pins = <0x0 0x32 0x4 0x32>;
+        };
+    };
+};
+&{/soc/amba/uart@120a4000} {
+    pinctrl-names = "default";
+    pinctrl-0 = <&oet_reader_pins>;
+    status = "okay";
+};

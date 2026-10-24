@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Self-test for tools/oet against a fake console on a pty. Run: python3 tools/test_oet.py"""
+import importlib.machinery
+import os
+import pty
+import re
+import threading
+from pathlib import Path
+
+import serial
+
+oet = importlib.machinery.SourceFileLoader("oet", str(Path(__file__).with_name("oet"))).load_module()
+
+
+def fake_console(fd, prompt):
+    line = b""
+    while True:
+        try:
+            c = os.read(fd, 1)
+        except OSError:
+            return
+        if c == b"\x03":
+            os.write(fd, b"^C\r\n" + prompt)
+        elif c == b"\n":
+            os.write(fd, line + b"\r\n")  # echo, like a tty
+            m = re.search(rb"echo (__OET\d+__)\$\?", line)
+            if m:
+                os.write(fd, b"hello\r\nworld\r\n" + m.group(1) + b"3\r\n" + prompt)
+            line = b""
+        else:
+            line += c
+
+
+def console(prompt):
+    master, slave = pty.openpty()
+    threading.Thread(target=fake_console, args=(master, prompt), daemon=True).start()
+    return serial.Serial(os.ttyname(slave), 115200, timeout=0.2)
+
+
+with console(b"~ # ") as port:
+    assert oet.run(port, "cat /proc/version") == ("hello\nworld", 3)
+
+with console(b"uboot # ") as port:
+    try:
+        oet.run(port, "ls")
+        raise AssertionError("ran at U-Boot")
+    except RuntimeError:
+        pass
+
+for cmd in ["sf erase 0 100000", "mmc write 82000000 0 10", "dd if=x of=/dev/mmcblk0p3", "sysupgrade -n",
+            "fw_setenv bootargs x", "saveenv"]:
+    assert oet.FLASH.search(cmd), cmd
+    try:
+        oet.run(None, cmd)
+        raise AssertionError(f"not refused: {cmd}")
+    except PermissionError:
+        pass
+for cmd in ["dd if=/dev/mmcblk0 of=/tmp/x", "mmc info", "cat /proc/mtd"]:
+    assert not oet.FLASH.search(cmd), cmd
+
+print("ok")

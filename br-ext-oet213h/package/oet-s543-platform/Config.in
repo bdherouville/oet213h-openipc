@@ -1,0 +1,13 @@
+config BR2_PACKAGE_OET_S543_PLATFORM
+	bool "OET-213H S543 native platform (restoration only)"
+	depends on BR2_arm && BR2_LINUX_KERNEL
+	help
+	  Rebuild the source framebuffer against the native Linux package and
+	  apply the recovered board DTS include. No runtime or media imports.
+	  This incomplete platform is not qualified for boot or deployment.
+
+config BR2_PACKAGE_OET_S543_PLATFORM_SOURCE
+	string "Verified S543 source staging root"
+	depends on BR2_PACKAGE_OET_S543_PLATFORM
+	help
+	  Isolated hash-verified inputs produced by configure_s543_buildroot.py.

@@ -1,0 +1,249 @@
+{
+  "schema": 1,
+  "scope": "PLATFORM_SOURCE_IMPORT_WITH_EXPLICIT_ARCHIVE_CACHE_NOT_FIRMWARE",
+  "status": "platform_sources_imported_not_built",
+  "files": {
+    "br-ext-oet213h/imported/board/uniview/oet213h/reproducible/kernel.config": "7c248f7879bd5af22228e4f0460fa8029f8c4a4ab763bbbd13f57d1ebb6fe968",
+    "br-ext-oet213h/imported/board/uniview/oet213h/reproducible/kernel.patch": "8472ecbadd5cfe6a699395db601b31f16caccda30f0add814c4b46f56ade6a20",
+    "br-ext-oet213h/imported/board/uniview/oet213h/reproducible/ram-boot.dtsi": "72ae404e5cc03088ec0b1b5bab72b1731c6c67628a27a9958832a77d6e20803d",
+    "br-ext-oet213h/imported/board/uniview/oet213h/reproducible/busybox.config": "02dded2453601fc3f39c66512ae4c48dba018681a422514fe18dba6c70703c82",
+    "br-ext-oet213h/imported/board/uniview/oet213h/reproducible/fb/Makefile": "11e2faaabc483424a7df13036290b5ba053bfff9c1b4e30f67ede5d2186196e9",
+    "br-ext-oet213h/imported/kernel/oet_fb.c": "2b3c26cdfa5e742a5265a0b43ba473a4777624130a87ab91b42df1de0b3590fa",
+    "br-ext-oet213h/imported/kernel/oet_boot_logo.h": "a81a1ef50afd2cee5b00747c4b04d22f2bd75521794ec8ed694745831f399b28",
+    "br-ext-oet213h/imported/kernel/oet_isp_i2c.c": "437f451b57b9e800948af6370f225a027e1d1954b343c423d0fa79182ec53cef",
+    "br-ext-oet213h/imported/kernel/oet_isp_i2c_batch.h": "bcf5a6fd2d7e7f6582f16cf6d0b04ebb03517ea40d4d273b3196d602da32ea3e",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/sensor_native_id.c": "f043241d730b0567ca8873ba7d3afe65f89d610d60ee2f7ca9677e1701a2322c",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/camera_settings.h": "0e0e253873dae8b47c023e6f319df02e48a3e536536fda4322101b2af7bb46bc",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/mipi_native_rx.h": "8224822470f9b90a4c60510693ce6f6c0563a1ceef7d9eb2f0dda6d6aafa7290",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/vi_native_capture.h": "6cf686ab68ef0d53b990fe3094e1c67e13461fa59947a12614fedf965804ba8d",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/isp_native_capture.h": "1fec32f9c3eee481ebe93399f7d4a234fbe99377bbf1cfe4c7fc863e29562d8d",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/sc2310_ae.h": "65504949a88da9aa40f31a9df7a60c0dacb8943e5c885bc48edb24bd0ef2e01c",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/sc2310_ccm.h": "a72f2b1275b3302d365a423ee4df1137549271b925812051ae3facd1f929df5c",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/nv21_patch.h": "4112b678498d03f8144ac4dadbd1731819c7cb96b1ef858957ec9bb42c5a3fcb",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/fb_native_preview.h": "bb8479ece3071ddf1a61e557d2ecca0278f757b02aa1e77afd63dc05aca405de",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/tde_nv21.h": "d68f3d1f6d99ea65ff422d6f81b05b94ef3cdb8f2c522c01a34793d7a4b87e83",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/vpss_native_preview.h": "8e1a5fd92e0203cc0c779f832b99c42232032c4126851683c1e45b0991f50539",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/jpeg_nv21.h": "912e09d6dbe7c2597d9b88f14f4e9f26c07e8f43eacfbe912c8b25bbb6f3eb2e",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/audio_capture.c": "ae13d6d609bbe0299e19c13218102f2323f3de79d5030f9460abeb7905084d7f",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/audio_encode.c": "4e7b67ab671ba1b5f07a1b03d89442d0eec303ab2bfc21640bdc883cfa428248",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/venc_native_capture.h": "c32f841002a44e32e9a21bcd05c1bd9daa5cd16e5bd919d798638dddf2b84964",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/video_decode.c": "a5f0e8432e91a790bd9d92bed85d46579370afe862b41d300e967dd7ceed109f",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/video_mux.c": "66f068e20c75aadb2d7d6ec380f8a5c5dc2f63ff36f074dd40bc9decb1c290f6",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/video_nv21.c": "55251daec50820923aa71b9309fc63ad63ebb43962ae4cf3021ee4189044e89e",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/video_present.h": "923ab957ab56d68c0d6d138c6f0280805975dcec9844ad05ff4bb093064e2067",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/video_tde.h": "7797184cb96a90cee0f00afa2dcb2f2c2be123f26da0d10b7ba352362ba0a86c",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/video_fb.h": "2344e64f5ff4ece0066483f634b5810c7bf97e2714e598205152dde88b6835c4",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/video_audio.h": "e3c77a6e2decfa66396f1577d47bb495e16c63a442b92d4c76027d04806c8f95",
+    "br-ext-oet213h/imported/reference/package/oet-hwd/speaker_gpio.h": "0f0f2b58513aa714efbd8eeed01e19a9d76175fd17fcae9bc3faf7c795684bd9",
+    "br-ext-oet213h/imported/reference/package/oet-preview/oet_preview.c": "5e622b4e345e46afbfc1b8db0026a7bffa4dbbedd5f5223f63448848b9c0995e",
+    "br-ext-oet213h/imported/reference/package/oet-preview/oet_preview.h": "60254745090610d2a43e9bc26c6d34ce6963c4fd94fda8f49d5200188baa78db",
+    "br-ext-oet213h/imported/reference/package/oet-preview/oet_preview_rotate.h": "b7055d24fddc23ee18ddec0eb1a2d4cb6d1707cf45815dc39777783bba333727",
+    "br-ext-oet213h/imported/reference/package/oet-preview/oet_countdown.h": "76500c01728be3ff2f15b61e4eac80f407176ce8ee711866e71790f32b47b167",
+    "br-ext-oet213h/imported/reference/package/oet-preview/oet_print_format.h": "c84441dc9a182def74ed52671b7bf8ea8da2ec108f034a074fb81a4a024eaf43",
+    "br-ext-oet213h/imported/reference/package/oet-preview/oet_metering.h": "7736faa8a34263fae64f9f663b6206b42a7fdac369b0025c680e0d2fa0df67f0",
+    "tools/firmware/prepare_s543_media.py": "98b4fa963c9875c0ba928a3d485a651087e2b3214a5e4aa631849d9070a15f49",
+    "tools/firmware/prepare_s543_isp.py": "d5c91886b2c39425ffb0a22756624ca233a64b10d2b656f18679d9f3e886e854",
+    "br-ext-oet213h/package/oet-s543-platform/busybox-s543.config": "b5a16696ae5f6868133d4e5406202327214282ef8f021349d497f42dc6e33ff5",
+    "br-ext-oet213h/package/oet-s543-platform/Config.in": "fe1e5c8494d673f7185a1cb7d48162b06651eeda426f08f6855238fd46bff032",
+    "br-ext-oet213h/package/oet-s543-platform/oet-s543-platform.mk": "678c0c025e255d9128ede4f710ed22c1dab45c0a002b675573ab220b8213c6ff",
+    "br-ext-oet213h/package/oet-s543-media/Config.in": "5f000b537be54242881192d3da855b3ec580fc3ab00469644fb70a8ff7232974",
+    "br-ext-oet213h/package/oet-s543-media/oet-s543-media.mk": "5f6fc788383dee8b58d57738a3f9079314cdc74cad9d8fcd35dc4cba52318975",
+    "br-ext-oet213h/package/oet-s543-isp/Config.in": "2893b7400cc36e1863e2d5541d8039129101b3576367e0fee8f847658796a7fd",
+    "br-ext-oet213h/package/oet-s543-isp/oet-s543-isp.mk": "c12c7e0dac2161dc1500a480a10107f850baa2079d239ab9145edb0866847333",
+    "br-ext-oet213h/imported/tools/firmware/patches/sc2310-linear24/0005-hi3516cv500-sys-config-sc2310-empty-token.patch": "67cbe4cc8006f1232163780dc67afbded9dd6190b8f057168f67f97c9cc26033"
+  },
+  "archives": {
+    "buildroot": {
+      "sha256": "b304ad0a2f4e6b061d8258a2e69de9bafc7d88a53d6cd364b83814d0a1961e7f",
+      "archive_first": "buildroot-c9620ac37e658d177821be85b4c9484e71e19710",
+      "filename": "buildroot-c9620ac37e658d177821be85b4c9484e71e19710.tar.gz",
+      "path": "build/oet213h-platform-cache/buildroot-c9620ac37e658d177821be85b4c9484e71e19710.tar.gz"
+    },
+    "linux": {
+      "sha256": "21769674b872568295612836475e32c642d2c941f05a3219023896505a091837",
+      "archive_first": "linux-hisilicon-hi3516cv500",
+      "filename": "hisilicon-hi3516cv500.tar.gz",
+      "path": "build/oet213h-platform-cache/hisilicon-hi3516cv500.tar.gz"
+    },
+    "openhisilicon": {
+      "sha256": "7032754c1ff262793ff15a92722dafa5c19e7aafcd34bf21fd97a10e000d55c6",
+      "archive_first": "openhisilicon-916e7677546120a275cad09a578df35f419293be",
+      "filename": "hisilicon-opensdk-916e7677546120a275cad09a578df35f419293be.tar.gz",
+      "path": "build/oet213h-platform-cache/hisilicon-opensdk-916e7677546120a275cad09a578df35f419293be.tar.gz"
+    },
+    "toolchain": {
+      "sha256": "8992c02939f46576d91f05942e9bda73fe578eaa729a075f166ef33f9a8990b1",
+      "archive_first": "arm-openipc-linux-gnueabi_sdk-buildroot",
+      "filename": "toolchain.hisilicon-hi3516cv500.tgz",
+      "path": "build/oet213h-platform-cache/toolchain.hisilicon-hi3516cv500.tgz"
+    },
+    "busybox": {
+      "sha256": "b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314",
+      "archive_first": "busybox-1.36.1",
+      "filename": "busybox-1.36.1.tar.bz2",
+      "path": "build/oet213h-platform-cache/busybox-1.36.1.tar.bz2"
+    }
+  },
+  "host_archives": {
+    "acl/acl-2.3.2.tar.xz": {
+      "path": "build/oet213h-platform-cache/host/acl/acl-2.3.2.tar.xz",
+      "sha256": "97203a72cae99ab89a067fe2210c1cbf052bc492b479eca7d226d9830883b0bd",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "attr/attr-2.5.2.tar.xz": {
+      "path": "build/oet213h-platform-cache/host/attr/attr-2.5.2.tar.xz",
+      "sha256": "f2e97b0ab7ce293681ab701915766190d607a1dba7fae8a718138150b700a70b",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "autoconf/autoconf-2.72.tar.xz": {
+      "path": "build/oet213h-platform-cache/host/autoconf/autoconf-2.72.tar.xz",
+      "sha256": "ba885c1319578d6c94d46e9b0dceb4014caafe2490e437a0dbca3f270a223f5a",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "automake/automake-1.16.5.tar.xz": {
+      "path": "build/oet213h-platform-cache/host/automake/automake-1.16.5.tar.xz",
+      "sha256": "f01d58cd6d9d77fbdca9eb4bbd5ead1988228fdb73d6f7a201f5f8d6b118b469",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "bison/bison-3.8.2.tar.xz": {
+      "path": "build/oet213h-platform-cache/host/bison/bison-3.8.2.tar.xz",
+      "sha256": "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "cpio/cpio-2.15.tar.bz2": {
+      "path": "build/oet213h-platform-cache/host/cpio/cpio-2.15.tar.bz2",
+      "sha256": "937610b97c329a1ec9268553fb780037bcfff0dcffe9725ebc4fd9c1aa9075db",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "fakeroot/fakeroot_1.32.1.orig.tar.gz": {
+      "path": "build/oet213h-platform-cache/host/fakeroot/fakeroot_1.32.1.orig.tar.gz",
+      "sha256": "c072b0f65bafc4cc5b6112f7c61185f5170ce4cb0c410d1681c1af4a183e94e6",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "flex/flex-2.6.4.tar.gz": {
+      "path": "build/oet213h-platform-cache/host/flex/flex-2.6.4.tar.gz",
+      "sha256": "e87aae032bf07c26f85ac0ed3250998c37621d95f8bd748b31f15b33c45ee995",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "gettext-tiny/gettext-0.22.4.tar.xz": {
+      "path": "build/oet213h-platform-cache/host/gettext-tiny/gettext-0.22.4.tar.xz",
+      "sha256": "29217f1816ee2e777fa9a01f9956a14139c0c23cc1b20368f06b2888e8a34116",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "gettext-tiny/gettext-tiny-0.3.2.tar.gz": {
+      "path": "build/oet213h-platform-cache/host/gettext-tiny/gettext-tiny-0.3.2.tar.gz",
+      "sha256": "29cc165e27e83d2bb3760118c2368eadab550830d962d758e51bd36eb860f383",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "kmod/kmod-31.tar.xz": {
+      "path": "build/oet213h-platform-cache/host/kmod/kmod-31.tar.xz",
+      "sha256": "f5a6949043cc72c001b728d8c218609c5a15f3c33d75614b78c79418fcf00d80",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "libtool/libtool-2.4.6.tar.xz": {
+      "path": "build/oet213h-platform-cache/host/libtool/libtool-2.4.6.tar.xz",
+      "sha256": "7c87a8c2c8c0fc9cd5019e402bed4292462d00a718a7cd5f11218153bf28b26f",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "m4/m4-1.4.19.tar.xz": {
+      "path": "build/oet213h-platform-cache/host/m4/m4-1.4.19.tar.xz",
+      "sha256": "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "patchelf/patchelf-0.13.tar.bz2": {
+      "path": "build/oet213h-platform-cache/host/patchelf/patchelf-0.13.tar.bz2",
+      "sha256": "4c7ed4bcfc1a114d6286e4a0d3c1a90db147a4c3adda1814ee0eee0f9ee917ed",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "pkgconf/pkgconf-1.6.3.tar.xz": {
+      "path": "build/oet213h-platform-cache/host/pkgconf/pkgconf-1.6.3.tar.xz",
+      "sha256": "61f0b31b0d5ea0e862b454a80c170f57bad47879c0c42bd8de89200ff62ea210",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "tar/tar-1.34.cpio.gz": {
+      "path": "build/oet213h-platform-cache/host/tar/tar-1.34.cpio.gz",
+      "sha256": "51337b19c71df92cd4f51c50efe4dc6ddc267d31fd54679be9e9bc2e6ce8132b",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "uboot-tools/u-boot-2021.07.tar.bz2": {
+      "path": "build/oet213h-platform-cache/host/uboot-tools/u-boot-2021.07.tar.bz2",
+      "sha256": "312b7eeae44581d1362c3a3f02c28d806647756c82ba8c72241c7cdbe68ba77e",
+      "provenance": "qualified-native-offline-cache"
+    },
+    "xz/xz-5.4.5.tar.bz2": {
+      "path": "build/oet213h-platform-cache/host/xz/xz-5.4.5.tar.bz2",
+      "sha256": "8ccf5fff868c006f29522e386fb4c6a1b66463fbca65a4cfc3c4bd596e895e79",
+      "provenance": "qualified-native-offline-cache"
+    }
+  },
+  "inputs": "br-ext-oet213h/imported",
+  "openipc_revision": "bc04f303044036041662aa02b0dddf201cb3499c",
+  "source_categories": {
+    "native_platform": [
+      "board/uniview/oet213h/reproducible/kernel.config",
+      "board/uniview/oet213h/reproducible/kernel.patch",
+      "board/uniview/oet213h/reproducible/ram-boot.dtsi",
+      "board/uniview/oet213h/reproducible/busybox.config",
+      "board/uniview/oet213h/reproducible/fb/Makefile",
+      "kernel/oet_fb.c",
+      "kernel/oet_boot_logo.h",
+      "kernel/oet_isp_i2c.c",
+      "kernel/oet_isp_i2c_batch.h"
+    ],
+    "media_adapter_references_not_installed": [
+      "package/oet-hwd/sensor_native_id.c",
+      "package/oet-hwd/camera_settings.h",
+      "package/oet-hwd/mipi_native_rx.h",
+      "package/oet-hwd/vi_native_capture.h",
+      "package/oet-hwd/isp_native_capture.h",
+      "package/oet-hwd/sc2310_ae.h",
+      "package/oet-hwd/sc2310_ccm.h",
+      "package/oet-hwd/nv21_patch.h",
+      "package/oet-hwd/fb_native_preview.h",
+      "package/oet-hwd/tde_nv21.h",
+      "package/oet-hwd/vpss_native_preview.h",
+      "package/oet-hwd/jpeg_nv21.h",
+      "package/oet-hwd/audio_capture.c",
+      "package/oet-hwd/audio_encode.c",
+      "package/oet-hwd/venc_native_capture.h",
+      "package/oet-hwd/video_decode.c",
+      "package/oet-hwd/video_mux.c",
+      "package/oet-hwd/video_nv21.c",
+      "package/oet-hwd/video_present.h",
+      "package/oet-hwd/video_tde.h",
+      "package/oet-hwd/video_fb.h",
+      "package/oet-hwd/video_audio.h",
+      "package/oet-hwd/speaker_gpio.h",
+      "package/oet-preview/oet_preview.c",
+      "package/oet-preview/oet_preview.h",
+      "package/oet-preview/oet_preview_rotate.h",
+      "package/oet-preview/oet_countdown.h",
+      "package/oet-preview/oet_print_format.h",
+      "package/oet-preview/oet_metering.h"
+    ]
+  },
+  "hardware": {
+    "soc": "Hi3516CV500",
+    "framebuffer": "/dev/fb1",
+    "pixel_format": "ARGB1555",
+    "width": 600,
+    "height": 1024,
+    "touch": "/dev/input/event0",
+    "sensor_clock_mhz": 27
+  },
+  "provenance": {
+    "recovered_bundle_sha256": "2456b33ba3d3e4fbf5407023e96933c94590f4e4048dedf790fe270793dd909e",
+    "qualified_native_configuration_sha256": "131560020e1d63d790a5d00d2062d14df4b4e03b552b72c912648b92c6e77565",
+    "qualified_native_build_sha256": "5391b1079244a0b1ae215a6b2d9d766e65e335a3503150ce06f45d25965ea0b1",
+    "importer_sha256": "0847ca9b85e05ce25fada6c1fbb1c3b28e68c5f439e7fe0669f8064171e988c2"
+  },
+  "photobooth_required_after_import": false,
+  "applications_imported": false,
+  "startup_imported": false,
+  "private_inputs_imported": false,
+  "prebuilt_programs_or_modules_installed": false,
+  "archive_cache_contains_binary_toolchain_and_media_objects": true,
+  "complete_firmware": false,
+  "board_validated": false,
+  "source_closure_complete": false
+}

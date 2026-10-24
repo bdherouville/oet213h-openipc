@@ -1,17 +1,22 @@
-# OET-213H platform (Uniview, HiSilicon hi3516dv300)
+# OET213H CV500 platform
 
-Adds the Uniview OET-213H board to OpenIPC: SC2310/SC2232 sensor, hi3516dv300
-SoC, eMMC, touch panel, simple framebuffer, USB host and Ethernet.
+The hardware is verified **Hi3516CV500**, with a 600×1024 portrait LVDS panel,
+ARGB1555 framebuffer on `/dev/fb1`, GT911 touch and an SC2310 camera. Older
+DV300-era bring-up files are kept in `attic/` for reference; no build reads them.
 
-Contents (additive board/SoC support only):
-- `board/uniview/oet213h/*.dts` — device trees (camera I2C, ethernet, mmc, simplefb, touch, usb)
-- `board/uniview/oet213h/openipc-ram/*` — kernel/HiFB/MMZ/eMMC/SC2310 platform patches + configs
-- `kernel/hi3516dv300-*` — SoC I2C and MMC platform drivers
-- `bootloader/` — U-Boot placeholder
+The application-neutral S543 profile and verified imports are maintained here.
+Build and SDK entrypoints are documented in
+[the platform guide](../contrib/oet213h/README.md). They use the recovered,
+hardware-tested platform inputs without Photobooth UI, web, storage or startup
+policy. Source, imported proprietary dependencies and hardware qualification
+are separate acceptance claims.
 
-Upstream base: OpenIPC/firmware (see repo master).
+Photobooth belongs in `../oet213h-photobooth`; Doorbell belongs in
+`../oet213h-doorbell`. Applications consume the versioned platform SDK rather
+than each other's source or historical image builders. Neither application
+should replace kernel/DTB, drivers or media ownership as an incidental UI change.
 
-Remaining before an upstream PR: map these into OpenIPC's `br-ext-chip-hisilicon`
-device-config idiom, and provide a device `*_defconfig` that pulls in base
-firmware only. Application-layer packages are kept out of this branch entirely
-and live on the integration branch.
+This local board integration is not a prepared upstream firmware PR. The
+upstream repository's rules still route kernel fixes and retail-device profiles
+to their owning projects. No deployment, eMMC or U-Boot writes are part of
+source import, SDK preparation or offline builds.

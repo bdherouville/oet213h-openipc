@@ -1,0 +1,12 @@
+config BR2_PACKAGE_OET_S543_ISP
+	bool "OET-213H S543 source-built ISP library"
+	depends on BR2_PACKAGE_OET_S543_PLATFORM && BR2_ARM_EABI
+	depends on BR2_TOOLCHAIN_USES_GLIBC
+	help
+	  Compile only the pinned CV500 ISP sources with the historical AWB
+	  trace. Does not import MPI, algorithm libraries, calibration or a
+	  camera worker. No startup or hardware acceptance is implied.
+
+config BR2_PACKAGE_OET_S543_ISP_ARCHIVE
+	string "Verified local OpenHisilicon archive URI"
+	depends on BR2_PACKAGE_OET_S543_ISP

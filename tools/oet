@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""The one way to talk to the OET-213H. Agents use this, not ad-hoc serial scripts.
+
+  oet run [-t SECS] [--allow-flash] "<cmd>"   run on the Linux console, print output, exit with its rc
+  oet log [-t SECS]                           listen to the console (boot); sends nothing
+  oet push FILE DEST                          copy over SSH (cat > DEST works with busybox)
+  oet reboot                                  reboot, does not wait
+
+Settings: OET_SERIAL, OET_BAUD, OET_HOST_OPENIPC, OET_SSH_USER (see CLAUDE.local.md).
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+import time
+
+SERIAL = os.environ.get("OET_SERIAL", "/dev/ttyUSB0")
+BAUD = int(os.environ.get("OET_BAUD", "115200"))
+HOST = os.environ.get("OET_HOST_OPENIPC")  # the board IP once OpenIPC runs; U-Boot uses another one
+USER = os.environ.get("OET_SSH_USER", "root")
+
+# Shared with .claude/hooks/flash_guard.py: one list of what may write flash.
+FLASH = re.compile(
+    r"\bsf\s+(erase|write|update)\b|\bmmc\s+(write|erase)\b|\bsysupgrade\b|\bfw_setenv\b"
+    r"|\bsaveenv\b|\bflash_erase\b|\bflashcp\b|\bnandwrite\b|\bdd\b[^|;&]*\bof=/dev/(mmcblk|mtd)"
+)
+PROMPT = re.compile(rb"(uboot # |[#$] )$")
+
+
+def read_until(port, pattern, timeout):
+    buf = b""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        buf += port.read(port.in_waiting or 1)
+        if pattern.search(buf):
+            return buf
+    raise TimeoutError(f"no match for {pattern.pattern!r} within {timeout}s; got {buf[-200:]!r}")
+
+
+def linux_prompt(port):
+    # Ctrl-C, never a bare Enter: at U-Boot an empty line repeats the last command.
+    port.reset_input_buffer()
+    port.write(b"\x03")
+    seen = read_until(port, PROMPT, 3)
+    if seen.endswith(b"uboot # "):
+        raise RuntimeError("board is at the U-Boot prompt; ask the user before doing anything there")
+
+
+def run(port, cmd, timeout=15, allow_flash=False):
+    if FLASH.search(cmd) and not allow_flash:
+        raise PermissionError(f"refused, writes flash: {cmd!r}; ask the user, then pass --allow-flash")
+    linux_prompt(port)
+    tag = f"__OET{os.getpid()}__"
+    port.write(f"{cmd}; echo {tag}$?\n".encode())
+    # The echoed command line holds "tag$?", which never matches tag + digits.
+    out = read_until(port, re.compile(tag.encode() + rb"(\d+)"), timeout)
+    m = re.search(tag.encode() + rb"(\d+)", out)
+    body = out[: m.start()].replace(b"\r", b"").split(b"\n", 1)
+    return (body[1] if len(body) > 1 else b"").decode(errors="replace").rstrip("\n"), int(m.group(1))
+
+
+def open_port():
+    import serial
+    return serial.Serial(SERIAL, BAUD, timeout=0.2)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="action", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("cmd")
+    r.add_argument("-t", type=float, default=15)
+    r.add_argument("--allow-flash", action="store_true")
+    sub.add_parser("log").add_argument("-t", type=float, default=30)
+    s = sub.add_parser("push")
+    s.add_argument("file")
+    s.add_argument("dest")
+    sub.add_parser("reboot")
+    a = p.parse_args(argv)
+
+    if a.action == "push":
+        if not HOST:
+            raise RuntimeError("OET_HOST_OPENIPC is not set; see CLAUDE.local.md")
+        # RAM boots regenerate host keys on every boot, so a known_hosts entry is always stale.
+        with open(a.file, "rb") as f:
+            return subprocess.call(["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                                    "-o", "LogLevel=ERROR", f"{USER}@{HOST}", f"cat > '{a.dest}'"], stdin=f)
+    with open_port() as port:
+        if a.action == "run":
+            out, rc = run(port, a.cmd, a.t, a.allow_flash)
+            print(out)
+            return rc
+        if a.action == "log":
+            end = time.monotonic() + a.t
+            while time.monotonic() < end:
+                sys.stdout.write(port.read(port.in_waiting or 1).decode(errors="replace").replace("\r", ""))
+                sys.stdout.flush()
+            return 0
+        if a.action == "reboot":
+            linux_prompt(port)
+            port.write(b"reboot\n")
+            return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (PermissionError, RuntimeError, TimeoutError) as e:
+        sys.exit(f"oet: {e}")

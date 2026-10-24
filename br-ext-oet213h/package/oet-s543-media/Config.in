@@ -1,0 +1,16 @@
+config BR2_PACKAGE_OET_S543_MEDIA
+	bool "OET-213H S543 original media modules"
+	depends on BR2_LINUX_KERNEL
+	depends on BR2_PACKAGE_OET_S543_PLATFORM
+	help
+	  Restore the original 27 MHz SC2310 camera/audio module subset with
+	  its recovered I2C bridge. Fifteen proprietary SDK objects remain.
+	  No startup actions, media replacement or hardware acceptance implied.
+
+config BR2_PACKAGE_OET_S543_MEDIA_SOURCE
+	string "Verified S543 media input directory"
+	depends on BR2_PACKAGE_OET_S543_MEDIA
+
+config BR2_PACKAGE_OET_S543_MEDIA_ARCHIVE
+	string "Pinned local OpenHisilicon source archive URI"
+	depends on BR2_PACKAGE_OET_S543_MEDIA

@@ -1,0 +1,3 @@
+source "$BR2_EXTERNAL_OET_PATH/package/oet-s543-platform/Config.in"
+source "$BR2_EXTERNAL_OET_PATH/package/oet-s543-media/Config.in"
+source "$BR2_EXTERNAL_OET_PATH/package/oet-s543-isp/Config.in"

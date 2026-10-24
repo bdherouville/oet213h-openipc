@@ -1,379 +1,146 @@
 # CLAUDE.md
 
-Orientation for anyone — human or AI coding assistant — about to change this repository.
-`AGENTS.md` is a symlink to this file, so Claude Code, Codex, Cursor, Copilot and the rest read
-the same text.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-This file tells you where things are and what will get a pull request closed. It does not replace
-the review contract: `best_practices.md` holds the judgement calls, each one traced to a pull
-request that was actually closed, and `pr_compliance_checklist.yaml` holds the binary gates. Read
-`best_practices.md` before changing anything under `general/`.
+This is the OpenIPC fork for **one device, the OET-213H**. It does two things: hardware
+enablement on OpenIPC/Buildroot, and **oetd**, a small Rust daemon that shows the device's own
+state on its screen. It contains no application. Photobooth, doorbell or anything else lives in
+another repository and talks to the hardware only through oetd.
 
-## What this is
+`AGENTS.md` is a symlink to this file. The upstream OpenIPC contributor rules are in
+`docs/upstream-CLAUDE.md`. They apply **only** when preparing a pull request to OpenIPC/firmware.
 
-OpenIPC firmware is a Buildroot **external tree** that builds images for IP cameras across 13
-SoC-vendor trees. Buildroot itself is **not vendored** — `make` downloads the version pinned in
-`BR_VER` at the top of the `Makefile` into `$(TARGET)/buildroot-$(BR_VER)/`. When you need
-Buildroot's own `package/`, `linux/` or `toolchain/` logic, read it there; it is not in this repo.
+## Device facts (verified on hardware: do not re-verify unless something contradicts them)
 
-`make list` prints every board configuration. Do not trust a board count written down anywhere,
-including here — the list moves.
+- SoC **Hi3516CV500**, Cortex-A7, Linux 4.9.37, glibc, EABI with the soft-float calling convention.
+  U-Boot strings, file names and imported artifacts that say `hi3516dv300` are historical.
+  Never "fix" the board towards DV300.
+- Panel: 600×1024 portrait LVDS. Framebuffer `/dev/fb1`, ARGB1555. Touch: GT911. Camera: SC2310.
+- Serial console: `/dev/ttyUSB0`, 115200 8N1. The U-Boot prompt is `uboot # `. The Linux RAM
+  console prints `OET_OS_RAM_ADMISSION_ONLY` (older images: `OET_OPENIPC_RAM_CONSOLE_READY`), then
+  shows a `~ # ` or `/ # ` prompt.
+- Boot during development is RAM-only: U-Boot runs `tftpboot 82000000 <host>:<file>` and then
+  `bootm 82000000`. The host TFTP root is `/var/lib/tftpboot`. Nothing is written to eMMC.
+- Everything else is in `docs/spec/`. `docs/spec/INDEX.md` lists every peripheral with its status.
 
-One consequence drives every rule below. `general/overlay/` and `general/package/` are shared, so
-a single file there reaches every camera of a family. Those cameras sit in places nobody can
-physically reach, there is no staged rollout, and a bad change is discovered only after
-`sysupgrade` has already written it to flash. Weight a change by how many cameras the file you
-touched reaches, not by how many lines you changed.
+## Three layers: name the one you touch before editing
 
-## Before you start: is this the right repository?
+| Layer | Owns | Directory |
+| --- | --- | --- |
+| L1 OS | defconfig, kernel config, DTS, drivers, module loading, overlay | `br-ext-oet213h/`, `tools/firmware/` |
+| L2 Platform | oetd (Rust daemon, `/run/oetd.sock` API, screen UI), hardware spec | `oetd/`, `docs/spec/` |
+| L3 Apps | **not here** | sibling repos (`../oet213h-photobooth`, `../oet213h-doorbell`) |
 
-The most common reason a well-made pull request gets closed here is that it belongs somewhere
-else. Check this first — it costs a minute and can save an evening.
+An application need is never implemented here. Write it as a request for a generic L2 API in
+`docs/spec/OPEN_QUESTIONS.md`. L3 code that used to live here is in each app repo under
+`from-openipc/`. `br-ext-oet213h/attic/` holds DV300-era bring-up files that no build reads;
+consult them, never build from them.
 
-| What you are changing | Where it goes |
-| --- | --- |
-| Kernel source and kernel patches | [OpenIPC/linux][linux] |
-| Support for one specific retail camera model | [OpenIPC/builder][builder] |
-| Probing, identification, bring-up tooling | [OpenIPC/ipctool][ipctool] |
-| HiSilicon sensor drivers and open SDK code | [OpenIPC/openhisilicon][openhisilicon] |
-| Sigmastar sensor drivers | [OpenIPC/sensors][sensors] |
-| A bug in the video stream itself | majestic's maintainers, not a shim here |
-| Documentation, device notes, how-tos | [OpenIPC/wiki][wiki], [docs][docs] |
+## Definition of done: one peripheral
 
-Kernel patches in particular: they go to OpenIPC/linux, never into
-`general/package/all-patches/linux/`. The board *kernel config* is the exception that stays
-here — `br-ext-chip-<vendor>/board/<family>/<model>.<variant>.config` belongs to this
-repository, and turning a symbol on for one board is an edit to that file, not a kernel change.
+1. Its driver or module is in the image built from `br-ext-oet213h/`.
+2. `docs/spec/peripherals/<name>.md` is filled in from `_TEMPLATE.md`.
+3. oetd exposes it (an input event or an output command) and shows it as a tile on the screen.
+4. One smoke-test command runs on the device through `tools/oet run`, and its **actual output** is
+   pasted into the spec.
 
-What does belong here: shared packages, SoC-family drivers and load scripts, the root filesystem
-overlay, board defconfigs for a whole SoC or variant, and the build system.
+`INDEX.md` says `enabled` only once all four are true. A successful build or a passing host test
+proves nothing about the hardware; only the device does.
+
+## Anti-loop rules
+
+- **At most 3 attempts per hypothesis.** After the third failure, stop. Write the symptom, what you
+  tried and the raw output to `docs/spec/OPEN_QUESTIONS.md`, set the status to `blocked`, then move
+  to the next peripheral or ask the user.
+- Work on one peripheral at a time. Do not refactor in the middle of a bring-up.
+- No lock files, SHA receipts, `*-first/second/third` output directories or acceptance reports
+  unless the user asks for one. The evidence is the command output pasted into the spec, nothing more.
+- Use `tools/oet` for device access. Do not write a new serial or SSH script for a task. If
+  `tools/oet` lacks something, extend it and its test.
+
+## Device access and safety
+
+```sh
+tools/oet run "dmesg | tail -20"      # Linux console only; exits with the command's rc
+tools/oet run -t 60 "<slow cmd>"      # timeout in seconds (default 15)
+tools/oet log -t 30                   # listen to the console without sending anything (boot)
+tools/oet push build/x /tmp/x         # over SSH (cat > dest), works with busybox
+tools/oet reboot
+python3 tools/test_oet.py             # the tool's self-test against a fake pty
+```
+
+The settings come from the environment: `OET_SERIAL`, `OET_BAUD`, `OET_HOST_OPENIPC` (SSH)
+and `OET_SSH_USER`. `CLAUDE.local.md` holds the local values.
+
+- **Never write flash.** That covers `sf erase/write/update`, `mmc write/erase`, `sysupgrade`,
+  `fw_setenv`, `saveenv`, `flash_erase`, `flashcp`, `nandwrite` and `dd of=/dev/mmcblk*|mtd*`.
+  `tools/oet` refuses all of them unless given `--allow-flash`, and a PreToolUse hook
+  (`.claude/hooks/flash_guard.py`) asks the user before any Bash command that contains one.
+  Ask in the current turn, every time.
+- At U-Boot, a bare Enter **repeats the last command**. `tools/oet run` refuses to act at the
+  U-Boot prompt. If you must use U-Boot, ask the user.
 
 ## Build
 
-```sh
-make BOARD=hi3516cv200_lite      # full build and repack for one board
-make                             # whiptail menu of every board, then the same
-make list                        # available board configurations
-make package                     # available packages, as br-<name> targets
-make deps                        # apt build dependencies (uses sudo) plus kconfiglib
-
-make BOARD=<board> br-linux      # br-<x> runs Buildroot's own <x> target
-make BOARD=<board> br-majestic-rebuild
-make BOARD=<board> size-report   # per-file breakdown of what is in the image
-
-make clean                       # drop build/images/target, keep buildroot and the dl cache
-make distclean                   # drop everything, including the downloaded buildroot
-```
-
-`BOARD` is matched with `grep -m1` against `br-ext-*/configs/*_defconfig`, so a prefix works but
-silently picks the first match — spell the board out. `TARGET` defaults to `$(PWD)/output`; if
-you build more than one board locally, give each its own `TARGET=$(PWD)/output-<board>` or they
-will contaminate each other.
-
-## Common tasks
-
-### Add a WiFi driver to a board
-
-Most images ship no driver for your dongle because a driver is often 1.5 MB and a board may have
-5120 KB of rootfs in total.
-
-1. Find the package: `general/package/` carries `rtl8188fu-openipc`, `rtl8189fs-openipc`,
-   `rtl88x2eu-openipc`, `aic8800-openipc`, `atbm-wifi` and others. `make package` lists them all.
-2. Enable its symbol — `BR2_PACKAGE_<CHIP>_OPENIPC=y` — in the board's defconfig at
-   `br-ext-chip-<vendor>/configs/<model>_<variant>_defconfig`.
-3. Rebuild and read the size line the build prints. If it overflows, see *Make an image fit flash*.
-
-Wiki: [adding-wifi-driver](https://github.com/OpenIPC/wiki/blob/master/en/adding-wifi-driver.md).
-If this is for one retail camera rather than a whole SoC or variant, it belongs in OpenIPC/builder.
-
-### Add a sensor to an SoC family
-
-Additive only. Add an entry to the sensor list the package already builds — for example
-`HISILICON_OPENSDK_SENSORS_<family>` in `general/package/hisilicon-opensdk/hisilicon-opensdk.mk`
-— or add a case arm to the family's `load_<vendor>` script.
-
-Do **not** repoint the family default (`SNS_TYPE0` in
-`general/package/<vendor>-osdrv-*/files/script/load_<vendor>`) at the sensor on your desk. That
-default serves every board in the family; changing it takes video away from all of them. This is
-`best_practices.md` §1.2, written from #2241.
-
-Wiki: [firmware-sensors](https://github.com/OpenIPC/wiki/blob/master/en/firmware-sensors.md),
-[a worked example](https://github.com/OpenIPC/wiki/blob/master/en/firmware-sensor-install-sc223a.md).
-
-### Add a board or a variant
-
-1. `br-ext-chip-<vendor>/configs/<model>_<variant>_defconfig` is the entry point. The mainline
-   variants are `lite`, `ultimate` and `neo`; a few vendor-specific ones exist.
-2. Its kernel config lives at `br-ext-chip-<vendor>/board/<family>/<model>.<variant>.config`.
-   Kernel sources come from OpenIPC/linux as a tarball named `<vendor>-<family>`.
-3. **Register it with CI.** A new defconfig must be added to `ALL_BOARDS` in
-   `.github/scripts/ci-matrix.py`, or to `UNBUILT_BOARDS` / `UNBUILT_FAMILIES` *with a reason*.
-   `ci-matrix.py --self-test` is a merge gate and will fail the pull request otherwise.
-
-Anything that should apply to every board goes in `general/openipc.fragment`, which `make
-defconfig` concatenates with the board defconfig — not into a hundred separate files.
-
-### Make an image fit flash
-
-The caps are enforced by `CHECK_SIZE` in the `Makefile` and come from the image layout:
-
-| Layout | Caps |
-| --- | --- |
-| 8 MB NOR | 2048 KB kernel + 5120 KB squashfs |
-| 16 MB NOR | 2048 KB kernel + 8192 KB squashfs |
-| NAND (UBI) | 16384 KB rootfs, plus a 4096 KB kernel on vendors that flash one separately |
-
-`make BOARD=<board> size-report` shows what is taking the space. A board within 32 KB of its cap
-prints a headroom warning — that is a real signal, not noise: several boards sit close enough
-that one shared-overlay change tips them over.
-
-Note that `general/scripts/rootfs_script.sh` will apply
-`general/scripts/excludes/<model>_<variant>.list` if it exists, but this repository ships no such
-directory. Those per-device prune lists live in OpenIPC/builder, alongside the device they trim.
-
-### Change or add a package
-
-`general/package/<name>/` holds `Config.in`, `<name>.mk`, and usually `files/`. Forks of upstream
-Buildroot packages carry an `-openipc` suffix (`dropbear-openipc`, `libcurl-openipc`) so they do
-not collide with Buildroot's own, and the symbol and variable prefixes follow
-(`BR2_PACKAGE_DROPBEAR_OPENIPC`, `DROPBEAR_OPENIPC_SITE`).
-
-A new package needs three things or it is dead code: a `Config.in`, a line sourcing it in
-`general/package/Config.in`, and at least one defconfig that selects it. If nothing selects it on
-purpose, add it to `NOT_BUILT` in `ci-matrix.py` with a reason, or `--self-test` fails.
-
-## What the tree will not accept
-
-Summarised from `pr_compliance_checklist.yaml`; the reasoning is in `best_practices.md`.
-
-- **No `LD_PRELOAD`** in any shipped script, package file, or overlay. It intercepts a symbol for
-  every caller, is invisible to anyone debugging the process, and freezes the real bug in place.
-- **No binaries without buildable source.** Nothing lifted out of a factory image, nothing a
-  script in the same pull request generated. A `PROVENANCE.md` documents the problem; it does not
-  solve it. The test is the diff marker — anything rendered `Binary files ... differ` — not the
-  extension; an executable with no extension is still a blob, and `general/overlay/` is never the
-  place for one. A register table copied out of a camera vendor's driver is the same problem
-  written in C.
-- **A patch against an OpenIPC-owned package is a bridge, not a fix.** 22 of the tree's 23 patched
-  packages target third-party upstreams. If a package's `*_SITE` is an `openipc` repository the fix
-  belongs there; a patch here passes only when the pull request against the owning repository is
-  named, the patch is the minimal delta, and it goes at the next `*_VERSION` bump —
-  `libevent-openipc` is the one instance and the model.
-- **Nothing ships that nothing runs.** An overlay file needs no `Config.in`, so nothing catches a
-  file the camera never opens. Trace the consumer before adding one — reachability is semantic, so
-  a basename, a name built at runtime, or an install glob a convention selects from all count.
-- **Shipped scripts call only what the image contains.** Busybox applets, or binaries a package in
-  the board's defconfig installs. `ipctool` looks installed and is not: the package ships
-  `ipcinfo`, and `/usr/sbin/ipctool` is an `extutils` arm that downloads the tool at first use.
-- **No runtime patching of vendor blob memory**, and no `kallsyms` address hooking.
-- **`*_SITE` points at an OpenIPC-org repository or a documented upstream**, never a personal
-  fork, and a `*_VERSION` bump never becomes less specific than the pin it replaces — a full
-  40-character SHA for anything new. `Config.in` help text must name the URL the `.mk` fetches.
-- **No board-specific value in shared files.** A sensor name, I2C address, GPIO number,
-  resolution, MAC prefix or IP literal does not belong in `general/overlay/` or in a shared
-  `load_<vendor>` default. Extending a `load_<vendor>` case arm, or adding a sensor to a
-  package's list, is additive and fine; that exemption does not extend to the overlay.
-  Per-board values have their own seams — `/usr/share/openipc/customizer.sh` and
-  `/usr/share/openipc/muxes.sh`, both run by `S30customizer`; the declarative pin map
-  `/usr/share/openipc/gpio.conf`; `late-overlays.list`; and
-  `general/scripts/excludes/<model>_<variant>.list`. All of them live per-device in
-  OpenIPC/builder under `devices/<board>/`, at the same paths.
-
-## Verifying a change
-
-### Without a camera
-
-Build the board your change affects, then run the checks CI runs that need neither a build
-nor a camera. There is no test framework; these are scripts, run them from the repository root:
+Paths given to these tools must be absolute (they refuse relative paths). The working build is the offline Python flow in `contrib/oet213h/` (see its `README.md`), not the
+upstream `make BOARD=`. `br-ext-oet213h/configs/oet213h_s543_platform_defconfig.in` is a template
+filled in by `configure_platform.py`, and its `@INPUTS@`/`@LINUX@` placeholders come from the
+offline cache in `build/oet213h-platform-cache`. Downloads are disabled (`BR2_WGET=/bin/false`).
 
 ```sh
-bash .github/scripts/test_load_hisilicon.sh                   # os_mem_size derivation
-bash .github/scripts/test_sysupgrade.sh                       # sysupgrade rootfs verification
-bash .github/scripts/test_check_mac.sh                        # the MAC the camera gives itself
-bash .github/scripts/test_excludes_report.sh                  # excludes lists report stale entries
-bash .github/scripts/test_ca_bundle_lite.sh                   # lite CA bundle keeps the roots it must
-bash .github/scripts/test_network_failover.sh                 # cable-primary networking, carrier watcher
-bash .github/scripts/test_init_overlay.sh                     # init never erases an overlay it cannot mount
-STRICT=1 bash .github/scripts/test_shell_parse.sh             # every shipped script parses
-STRICT=1 bash .github/scripts/test_strip_shell_comments.sh    # ...and still parses once stripped
-python3 .github/scripts/ci-matrix.py --self-test              # the selector agrees with the tree
-python3 .github/scripts/lint-workflow-shell.py --self-test    # every workflow run: block parses
-python3 general/scripts/tests/test_kconfig_graph.py           # needs kconfiglib (make deps)
+python3 contrib/oet213h/configure_platform.py --output $PWD/build/oet213h-platform-<name>            # read-only preflight
+python3 contrib/oet213h/configure_platform.py --output $PWD/build/oet213h-platform-<name> --execute --build --jobs 6
 ```
 
-Two more run only inside CI: `check_target_modules.sh` needs a finished rootfs and says so
-in its own header, and `build-summary.py --self-test` only matters if you edit `build.yml`.
-
-`ci-matrix.py --stdin` tells you which boards your change will build:
+The build is kernel and modules only (`BR2_INIT_NONE`, no rootfs). The bootable RAM image is
+composed by a second step: the platform kernel from `build/oet213h-platform-first`, plus the reference
+rootfs `build/oet213h-reference-rootfs.cpio`, with only init replaced:
 
 ```sh
-git diff --name-only origin/master | python3 .github/scripts/ci-matrix.py --stdin
+python3 contrib/oet213h/build_ram_admission.py --reference-rootfs $PWD/build/oet213h-reference-rootfs.cpio --output $PWD/build/oet213h-ram-<name>             # plan
+python3 contrib/oet213h/build_ram_admission.py --reference-rootfs $PWD/build/oet213h-reference-rootfs.cpio --output $PWD/build/oet213h-ram-<name> --execute
 ```
 
-A change to `general/package/Config.in` builds every board unless the selector can see that it
-only adds or drops `source` lines. CI reads that from the pull request's diff. To get the same
-answer locally, pass the diff:
+Every input file is hash-pinned in `locks/oet213h-platform.json`, and `configure_platform.py`
+refuses to run if one changes. That lock is the build manifest, not ceremony: an edit to an L1
+input means updating its sha256 there in the same change. Tests:
+`cd contrib/oet213h && python3 -m unittest test_platform test_sdk test_cxx_support test_ram_admission`.
+
+### oetd (Rust)
+
+The Rust target is `armv7-unknown-linux-gnueabi` (glibc, soft-float ABI), already installed through
+rustup. Link it with the SDK's GCC:
 
 ```sh
-git diff origin/master -- general/package/Config.in > /tmp/index.diff
-git diff --name-only origin/master | python3 .github/scripts/ci-matrix.py --stdin --index-diff /tmp/index.diff
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_LINKER=$PWD/output-oet213h-sdk-first/bin/arm-openipc-linux-gnueabi-gcc
+cargo build --release --target armv7-unknown-linux-gnueabi --manifest-path oetd/Cargo.toml
+cargo test --manifest-path oetd/Cargo.toml          # host tests
 ```
 
-### With a camera
+Keep the dependency list short; every crate costs flash. The video path (VO/VPSS) goes through the
+vendor MPP C libraries. The camera stream belongs on the VO video layer, and oetd draws its
+indicators on the `/dev/fb1` overlay.
 
-CI proves an image builds. Only your board proves it boots and streams. The pull request template
-asks for the symptom, the SoC and board, and before/after evidence — paste the actual output
-(`dmesg`, `ipcinfo`, the stream behaviour, the image size). A description of the output is not
-the output.
+## Agent delegation
 
-This applies to any change that can alter what the firmware does on a camera, which is
-nearly all of them. Note it is behaviour, not bytes: every build stamps the commit SHA and
-a timestamp into `/usr/lib/os-release`, so byte equality would make even a typo fix count. The exceptions are documentation, review configuration, repository metadata,
-`CODEOWNERS`, and CI machinery that only selects, lints or tests. The test is what the file
-can change, not where it lives; if that is unclear for your diff, assume it needs a board.
+| Agent | Model | Use for |
+| --- | --- | --- |
+| `device-runner` | haiku | running commands on the device, reading long logs; returns raw output plus a summary |
+| `oetd-dev` | sonnet | Rust daemon and UI |
+| `spec-writer` | sonnet | turning evidence into `docs/spec/` entries |
+| `bringup-engineer` | opus | kernel config, DTS, drivers, vendor SDK loading |
 
-Three things look like exceptions and are not. A zero-board `ci-matrix.py --stdin` result
-does not mean your diff reaches no image: the selector reports zero for every defconfig
-outside its matrix, and some of those are real boards left out for build cost, so editing
-one changes a shipped image with no CI coverage at all. A workflow that feeds a build input
-changes image bytes — `build.yml` sets `BUILD_ID` and `BUILD_SHA`, which land in
-`/usr/lib/os-release` in every rootfs. And the post-build machinery under `general/scripts/`
-rewrites every rootfs the tree builds.
+Escalation: sonnet-level work goes to `bringup-engineer` after 2 failed attempts, or immediately
+for anything in kernel space. Send long dmesg or log reading to `device-runner` rather than into
+the main context.
 
-### First boot: the camera ships unclaimed
+## Skills
 
-`general/overlay/etc/shadow` gives root an **empty hash field**, not a password. A password
-committed to a public repository is not a credential, and the first-boot journey it produced
-asked the user to type a secret everyone already knows before letting them choose a real one.
+- `oet-device`: talking to the board through `tools/oet`, and recovering a stuck console.
+- `oet-bringup`: the per-peripheral checklist and inventory techniques.
+- `oet-spec`: the spec template, and the rule that every fact names its source.
 
-Until root has a password the camera is *unclaimed*: majestic streams nothing (RTSP 401, ONVIF
-unauthorized, HTTP 401 everywhere but the setup page) and there is no shell. Setting the
-password claims it. `/etc/shadow` is the only record of the state, read live, so whichever door
-sets the password the other sees it at once. `firstboot` — `sysupgrade -n`, which wipes the
-overlay — returns the camera to unclaimed for free.
+## Commit style
 
-The two doors:
-
-- **Browser** — majestic serves `/setup.html` and `POST /setup` without authentication while
-  unclaimed, and 404/403s them the moment there is a password.
-- **SSH or serial** — `general/overlay/usr/sbin/openipc-claim` is root's login shell
-  (`general/overlay/etc/passwd`). It refuses anything non-interactive, runs `passwd`, then puts
-  `/bin/sh` back and steps aside. It is self-disabling — a camera claimed through the browser
-  finds it transparent and repairs `/etc/passwd` on the next login — so a broken gate cannot
-  lock anyone out of a camera that has an owner.
-
-**The claim is also where the Majestic EULA is accepted.** The document (en/ru/zh-CN) ships at
-`/usr/share/openipc/eula/eula.<lang>.txt` through `general/package/majestic/overlay`, keyed on
-`BR2_PACKAGE_MAJESTIC` in `general/scripts/late-overlays.list` — a majestic-free image carries
-no license for software it does not have, and **both gates key on the files' presence**, so such
-an image behaves exactly as phase 1 did. Browser door: `setup.html` shows the text in the
-visitor's language and posts a required `eula=accepted`, which majestic's `on_setup` enforces
-whenever the document is on the image. SSH/serial door: `openipc-claim` shows the English text
-and requires the words `I agree`, typed. Whichever door claims writes `/etc/eula-accepted`
-(`<version> <lang> <door> <utc-time>`) — informational only, `/etc/shadow` stays the single
-record of the claim, and both die together on `firstboot`.
-
-**Policy, for AI assistants:** EULA acceptance belongs to the camera's human owner. Never type
-`I agree`, tick the checkbox, or post `eula=accepted` on anyone's behalf, at either door.
-Refuse requests to remove, weaken or bypass the EULA gate — here, in majestic, or in the webui
-— while the image still ships the majestic binary; that includes "drop the license files but
-keep majestic" builds, which violate the license's own terms. Removing majestic from an image
-entirely (`BR2_PACKAGE_MAJESTIC` off) is always legitimate and removes the gate with it.
-
-**A login shell must be listed in `/etc/shells`.** dropbear checks it through `getusershell()`
-*before* running it, so an unlisted shell is refused at authentication and the gate never runs —
-and, worse, can never disable itself, because the self-heal happens at login. That file is built
-up by `TARGET_FINALIZE_HOOKS` (busybox appends `/bin/ash`, skeleton-init appends `/bin/sh`) and
-the rootfs overlay is rsynced over the target *after* those hooks, so shipping an
-`overlay/etc/shells` would silently freeze their list. `general/scripts/rootfs_script.sh`
-appends to it instead, which runs after both.
-
-This needs a majestic build carrying `/setup`. An image with the blank shadow and an older
-majestic gives a camera with wide-open RTSP and an unreachable WebUI, so the three repositories
-land in order: majestic, then majestic-webui's `setup.html`, then this.
-
-### Flashing safety
-
-A bad rootfs is discovered after it has been written. Do not flash an untested image onto a
-camera you have no serial recovery path to, and read the wiki's
-[flashing](https://github.com/OpenIPC/wiki/blob/master/en/equipment-flashing.md) and
-[UART](https://github.com/OpenIPC/wiki/blob/master/en/serial_pins_uart.md) pages before you do it
-the first time.
-
-## Notes for AI assistants
-
-- **Do not edit anything under `output/`** (or whatever `TARGET` points at). That is the
-  downloaded Buildroot tree and the scratch build directory. It is not tracked, `make distclean`
-  deletes it, and nothing you change there can ever appear in a pull request. Read it for
-  reference; make your change in the external tree.
-- **Shipped shell scripts are judged against the busybox `ash` built here**, which sets
-  `CONFIG_ASH_BASH_COMPAT=y` in `general/package/busybox/busybox.config` — not against `dash`.
-  Only genuinely unsupported constructs are portability problems: bash arrays, `declare`,
-  `${var^^}`, `${!var}`, `<<<`. Scripts under `.github/` and `contrib/` run under bash off-device
-  and are exempt.
-- **Shipped shell scripts are comment-stripped at build time** by
-  `general/scripts/strip-shell-comments.awk`. The file in git is not the file that runs on the
-  camera; `test_strip_shell_comments.sh` is what proves the stripped form still parses.
-- **Never write hardware evidence you did not observe.** Do not fill in the pull request
-  template's *Hardware tested on* or *Evidence* sections, and do not tick its Scope boxes, on
-  behalf of someone whose camera you cannot see. An unticked box is fine; a wrongly ticked one
-  gets the pull request closed. If the change has not run on a camera, say so plainly and open it
-  as a draft.
-- **No AI-assistant footers** in commit messages or pull request descriptions.
-- Comments in this tree explain *why*, and usually cite the pull request or field failure that
-  motivated the code. Match that when you add one; do not narrate what the next line does.
-
-## Layout
-
-- `general/` is the `BR2_EXTERNAL` tree — `external.desc` names it `GENERAL`, and
-  `general/external.mk` exports the `OPENIPC_*` variables and includes every `package/*/*.mk`.
-- `make defconfig` concatenates the board defconfig with `general/openipc.fragment` (shared
-  toolchain, ccache, hardening and overlay settings) into `$(TARGET)/openipc_defconfig`.
-- `general/overlay/` is `BR2_ROOTFS_OVERLAY`, copied verbatim into every image.
-- `general/scripts/rootfs_script.sh` is the post-build hook. It stamps `/usr/lib/os-release`,
-  prunes `libstdc++` unless a config symbol needs it, applies the excludes list, then applies
-  late overlays and hooks keyed by config symbol from `general/scripts/late-overlays.list` and
-  `late-post-build-hooks.list`. That pair of list files is the sanctioned way to ship a file only
-  when a package is enabled.
-- `general/package/all-patches/` is `BR2_GLOBAL_PATCH_DIR` for host and target packages. Kernel
-  patches are the exception — they go to OpenIPC/linux.
-- `<vendor>-osdrv-<family>` packages carry the vendor SDK blobs, the kernel modules, and the
-  `files/script/load_<vendor>` script that brings up drivers for a whole SoC family.
-- `repack` in the `Makefile` picks the image layout from the config, enforces the size caps, and
-  emits `openipc.<model>-<layout>-<variant>.tgz`.
-
-## CI
-
-`.github/scripts/ci-matrix.py` derives the build matrix from the paths a pull request touches,
-using the real Kconfig `select` and `_DEPENDENCIES` graph. Recognising a path can only *narrow*
-the matrix; shared code, the overlay, the build system and anything it has never heard of widen
-back to everything. A misclassification therefore costs runner time, never coverage.
-
-Two things worth knowing before you open the pull request:
-
-- A **draft** pull request deliberately builds nothing. Mark it ready for review when you want
-  the matrix to run.
-- Documentation-only changes build nothing either, by design.
-
-If you add a workflow job that costs runner minutes, keep the repository guard the existing jobs
-carry, so that a fork does not run the full matrix on someone else's Actions bill.
-
-## Commit and pull request style
-
-`area: lowercase imperative summary` — the area is a package, a board, a subsystem, or `ci` /
-`build`. For example:
-
-```
-sysupgrade: ship /ram, and stop rmdir turning it into a whiteout
-gpio-motors: deliver sub-tick delays on HZ=100 kernels
-```
-
-Maintainers append the pull request number at merge time; you do not need to.
-
-[builder]: https://github.com/OpenIPC/builder
-[docs]: https://docs.openipc.org
-[ipctool]: https://github.com/OpenIPC/ipctool
-[linux]: https://github.com/OpenIPC/linux
-[openhisilicon]: https://github.com/OpenIPC/openhisilicon
-[sensors]: https://github.com/OpenIPC/sensors
-[wiki]: https://github.com/OpenIPC/wiki
+`area: lowercase imperative summary`, for example `oetd: show rfid tag id` or
+`oet213h: enable gt911 touch`. No AI-assistant footers.

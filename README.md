@@ -1,5 +1,8 @@
 ![OpenIPC logo][logo]
 
+Local OET213H CV500 development: [platform and SDK guide](contrib/oet213h/README.md).
+Photobooth and Doorbell are separate sibling application repositories.
+
 ## Alternative open firmware for your IP camera
 _(based on Buildroot)_
 
