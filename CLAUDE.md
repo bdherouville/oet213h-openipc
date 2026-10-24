@@ -110,6 +110,21 @@ refuses to run if one changes. That lock is the build manifest, not ceremony: an
 input means updating its sha256 there in the same change. Tests:
 `cd contrib/oet213h && python3 -m unittest test_platform test_sdk test_cxx_support test_ram_admission`.
 
+### tools/oet-probe (L1 smoke tests: fb, tone, mic)
+
+The MPP audio calls live in `csrc/mpp_shim.c`, built against the CV500 SDK headers. Linking needs a copy of the
+board's `/opt/oet-camera`, which can be extracted from `build/oet213h-reference-rootfs.cpio`:
+
+```sh
+SDK=$PWD/output-oet213h-sdk-first/bin/arm-openipc-linux-gnueabi-gcc
+CC_armv7_unknown_linux_gnueabi=$SDK CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_LINKER=$SDK \
+OET_SDK_INCLUDE=$(ls -d $PWD/build/oet213h-*-platform/output/build/oet-s543-media-*/kernel/include/hi3516cv500 | head -1) \
+OET_MPP_LIBS=/path/to/extracted/opt/oet-camera \
+cargo build --release --target armv7-unknown-linux-gnueabi --manifest-path tools/oet-probe/Cargo.toml
+sudo install -m 0644 tools/oet-probe/target/armv7-unknown-linux-gnueabi/release/oet-probe /var/lib/tftpboot/
+tools/oet fetch oet-probe /run/oet-probe      # /tmp is noexec on the board
+```
+
 ### oetd (Rust)
 
 The Rust target is `armv7-unknown-linux-gnueabi` (glibc, soft-float ABI), already installed through

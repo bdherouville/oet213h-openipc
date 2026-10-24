@@ -52,17 +52,19 @@ class Admission(unittest.TestCase):
         with self.assertRaises(ValueError):
             ram.uimage(b'kernel', 'x' * 33)
 
-    def test_init_starts_network_but_no_storage_write_or_application(self):
+    def test_init_starts_network_and_media_but_no_storage_write_or_application(self):
         text = ram.INIT.read_text()
         import subprocess
         subprocess.run(['sh', '-n', str(ram.INIT)], check=True)
-        for token in ('insmod ', 'dropbear ', 'reboot', 'oet-ui ', 'oet-emmc ',
+        for token in ('dropbear ', 'reboot', 'oet-ui ', 'oet-emmc ',
                 'oet-usb ', 'devmem ', '/sys/class/gpio', 'mkfs', 'of=', 'mount /dev/mmc'):
             self.assertNotIn(token, text)
         # The eMMC is only ever read, for the U-Boot env.
         self.assertEqual(text.count('/dev/mmc'), 1)
         self.assertIn('dd if=/dev/mmcblk0 bs=64k skip=8 count=1', text)
         self.assertIn('udhcpc -i eth0', text)
+        for step in ('/usr/sbin/oet-camera-start', '/usr/sbin/oet-video-start', 'insmod /lib/modules/oet_fb.ko', 'OET_MEDIA'):
+            self.assertIn(step, text)
         self.assertIn('OET_OS_RAM_ADMISSION_ONLY', text)
 
 

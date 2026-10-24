@@ -1,5 +1,5 @@
 #!/bin/sh
-# RAM console: network only. No block-storage writes, modules, media, GPIO or application startup.
+# RAM console: network and media modules. No block-storage writes, GPIO or application startup.
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 umask 077
 mount -t proc -o nosuid,nodev,noexec proc /proc || exec /bin/sh
@@ -16,6 +16,13 @@ mac=$(dd if=/dev/mmcblk0 bs=64k skip=8 count=1 2>/dev/null | tr '\0' '\n' |
 [ -n "$mac" ] && ip link set eth0 address "$mac"
 ip link set eth0 up && udhcpc -i eth0 -b >/dev/null 2>&1
 echo "OET_NET mac=$(cat /sys/class/net/eth0/address)"
+# Media stack for display, camera and audio, in the load order the rootfs scripts already proved.
+# A failure is reported and the console still starts.
+media=ok
+/usr/sbin/oet-camera-start || media="fail camera"
+[ "$media" = ok ] && { /usr/sbin/oet-video-start || media="fail video"; }
+[ "$media" = ok ] && { insmod /lib/modules/oet_fb.ko || media="fail fb"; }
+echo "OET_MEDIA $media"
 cat /etc/oet-release
 cat /proc/sys/kernel/random/boot_id
 while true; do

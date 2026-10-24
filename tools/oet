@@ -5,6 +5,7 @@
   oet log [-t SECS]                           listen to the console (boot); sends nothing
   oet push FILE DEST                          copy over SSH (cat > DEST works with busybox)
   oet reboot                                  reboot, does not wait
+  oet fetch NAME DEST                         board pulls NAME from the TFTP root (no sshd in the RAM image)
   oet boot FILE                               RAM-boot FILE from the TFTP server (reboots into U-Boot if needed)
 
 Settings: OET_SERIAL, OET_BAUD, OET_HOST_OPENIPC, OET_SSH_USER, OET_TFTP_SERVER (see CLAUDE.local.md).
@@ -120,6 +121,9 @@ def main(argv=None):
     s.add_argument("dest")
     sub.add_parser("reboot")
     sub.add_parser("boot").add_argument("file", help="file name inside the TFTP root")
+    fe = sub.add_parser("fetch")
+    fe.add_argument("name", help="file name inside the TFTP root")
+    fe.add_argument("dest")
     a = p.parse_args(argv)
 
     if a.action == "push":
@@ -140,6 +144,10 @@ def main(argv=None):
                 sys.stdout.write(port.read(port.in_waiting or 1).decode(errors="replace").replace("\r", ""))
                 sys.stdout.flush()
             return 0
+        if a.action == "fetch":
+            out, rc = run(port, f"tftp -g -r '{a.name}' -l '{a.dest}' {TFTP_SERVER} && chmod +x '{a.dest}'", 120)
+            print(out)
+            return rc
         if a.action == "boot":
             boot(port, a.file)
             return 0

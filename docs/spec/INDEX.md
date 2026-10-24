@@ -7,12 +7,12 @@ The only place that holds peripheral status. Status values and sourcing rules:
 
 | Peripheral | Kind | Bus / addr / GPIO | Linux interface | Driver | Status | oetd id | Source |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Display, 7" 600×1024 MIPI DSI | out | VO/hifb 0x11440000, MIPI-TX 0x11270000; rst_lcd GPIO25 (flag out-high) | `/dev/fb0` simplefb 256×153 (left by U-Boot); target `/dev/fb1` ARGB1555 | hifb + vo modules not loaded | driver-missing | `display` | measured E#display; vendor-firmware E#gpio-table, init.sh E#display |
+| Display, 7" 600×1024 MIPI DSI | out | VO/hifb 0x11440000, MIPI-TX 0x11270000; rst_lcd GPIO25 (flag out-high) | `/dev/fb1` 600×1024 ARGB1555, 2 frames | oet_fb.ko (loaded at boot) | enabled | `display` | measured [peripherals/display.md](peripherals/display.md); vendor-firmware E#gpio-table |
 | LCD backlight | out | ctr_lcd_backlight GPIO67 (flag out-high) | — | stock `DEV_LCD_BACKLIGHT_CTL` ioctl | unknown | `backlight` | vendor-firmware E#gpio-table, E#pwm |
 | Touch, Goodix GT911 | in | I²C3 0x120b3000 addr 0x5d; touch_int GPIO19 (in), touch_reset GPIO51 (out-high) | `/dev/input/event0` | goodix (polled) | detected | `touch` | measured E#touch; vendor-firmware E#gpio-table |
-| Camera, SmartSens SC2310 | in | I²C0 0x120b0000 addr 0x30; MIPI RX 0x113a0000 | MPP VI/ISP | ISP/VI/mipi_rx modules not loaded | driver-missing | `camera` | measured E#i2c (no ACK without MCLK); vendor-firmware oet-hwd/sensor_native_id.c:92 |
-| Speaker (amp on internal codec) | out | speak_switch GPIO50 (flag out-low, enable = 1); MPP AO dev 0 | `/sys/class/gpio/gpio50` + MPP AO | acodec/AO modules not loaded | driver-missing | `speaker` | vendor-firmware E#gpio-table, oet-hwd/speaker_gpio.h |
-| Microphone (internal codec) | in | SoC acodec, MPP AI dev 0 | MPP AI | acodec/AI modules not loaded | driver-missing | `mic` | vendor-firmware oet-hwd/audio_capture.c:82 |
+| Camera, SmartSens SC2310 | in | I²C0 0x120b0000 addr 0x30; MIPI RX 0x113a0000 | MPP VI/ISP; `/dev/isp_dev`, `/dev/vi` | open_isp/vi/mipi_rx + oet_isp_i2c loaded at boot; sensor mode table missing | driver-missing | `camera` | measured E#i2c (no ACK without MCLK); vendor-firmware oet-hwd/sensor_native_id.c:92 |
+| Speaker (amp on internal codec) | out | speak_switch GPIO50 (flag out-low, enable = 1); MPP AO dev 0 | `/sys/class/gpio/gpio50` + `/dev/acodec` + MPP AO | open_aio/acodec/ao (loaded at boot) | enabled | `speaker` | measured [peripherals/speaker.md](peripherals/speaker.md); vendor-firmware E#gpio-table |
+| Microphone (internal codec) | in | SoC acodec, MPP AI dev 0 | `/dev/acodec` + MPP AI | open_aio/acodec/ai (loaded at boot) | enabled | `mic` | measured [peripherals/mic.md](peripherals/mic.md) |
 | Card reader MCU (RFID) | in | UART4 0x120a4000, pinmux 0x111f0000/04 func 0x32; stock 19200 8N1 | `/dev/ttyAMA1` | pl011 | unknown | `rfid` | measured E#uart; vendor-firmware init.sh:99 E#uart |
 | Status LED (under screen) | out | driven by the card-reader MCU over UART4 | `/dev/ttyAMA1` | — | unknown | `status-led` | RE note s535 (stock run); not re-verified |
 | Buzzer | out | driven by the card-reader MCU (wgcard buzzer path) | `/dev/ttyAMA1` | — | unknown | `buzzer` | vendor-firmware E#wiegand-rs485 |

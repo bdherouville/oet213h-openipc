@@ -1,0 +1,13 @@
+[package]
+name = "oet-probe"
+version = "0.1.0"
+edition = "2021"
+description = "OET-213H L1 smoke tests: framebuffer, speaker, microphone"
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
