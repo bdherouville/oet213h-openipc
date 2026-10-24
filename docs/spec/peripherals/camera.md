@@ -10,7 +10,7 @@ Status: see [INDEX.md](../INDEX.md).
 | Control bus | I²C0 `0x120b0000`, 7-bit address 0x30, 16-bit register addresses | measured |
 | Data bus | MIPI CSI-2 RX dev 0, lane divide 2+2, lanes {0,2}, RAW12 | measured (`/proc/umap/mipi_rx`) |
 | Clock | 27 MHz, set by `open_sys_config sensors=sns0=sc2310_linear_1080p25_raw12_27m` | `/usr/sbin/oet-camera-start` |
-| Mode | linear 1080p, VTS 1351 (0x0547) for 25 fps at 27 MHz (line rate 33780/s); 24.98 fps measured (VI: 25, 0 lost) | spec [cleanroom/sc2310-capture.md](../cleanroom/sc2310-capture.md) §1; measured |
+| Mode | linear 1080p at **30 fps** like stock ("SC2310 1080P 30fps"), VTS 1125 at the measured line rate 33750/s; 30.000 fps measured (VI: 30, 0 lost). `OET_SC2310_FPS` and `OET_SC2310_LINE_RATE` override them | spec [cleanroom/sc2310-capture.md](../cleanroom/sc2310-capture.md) §1; measured |
 
 ## Linux interface
 
@@ -32,6 +32,20 @@ tools/oet run "cd /run; TMPDIR=/run /run/oet-probe camera"    # frame saved to /
 ```
 
 ## Evidence
+
+### 30 fps, 2026-10-25 (first probe run after a cold boot)
+
+Cold boot of `oet213h-ram-media.uImage` after a power cycle (boot_id `9128340f-69bd-4faa-856a-97a40e794316`, `OET_MEDIA ok`):
+
+```text
+OET_CAM ae_attr op=0 mode=1 compensation=56 exptime=30..1941778 again=1024..44224 dgain=1024..32640 ispdgain=1024..2048 antiflicker=0 hmax_ns_or_us=29629 line_rate=33750 vts=1125
+OET_CAM cadence frames=250 window_s=8.300 pts_fps=30.000 max_gap_us=33335 gaps_over_60ms=0
+OET_CAM sensor_read rc=0 320e=0x04 320f=0x65 vts=1125 3e00=0x00 3e01=0x56 3e02=0x30 expo_half_lines=1379 3e06=0x00 3e07=0x80 3e08=0x03 3e09=0x40
+OET_CAM vi_pipe_status rc=0x00000000 enable=1 int_cnt=263 fps=30 lost=0 vb_fail=0 size=1920x1080
+OET_SC2310_FPS crg_ok=1 sns0_sel=0xa sns0_mhz=27 vts=1125 expected_vts=1125 expo=1379 expo_max=2244 stretch=0 pts_fps=30.000 vi_fps=30 lost=0 pts_gaps=0 measured_line_rate=33750 vts_for_25fps=1349
+OET_CAM OK
+OET_PROBE_CAMERA width=1920 height=1080 bits=12 stride=2880 mean=697.8 min=248 max=4095 ae=sdk
+```
 
 ### Auto AE/AWB, 2026-10-25
 
@@ -90,7 +104,7 @@ coloured, wide-angle view of the room: a concrete-block wall and a pipe. The PNG
 
 ## Known limits
 
-- The measured line rate is 33750/s against 33780 in the spec (VTS 1350 would give exactly 25.00); `OET_SC2310_LINE_RATE` is the calibration knob.
+- The default line rate is the measured 33750/s, not the spec's 33780; `OET_SC2310_LINE_RATE` is the calibration knob.
 - AWB settles on 3205 K with a slight cool cast; the CCM count (4 versus 7) and the Bayer order (BGGR versus the spec's inferred RGGB) are switchable (`OET_AWB_CCM_TABLES`, `OET_BAYER`) but have not been compared yet. The bright
   light source on the left saturates.
 - The RAW12 pixel statistics assume LSB-first packing (`ponytail:` comment in `tools/oet-probe/src/main.rs`).

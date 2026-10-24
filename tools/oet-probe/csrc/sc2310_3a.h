@@ -93,8 +93,10 @@ int main(void)
 
 /* Calibration knobs. capture 1.4: if the clock and registers check out, the real line rate may be
  * about 31520 lines/s, not the library's 33780; that is a value to measure (the probe prints one). */
-static double sc2310_line_rate = 33780;
-static float sc2310_fps = 25;
+/* 33750 is the line rate measured on the board (2026-10-25, spec value 33780); OET_SC2310_LINE_RATE overrides it.
+ * 30 fps matches the stock firmware ("SC2310 1080P 30fps" in its boot log); OET_SC2310_FPS overrides it. */
+static double sc2310_line_rate = 33750;
+static float sc2310_fps = 30;
 static unsigned sc2310_vts_std = 1351, sc2310_vts_now = 1351;
 static unsigned sc2310_expo = 0x08c4, sc2310_again = 0x40, sc2310_dgain = 0x80;
 /* capture 1.2 says "line period 29 (inferred us)"; hi_ae_comm.h declares u32HmaxTimes in ns.
@@ -107,6 +109,8 @@ static void sc2310_3a_configure(void)
 {
     const char *rate = getenv("OET_SC2310_LINE_RATE");
     if (rate && atof(rate) > 1000) sc2310_line_rate = atof(rate);
+    const char *fps = getenv("OET_SC2310_FPS");
+    if (fps && atof(fps) > 0 && atof(fps) <= 30) sc2310_fps = atof(fps);
     sc2310_hmax_us = getenv("OET_AE_HMAX_US") != NULL;
     sc2310_vts_std = sc2310_vts_now = sc2310_vts(sc2310_line_rate, sc2310_fps);
 }

@@ -153,6 +153,8 @@ static struct { uint32_t addr, want, orig; int changed; } pads[] = {
     {0x114f0064, 0x672}, /* sensor 2 reset (inferred, §8) */
     {0x114f007c, 0x412}, /* I2C1 SCL */
     {0x114f0080, 0x512}, /* I2C1 SDA */
+    {0x111f0018, 0x501}, /* I2C2 pads, as the stock pin mux sets them (sensor2.md §8): sensor 2 may sit on I2C2 */
+    {0x111f001c, 0x501},
 };
 static uint32_t crg_orig, misc_orig;
 static int misc_changed;
@@ -430,7 +432,7 @@ static int isp_start(void)
     st_mem = 1;
     pub.stWndRect.u32Width = pub.stSnsSize.u32Width = 1920;
     pub.stWndRect.u32Height = pub.stSnsSize.u32Height = 1080;
-    pub.f32FrameRate = 25.0f;
+    pub.f32FrameRate = cam->raw10 ? 25.0f : sc2310_fps;
     pub.enBayer = bayer();
     pub.enWDRMode = WDR_MODE_NONE;
     printf("%s isp_bayer %d\n", cam->tag, pub.enBayer);
@@ -800,7 +802,13 @@ static int run(const struct cam *c)
             printf("%s sensor_id_retry after_ms=%u ok=%d\n", c->tag, ms, ok);
         }
         if (!ok) {
-            i2c_scan(i2c, c->tag);
+            /* Hypothesis: sensor 2 is on another bus than I2C1 (stock muxes i2c0, i2c2 and i2c3, not i2c1). */
+            for (int bus = 0; bus <= 2; ++bus) {
+                int fd = bus == c->bus ? i2c : i2c_open(bus);
+                printf("%s scan_bus=%d ", c->tag, bus);
+                if (fd >= 0) i2c_scan(fd, c->tag); else puts("open_failed");
+                if (fd >= 0 && fd != i2c) close(fd);
+            }
             goto out;
         }
     }

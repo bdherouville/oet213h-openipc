@@ -100,6 +100,11 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
      bit 7 of 0x12090000 (0x00100160→0x001001e0), plus the same clock, reset and MIPI steps → again no ACK at any address on I2C1, `wait idle timeout`.
 - **Status: blocked.** Spec §8 infers that the stock firmware itself never starts sensor 2 on this product. kmanuparse sets the sensor count from the
   product type, and QPTSV2R2B09 maps to single-sensor names, so stock uses `sns1=NULL`. No power rail or GPIO for sensor 2 appears anywhere in stock.
+  4. 2026-10-25, new hypothesis "sensor 2 is on another bus": the same setup, plus the I2C2 pads 0x111F0018/1C = 0x501, then a read-only scan of
+     buses 0, 1 and 2 → bus 0: only the SC2310 (0x30, 3107=0x23); bus 1: nothing (idle timeout, so likely no pull-ups); bus 2: nothing (`wait idle abort, RIS 0x611`,
+     so the bus is alive but nothing ACKs).
+- The user confirms that both cameras are physically wired on the unit (2026-10-25). The likeliest missing piece is sensor 2's power, which stock never enables.
+- The newer stock firmware QPTS-B2209.6.13 (Obsidian file drop) has an encrypted `uimage.bin` as well as an encrypted `program.bin`, so it cannot be read without reversing the update decryption.
 - **Observed on stock (2026-10-25, evidence E#stock-boot):** `Manuparse:OET-213H-WH DoubleSnsType is FALSE SensorNum 1`, `sensor0: sc2310`,
   `sensor1: NULL`, and I2C1 is not in the stock pin-mux list (`i2c0`, `i2c2` and `i2c3` only). The stock firmware never uses a second sensor on this unit.
 - To unblock (user): (a) open the unit and check whether a second sensor module is actually fitted and connected (the second LENS code may be an IR/light part, not a sensor);
