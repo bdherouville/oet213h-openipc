@@ -636,3 +636,157 @@ anywhere in the library.
   colour).
 - Register meanings in the sequence beyond reset, stream, HTS, VTS, exposure, gain and the two
   gain-dependent logic registers.
+
+## 9. Power and enable candidates (from dual-sensor profiles)
+
+Sources for this section, all read locally (no REA):
+
+| ID | Source | What it observed |
+| --- | --- | --- |
+| P1 | unit 2 `kgpio.ko` (sha256 `427afd5e…a363e`), `.data` symbols `gstGpio<PROFILE>` (1620 bytes, 135 slots of {gpio, flags, name}), decoded with `docs/spec/tools/decode_gpio.py` | every GPIO profile table |
+| P2 | unit 1 `kgpio.ko` (sha256 `de66ca27…48511`) | same decode; the QPTSV2R2B09 and QPTSV2R2B10 tables are byte-identical in output to P1 |
+| P3 | unit 2 `kgpio.ko` `.data` `gastProductPinTab` (0x38, 304 bytes) and `gastPeriphPin` (0x40e4, 208 bytes) | product id -> peripheral mask; mask bit -> mux routine |
+| P4 | unit 2 `kmanuparse.ko` `.rodata` `gastProductInfoTab` (0x2b0), `gastDoubleSnsBDTab` (0x7d0), `gastProductNameTab` (0x8a0) | product name -> product id -> profile; double-sensor names |
+| P5 | `config.bin` (sha256 `776c8ce5…703c`): `manuinfo.xml`, `.manuinfolog0`, `flashlog/dmesg.log` | this unit's product name and stock boot log |
+| P6 | `config.bin`: `device_cap.xml` (sha256 `9e223b31…720b`), `config_a.xml`, `default_cfg.xml` | video-input and binocular capability |
+| P7 | `libdriver.so` symbols `drv_PtsDoubleSnsLinkCreat` (vaddr 0xd175c), `drv_DoubleViLinkCreat` (0xd04fc); objdump call lists | what the dual-sensor paths call |
+| P8 | literal scan of `libdriver.so`, `libcommondrv.so`, `libsns_sc2310_sc2232.so` for 32-bit constants in 0x120D0000-0x120DFFFF (GPIO banks) and the pad blocks 0x111F/0x112F/0x114F | raw GPIO or pad addresses in userland |
+| P9 | `sys_config.ko` `.modinfo` | module parameters |
+
+Flag meanings in the GPIO tables: 0 = output low, 1 = input, 2 = output high, 0xFFFFFFFF = not
+configured (P1). The GPIO number is bank x 8 + bit (GPIOb_n).
+
+### 9.1 This unit's product, and which profiles are dual (P4, P5)
+
+- **Observed:** `manuinfo.xml` and `.manuinfolog0` give `PROTOTYPE_NAME:OET-213H-WH` (an earlier
+  factory record on the same partition reads `ET-B31H-M@B`). The stock boot log in
+  `flashlog/dmesg.log` prints `Manuparse:OET-213H-WH DoubleSnsType is FALSE SensorNum 1`. This
+  resolves the first UNKNOWN above.
+- `OET-213H-WH`, `OET-213H-NB-WH`, `ET-B31H-M@`, `ET-B31H-M-WH`, `ET-B31H-WH`, `DET-231H-M-WH`
+  and `DET-B31F-M-WH@` all map to product id 11 = `qptsv2r2b09`. None is in
+  `gastDoubleSnsBDTab`. (Section 8.1 listed only four of these names; the list here is complete
+  for this kmanuparse build.)
+- Dual-sensor names (`gastDoubleSnsBDTab`, all with count 2) and their profiles:
+
+| Profile | Product id | Double-sensor names |
+| --- | --- | --- |
+| QPTSV2R2B10 | 9 | `ET-S51H@`, `OET-515H-WH` |
+| DIPCV1R2B51 | 8 | `D20@` |
+| DIPCV1R2B51_1 | 10 | `D21@` |
+| QPTSV2R3B02 | 13 | `ET-S32L@`, `OET-523L-WH`, `OET-523L-NB-WH`, `QET-5301L-WH@`, `ACS-UAR352L-W-WH` |
+
+Every name that maps to ids 8, 9, 10 and 13 is in the double table, and no name for any other id
+is. Dual-ness is therefore a property of the profile (inferred). Single profiles: QPTSV2R2B09,
+QPTSV2R3B01_03 (id 12), QPTSV2R3B03 (id 14, no GPIO table of its own in kgpio), QIPCV1R2B31, QIPCV5R6B01,
+QIPCV6R3B01, DFDMV1R1B03.
+
+### 9.2 GPIO tables of the dual profiles against QPTSV2R2B09 (P1)
+
+QPTSV2R2B09 (23 entries): alarm_in1 4 (in), alarm_in2 5 (in), alarm_out 6 (low), rs485_en0 48
+(low), mcu rst 39 (high), wifi_pwr_en 18 (high), alarm_button 64 (in), door_contact 29 (in),
+button_open 38 (in), elec_lock 3 (low), ble reset 26 (high), ble status 27 (in), ble mode 28
+(high), wiegand_in1_bit0 47 (in), wiegand_in1_bit1 46 (in), wiegand_out_bit0 65 (high),
+wiegand_out_bit1 68 (high), touch_reset 51 (high), touch_int 19 (in), rst_lcd 25 (high),
+ctr_lcd_backlight 67 (high), speak_switch 50 (low), usb hub power 87 (high).
+
+GPIOs whose label exists only in a dual profile, or whose number is unused in B09:
+
+| GPIO | Flags | Label | Profile(s) | Same GPIO in B09 |
+| --- | --- | --- | --- | --- |
+| 90 (GPIO11_2) | high | power_5v_en | QPTSV2R2B10 | unused |
+| 90 (GPIO11_2) | high | usb hub power | DIPCV1R2B51, DIPCV1R2B51_1 | unused |
+| 89 (GPIO11_1) | high | power_5v_en | QPTSV2R3B02 | unused |
+| 3 (GPIO0_3) | high | power_12v_en | QPTSV2R3B02 | **elec_lock** |
+| 6 (GPIO0_6) | low | switch_pass2 | QPTSV2R3B02 | **alarm_out** |
+| 67 (GPIO8_3) | low / not configured | elec_lock, switch_pass1 | B10, B51, B51_1, R3B02 | **ctr_lcd_backlight** |
+| 88 (GPIO11_0) | in / high | wgcard_tamp / usb hub rst | B10, B51, B51_1 / R3B02 | unused |
+| 91 (GPIO11_3) | high | wgcard_buzzer_out / 4g reset | B10, B51, B51_1 / R3B02 | unused |
+| 24, 25 (GPIO3_0, 3_1) | high | wgcard_error_out, wgcard_ok_out | B10, B51, B51_1 | 25 = **rst_lcd** |
+| 8, 10, 11 / 9 | high | run_led_red, active_led, run_led_green / wgcard_buzzer_out | R3B02 | unused |
+| 68 (GPIO8_4) | high | rst mcu motorborad | R3B02 | **wiegand_out_bit1** |
+
+**No profile, dual or single, holds a GPIO whose label names a sensor, camera, IR camera,
+PWDN, LDO or VDD.** The only power labels anywhere in kgpio are power_5v_en, power_12v_en,
+id_power_en, wifi_pwr_en, sd power ctrl, usb hub power and old ENC usb hub power (P1, plus the
+kgpio string table). The IR-related labels (IrcutA/B, PIrcut*, Iris*) occur only in the QIPC
+profiles and are IR-cut filter and iris drives, not a second camera.
+
+For comparison, the single profile QPTSV2R3B01_03 adds to the B09 layout: power_5v_en 87 (high;
+B09 calls the same GPIO "usb hub power"), power_12v_en 89 (low), id_power_en 86 (low), old ENC
+usb hub power 15 (high), switch_pass1 3 (low; B09 elec_lock), switch_pass2 6 (low; B09
+alarm_out), and run LEDs 8/9/10. DFDMV1R1B03 adds power_5v_en 15 (high).
+
+### 9.3 Per-product code paths for sensor 2 (P3, P7, P8, P9)
+
+- **kgpio:** the only per-product input is the peripheral mask (P3). Bit map: 0 i2c0, 1 i2c1,
+  2 i2c2, 3 i2c3, 9-12 uart1-4, 13 spi0, 14 spi1, 16 pwm0, 17 pwm1, 18 i2s0, 19 vi_mipi_rx,
+  20 sensor_cfg, 21 bt656, 22 mipi_tx, 23 adc0, 24 adc1. Masks: B09 and R3B01 0x5B5E0D; dual
+  B10, B51, B51_1 0x5B4E0D (B09 minus uart4); dual R3B02 and single R3B03 0xDB5E0D (B09 plus adc0).
+  **No dual mask sets the I2C1 bit**, and sensor_cfg_mux (bit 20) is the same for all of them.
+  kgpio therefore does nothing extra for a second sensor on any product.
+- **sys_config:** parameters are `chip`, `sensors`, `g_cmos_yuv_flag`, `g_online_flag` only
+  (P9). There is no product input; sensor 2 handling depends only on `sns1` (sections 3, 8.2).
+- **libdriver:** `drv_PtsDoubleSnsLinkCreat` and `drv_DoubleViLinkCreat` call only
+  System_linkCreate, System_SetViNum, VI/VPSS mode and bind helpers, channel and scale queries,
+  memset and logging (P7). No GPIO, ioctl or register write. libdriver's GPIO access goes
+  through `/dev/gpioDev` by table slot, and no slot carries a sensor label (P1).
+- **Literal scan (P8):** no GPIO-bank or pad-block address appears as a constant in libdriver,
+  libcommondrv or the dual sensor library.
+- **Result:** no stock code path, for any product, drives a power enable, PWDN or regulator for
+  sensor 2. On the dual products sensor 2 power is not software-switched (inferred: it shares
+  the sensor board's always-on rail, as sensor 0 does).
+
+### 9.4 Config files (P6)
+
+- `device_cap.xml`, `<ACS>`: `<DoubleEye>0</DoubleEye>`, commented "是否支持红外双目" (supports
+  infrared binocular). `<LivenessGrade>0,1,2</LivenessGrade>` is present, so liveness grading is
+  offered without a binocular camera (inferred: single-camera liveness).
+- `device_cap.xml` `<VinMode>` lists 1080p60/50/30/25 only; `config_a.xml` `<VideoInStream>`
+  has `Channel0` only (three streams). No second video input channel exists in the config.
+- `config_a.xml` `<FaceLivingAnalysis>` has `Enable 0`. The `Sensor0`/`Sensor1`/`Sensor2`
+  blocks in `config_a.xml` are temperature/humidity sensor slots, not video.
+- `default_cfg.xml` holds no binocular, IR-camera or second-channel entry.
+
+The config of this unit describes a single-camera device. It does not name a device or channel
+for a second camera.
+
+### 9.5 Is the B09 board a dual design?
+
+No (inferred from P1). The four dual profiles share one pinout among themselves: alarm_button
+53, door_contact 22, button_open 23, elec_lock 67, BLE 64/65/66, Wiegand in 28/29, Wiegand out
+26/27, touch_reset 52, rst_lcd 50, backlight 51. B09 uses a different pinout, and the same
+numbers carry other functions there (64 alarm_button, 26-29 BLE and door contact, 67 backlight,
+50 speak_switch, 51 touch_reset). B09 matches the single profile QPTSV2R3B01_03 in every entry
+except the lock/switch outputs and the power lines, and is close to DFDMV1R1B03. The dual
+profiles' extra GPIOs therefore do not transfer to this board by position. Only GPIOs that B09
+leaves unused (86, 88, 89, 90, 91, 15) are safe to probe, and their B09 function is UNKNOWN.
+
+### 9.6 Ranked candidates
+
+All candidates are inferred; none is named for a sensor in any artifact. "Safe test" means:
+configure the GPIO, then scan I2C1 for 0x30 with the section 3 / 8 settings already applied,
+then restore the GPIO to input.
+
+| Rank | Candidate | Value to try | Why | Safe test and risk |
+| --- | --- | --- | --- | --- |
+| 1 | Not a GPIO: confirm the I2C1 pads electrically | n/a | No stock path for any product switches sensor 2 power (9.3). An idle-low I2C1 means the pull-ups are missing, which on a sensor-board-powered bus means the rail is off or the bus is not routed to I2C1 | Read 0x114F007C / 0x114F0080 back, measure SCL/SDA at the sensor connector with a meter. No risk |
+| 2 | GPIO 90 (GPIO11_2) | output high | power_5v_en on QPTSV2R2B10 (the OET-515H dual product); usb hub power on DIPC B51 | Unused in B09, no collision. Risk: unknown load on this board |
+| 3 | GPIO 89 (GPIO11_1) | output high | power_5v_en on QPTSV2R3B02 (dual) | Unused in B09. **Risk:** on QPTSV2R3B01_03, the closest relative of B09, GPIO 89 is power_12v_en, default low. High may switch a 12 V output to an external lock or relay. Test with nothing on the 12 V terminals |
+| 4 | GPIO 87 (GPIO10_7) | already output high | B09 "usb hub power"; power_5v_en on QPTSV2R3B01_03 | Verify only that it reads high on OpenIPC. Do not drive low (USB hub, and possibly the 5 V rail) |
+| 5 | GPIO 15 (GPIO1_7) | output high | power_5v_en on DFDMV1R1B03, old ENC usb hub power on R3B01_03 | Unused in B09, no collision |
+| 6 | GPIO 86 (GPIO10_6) | output high | id_power_en on QPTSV2R3B01_03 (ID card reader power) | Unused in B09; low prior for a sensor |
+| — | PMC 0x12090000 bit 7 | already set by kgpio | runs for every product (8.3) | Not a sensor-2 lever |
+
+**Do not drive (collision with a B09 function):** GPIO 3 (B09 elec_lock; power_12v_en on
+R3B02, switch_pass1 on R3B01_03): driving it high opens the lock. GPIO 6 (B09 alarm_out; relay).
+GPIO 67 (B09 backlight; elec_lock on the dual boards). GPIO 64, 65, 68, 46, 47 (B09 alarm_button
+and Wiegand). GPIO 26, 27, 28, 29 (B09 BLE and door contact). GPIO 25 (B09 rst_lcd). GPIO 88
+and 91 are unused in B09 but are Wiegand-card and reset lines on the dual boards; low priority,
+no known collision.
+
+### 9.7 Remaining UNKNOWN
+
+- Whether sensor 2's SCL/SDA reach the I2C1 pads on this board at all, or a different pad pair.
+- The B09 function, if any, of GPIOs 15, 86, 88, 89, 90, 91.
+- Whether a powered SC2232 is fitted: no stock code on this unit ever powers, clocks or
+  addresses it (8.1, 9.1), and its config declares no second camera (9.4).
