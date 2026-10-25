@@ -49,6 +49,15 @@ class Admission(unittest.TestCase):
         with self.assertRaises(ValueError):  # already present: duplicate member
             ram.rewrite(data, b'new init', {'lib/module': (b'x', 0o755)})
 
+    def test_removed_member_is_dropped_and_changes_release(self):
+        data = self.fixture()
+        plain = ram.rewrite(data, b'new init')
+        changed, release, _ = ram.rewrite(data, b'new init', removed=('lib/module',))
+        self.assertEqual([r[0] for r in ram.records(changed)[0]], ['init', 'etc/oet-release'])
+        self.assertNotEqual(release, plain[1])
+        with self.assertRaises(ValueError):  # absent member
+            ram.rewrite(data, b'new init', removed=('usr/bin/oet-web',))
+
     def test_malformed_traversal_duplicate_and_hardlink_delta_refused(self):
         for data in (b'bad', self.fixture()[:-3], entry('../init') + entry('TRAILER!!!'),
                 entry('init') + entry('init') + entry('TRAILER!!!'),
@@ -66,7 +75,7 @@ class Admission(unittest.TestCase):
         with self.assertRaises(ValueError):
             ram.uimage(b'kernel', 'x' * 33)
         with self.assertRaises(ValueError):
-            ram.uimage(bytes(0x82000000 - 0x80008000), 'admission')
+            ram.uimage(bytes((16 << 20) - 63), 'admission')
 
     def test_init_starts_network_and_media_but_no_storage_write_or_application(self):
         text = ram.INIT.read_text()

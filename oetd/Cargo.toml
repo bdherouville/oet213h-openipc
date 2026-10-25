@@ -5,6 +5,8 @@ edition = "2021"
 description = "OET-213H platform daemon: device state on a socket and on the screen"
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = true
 strip = true
+codegen-units = 1
+panic = "abort"

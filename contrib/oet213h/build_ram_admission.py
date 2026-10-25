@@ -73,15 +73,26 @@ def member(name, content, mode):
     return raw + content + bytes(-len(content) % 4)
 
 
-def rewrite(data, init, added=None):
-    """Replace init/release; append `added` ({name: (content, mode)}) as new regular files."""
+# L3 app binaries the platform never runs; dropped to stay under U-Boot's 16 MiB bootm limit.
+REMOVED = ('usr/bin/oet-web',)
+
+
+def rewrite(data, init, added=None, removed=()):
+    """Replace init/release; append `added` ({name: (content, mode)}) as new regular files;
+    drop the regular files named in `removed`."""
     added = added or {}
     rows, trailer = records(data)
     extra = b''.join(name.encode() + b'\0' + content for name, (content, _) in sorted(added.items()))
+    extra += b''.join(b'-' + name.encode() + b'\0' for name in sorted(removed))
     release = hashlib.sha256(b'OET-OS-RAM-ADMISSION-v1\0' + data + init + extra).hexdigest()[:20]
     changes = {'init': init, 'etc/oet-release': (release + '\n').encode()}
-    result, changed = bytearray(), []
+    result, changed, dropped = bytearray(), [], []
     for name, raw, pos, size, mode, links in rows:
+        if name in removed:
+            if not stat.S_ISREG(mode) or links != 1:
+                raise ValueError('Removed member must be a regular single-link file')
+            dropped.append(name)
+            continue
         if name not in changes:
             result.extend(raw)
             continue
@@ -93,22 +104,22 @@ def rewrite(data, init, added=None):
         result.extend(content)
         result.extend(bytes(-len(content) % 4))
         changed.append(name)
-    if set(changed) != set(changes):
+    if set(changed) != set(changes) or set(dropped) != set(removed):
         raise ValueError('Missing delta members')
     for name, (content, mode) in sorted(added.items()):
         result.extend(member(name, content, stat.S_IFREG | mode))
     result.extend(trailer)
     after, tail = records(bytes(result))
-    if tail != trailer or [r[0] for r in rows] + sorted(added) != [r[0] for r in after]:
+    if tail != trailer or [r[0] for r in rows if r[0] not in removed] + sorted(added) != [r[0] for r in after]:
         raise ValueError('CPIO structure changed')
-    if any(a[1] != b[1] for a, b in zip(rows, after) if a[0] not in changes):
+    if any(a[1] != b[1] for a, b in zip([r for r in rows if r[0] not in removed], after) if a[0] not in changes):
         raise ValueError('Unrelated member changed')
     return bytes(result), release, len(rows)
 
 
 def uimage(payload, name):
-    # bootm copies the payload from the TFTP buffer (0x82000000) to 0x80008000: it must fit below it.
-    if len(payload) + 64 > 0x82000000 - 0x80008000 or len(name.encode('ascii')) > 32:
+    # Stock U-Boot refuses more: "Image too large: increase CONFIG_SYS_BOOTM_LEN" at 16809128 bytes (2026-10-25).
+    if len(payload) + 64 > 16 << 20 or len(name.encode('ascii')) > 32:
         raise ValueError('Image extent/name refused')
     h = struct.pack('>7I4B32s', 0x27051956, 0, EPOCH, len(payload),
                     0x80008000, 0x80008000, zlib.crc32(payload), 5, 2, 2, 0, name.encode())
@@ -134,10 +145,11 @@ def build(reference, output, execute=False, platform=None):
         raise ValueError('Unexpected platform initramfs config')
     oetd = files.regular(platform / 'output/target/usr/sbin/oetd')
     data, release, count = rewrite(reference.read_bytes(), INIT.read_bytes(),
-                                   {'usr/sbin/oetd': (oetd.read_bytes(), 0o755)})
+                                   {'usr/sbin/oetd': (oetd.read_bytes(), 0o755)}, REMOVED)
     report = {'status': 'offline_plan_no_device', 'reference_sha256': REFERENCE_SHA,
         'dtb_sha256': DTB_SHA, 'release': release, 'preserved_entries': count,
-        'changed_payloads': ['init', 'etc/oet-release', 'usr/sbin/oetd'], 'device_accessed': False,
+        'changed_payloads': ['init', 'etc/oet-release', 'usr/sbin/oetd'], 'removed_payloads': list(REMOVED),
+        'device_accessed': False,
         'applications_activated': False, 'storage_automount': False,
         'source_closure_complete': False, 'boot_qualified': False,
         'builder_sha256': files.digest(Path(__file__)), 'init_sha256': files.digest(INIT),
