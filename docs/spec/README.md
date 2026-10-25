@@ -60,5 +60,4 @@ Stock U-Boot boots `mmc read 0 82000000 8800 8000`, i.e. the `kernel` partition,
 ## oetd API
 
 The local socket `/run/oetd.sock` carries JSON lines. Commands: `describe`, `get <id>`,
-`set <id> <value>`, `subscribe`. Peripheral ids are the `oetd id` column of INDEX.md.
-*Not implemented yet.*
+`set <id> <value>`, `subscribe`. Peripheral ids are the `oetd id` column of INDEX.md. Custom screen layouts and the web editor (spec, not implemented): [oetd-ui.md](oetd-ui.md).

@@ -175,3 +175,8 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
   or (b) boot this unit's stock firmware once and read `/proc/driver/productname` (expect qptsv2r2b09) and `/proc/driver/sensortype` (expect sc2310).
   If a module is fitted, find its power enable on the PCB (the I2C1 lines stay idle-timeout, which fits an unpowered sensor with no pull-ups).
 
+
+## oetd UI persistence: where may `ui save` write?
+- Symptom / need: the custom-layout spec ([oetd-ui.md](oetd-ui.md) §5) loads `ui.conf` read-only from `oet-data` or a USB stick. Saving from the web editor needs a writable store.
+- Options: A. `oet-data/oetd/` (remount `rw` only during a save, which writes the stock partition), B. a USB stick, C. RAM only.
+- Next idea / who can answer: the user. Until they answer, only B and C are implemented.
