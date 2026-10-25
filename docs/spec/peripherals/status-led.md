@@ -18,7 +18,7 @@ The framing is the reader's: `FF cmd len data… sum`, where sum is the sum of t
 | `FF F1 01 01 F3` | LED red |
 | `FF F1 01 02 F4` | LED green |
 
-The MCU sends no reply to these frames. An earlier RE run noted that the LED goes back to blue by itself; that is not re-verified here.
+The MCU sends no reply to these frames. **The default colour is blue** (observed by the user, 2026-10-25). An earlier RE run noted that the LED goes back to blue by itself after a command; the time it takes has not been measured.
 Other `F1` values and other colours have not been tested.
 
 ## Smoke test
