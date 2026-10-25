@@ -1,6 +1,6 @@
 # oetd UI v1: custom screen layouts and an on-device editor
 
-Layer L2. Status: **spec v1**, 2026-10-25, not implemented. This page is the contract for the implementation and its tests.
+Layer L2. Status: **spec v1**, 2026-10-25. Step 1 is implemented (see "Evidence"). This page is the contract for the implementation and its tests.
 
 ## Scope of v1
 
@@ -87,7 +87,7 @@ image  x=10 y=610 name=logo
 | --- | --- | --- | --- |
 | `screen` | — | `bg` (#080a0e) | the background outside the video. At most one, before any other widget |
 | `video` | `x y`, or `video none` | — | the camera band, 338×600 fixed in v1. `none` hides the band, but the camera pipeline keeps running |
-| `tile` | `id x y w h` | `title` (the peripheral name), `tap` | today's tile: the title, the published tile text, and the green "recent" highlight for 3 s after a change |
+| `tile` | `id x y w h` | `title` (the peripheral name), `tap` | today's tile: the title, the published tile text, and the green "recent" highlight for 1.5 s after a change |
 | `value` | `id field x y w h` | `size` (2), `color` (#ffffff), `align` (left) | one top-level scalar field of `get <id>`, as text. `-` when the field is absent |
 | `label` | `text x y w h` | `size` (2), `color` (#ffffff), `align` (left) | static text |
 | `button` | `text tap x y w h` | `size` (2), `color` (#ffffff), `bg` (#1a1e28), `border` (#343a48) | a tappable label in a rounded box. It flashes the highlight colour for 150 ms when tapped |
@@ -229,3 +229,46 @@ Every `ui` change is published like a state change (`OETD ui {"source":…,"save
 4. httpd, CGI, editor; test 6. Board: test 7.
 
 Each step is one commit, with the evidence in this page.
+
+## Evidence
+
+### Step 1: engine (commit 3965170d), 2026-10-25
+
+Host: `cargo test --manifest-path oetd/Cargo.toml` passes 28 of 28.
+- `ui::tests::builtin_draws_the_same_pixels_as_the_old_painter`: `default.ui` gives the same framebuffer as the removed static painter, for 3 sets of tile texts.
+- `ui::tests::builtin_taps_match_the_old_tiles`: the tap zones are the same on a grid of points across the whole screen.
+- `layout::tests::samples_in_tests_ui`: 5 `ok/` and 31 `bad/` samples, each with its expected line number.
+
+ARM binary: 540,160 B (it was 515,544 B).
+
+Board: RAM image `oet213h-ram-oetd.uImage`, boot `90053860`. oetd was replaced while running (SIGTERM, then the new binary from `/run`), so this is **not a fresh boot**.
+The image rebuild and cold-boot check come with step 2.
+- Socket:
+  - `set camera antiflicker cycle` ×3 → 60, off, 50;
+  - `set lights cycle` ×4 → back to off;
+  - `set backlight off 99` → `{"ok":false,"error":"off 99: expected 1-60 seconds"}`;
+  - `set backlight off 2` → `{"ok":true}` at once, then `OETD backlight {"on":true}` 2 s later.
+- Taps, with the user at the screen ("l'écran est identique et tout réagit"), console filtered on the tile ids:
+
+```text
+OETD touch {"down":true,"x":71,"y":67}
+OETD camera {…"antiflicker":60}
+OETD touch {"down":true,"x":71,"y":57}
+OETD camera {…"antiflicker":0}
+OETD touch {"down":true,"x":516,"y":202}
+OETD buzzer {"last_beep":1792963878}
+OETD touch {"down":true,"x":71,"y":283}          <- rfid tile, no tap: nothing
+OETD touch {"down":true,"x":526,"y":57}
+OETD status-led {"color":"blue"}
+OETD touch {"down":true,"x":559,"y":288}
+OETD speaker {"amp":true,"volume_db":0,"level":5656}
+OETD touch {"down":true,"x":532,"y":411}
+OETD lights {"white":1,"ir":1}
+OETD touch {"down":true,"x":551,"y":522}
+OETD backlight {"on":false}
+OETD touch {"down":true,"x":541,"y":525}
+OETD backlight {"on":true}
+OETD touch {"down":true,"x":204,"y":966}         <- temp row, no tap: nothing
+```
+
+Not covered on the board: the `display` tile (no touch landed in its zone). Its zone is covered by the host tap-zone test.
