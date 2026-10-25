@@ -39,7 +39,13 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
 - Next: load the IR module from RAM and press a remote, or check the PCB.
 
 ## button-open: what level does GPIO38 read when the exit button is pressed?
-- Next: export GPIO38 as input, read idle and pressed.
+- Tried:
+  1. 2026-10-25, RAM boot a6a8456d: GPIO38 exported as input, polled every 100 ms for 90 s. It read `0` throughout while the user pressed "the button" 3 times. No change.
+  2. Same boot: data registers (offset 0x3FC) of all 12 GPIO banks 0x120D0000–0x120DB000 polled every ~200 ms for 90 s, while the user pressed again and also touched the screen.
+     Only bank 2 bit 3 (GPIO19 = touch_int) changed, `0x39 ↔ 0x31`, 18 times. Idle snapshot:
+     `0x01 0xFE 0x39 0xDF 0xB0 0xCC 0x38 0x00 0x08 0x00 0xC0 0x00`. Nothing changed for the button.
+- So the button the user pressed is on no SoC GPIO in GPIO mode. Either its pad is not muxed to GPIO in our image, or it is another part: a terminal-block
+  "exit" input that needs bridging, or a tamper switch read by an MCU. Open: which physical button was pressed.
 
 ## button-alarm: what level does GPIO64 read when pressed, and is it the physical pushbutton near the 5-pin connector?
 - Next: export GPIO64 as input, read idle and pressed.
