@@ -123,7 +123,13 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
      Next hypothesis: sensor 2 stays in reset or gets no MCLK (a sensor in reset or without a clock does not ACK on I2C). Not yet measured: its reset and MCLK, and the I2C1 lines at the FPC.
 - Stock DTB and U-Boot analysed (2026-10-25, this unit's eMMC dumps): the appended DTB is the generic HiSilicon demo tree; i2c@120b1000 is `okay` with no children;
   there are no sensor, regulator, pinctrl or gpio-hog nodes. U-Boot never writes 0x114F0060–0x80, CRG+0xF0 or I2C1. Its env has no sensor variable. Nothing new for sensor 2.
-  An untested idea: set SCL pad 0x114F007C to 0x512 (internal pull-up, as SDA). If the idle timeout turns into a NACK, external pull-ups are missing.
+  7. 2026-10-25, fresh RAM boot. Before the test the pads read 0x114F007C=0x400 and 0x80=0x500. Setup: sensor 2 clock on and reset released (CRG 0x120100F0=0xA69,
+     0x114F0064=0x672), then `i2ctransfer -y 1 w2@0x30 0x31 0x07 r1` (and the same at 0x32):
+     - SCL=0x412, SDA=0x512 (as before): `Input/output error`, `wait idle timeout, RIS: 0x10, SR: 0xa0000`.
+     - SCL=0x512, SDA=0x512 (internal pull-up on SCL as well): `Input/output error`, `wait idle abort!, RIS: 0x611`, the same signature as the live but empty I2C2.
+       Then `i2cdetect -y -r 1`: no address answers (117× `wait rx no empty timeout, RIS: 0x610`). All pads and the CRG were restored afterwards.
+     So I2C1's SCL has no external pull-up. With the internal pull-up the bus works, but nothing ACKs. Either I2C1 is not routed to sensor 2,
+     or sensor 2's I/O rail (DOVDD, which normally feeds the pull-ups) is off. U3/U6 give only AVDD at 2.8 V; DOVDD 1.8 V was not measured.
 - **Status: blocked.** Spec §8 infers that the stock firmware itself never starts sensor 2 on this product. kmanuparse sets the sensor count from the
   product type, and QPTSV2R2B09 maps to single-sensor names, so stock uses `sns1=NULL`. No power rail or GPIO for sensor 2 appears anywhere in stock.
   4. 2026-10-25, new hypothesis "sensor 2 is on another bus": the same setup, plus the I2C2 pads 0x111F0018/1C = 0x501, then a read-only scan of
