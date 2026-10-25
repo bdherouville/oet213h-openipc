@@ -54,12 +54,12 @@ EG_Room_IP.xml  GUIFile  LangFlagEn  Log  PassRecord  TimeTemplate  ValidationTe
 
 - Kind: state
 - `get`: `{"data": {"mounted": false, "fs": "ext4", "size_bytes": …, "used_bytes": …}}`
-- `set`: none. oetd never writes the eMMC. Write access to `oet-data` is a separate decision (see Known limits).
+- `set`: none. oetd writes only its device configuration directory `oet-data/oetd/`, through the write sequence of [oetd-ui.md](../oetd-ui.md) §1 (user decision 2026-10-25: device config on `oet-data`, so it survives firmware upgrades).
 - Screen tile: none (shown only as a line in a diagnostics view)
 
 ## Known limits
 
-- **`oet-data` is the stock `data` partition, and it still holds the stock application's data** (`PassRecord`, `Log`, templates). Writing to it, or
-  formatting it, destroys that data. Ask the user before any write. The CLAUDE.md flash rule (`mmc write`, `dd of=/dev/mmcblk*`) applies.
-- Mount it read-only with `noload`: a plain `ro` mount of ext4 can still replay the journal, which writes.
+- **`oet-data` is the stock `data` partition, and it still holds the stock application's data** (`PassRecord`, `Log`, templates). Formatting it, or writing
+  outside `oetd/`, destroys that data. During development, ask the user before any write, including the first oetd save. The CLAUDE.md flash rule (`mmc write`, `dd of=/dev/mmcblk*`) applies.
+- Mount it read-only: a plain `ro` mount replays the ext4 journal when the superblock has `RECOVER` set, which writes. oetd checks the superblock first and uses `noload` in that case ([oetd-ui.md](../oetd-ui.md) §1).
 - Write speed and wear were not measured.
