@@ -32,7 +32,7 @@ The only place that holds peripheral status. Status values and sourcing rules:
 | Ethernet, PHY id 0x001cc816 | in/out | FEMAC 0x10010000, MDIO 0x10011100 addr 0, RMII 100M | `eth0`, factory MAC from the U-Boot env, DHCP at boot | hisi-femac | enabled | `network` | measured E#network, [peripherals/network.md](peripherals/network.md) |
 | USB host + Cypress hub | in | xHCI 0x100e0000 irq 29; hub 04b4:6570 (4 ports); usb hub power GPIO87 | `/dev/sd*` when a stick is plugged | xhci-hcd, usb-storage | detected | `usb` | measured E#usb; vendor-firmware E#gpio-table |
 | eMMC, 004GA0 3.69 GiB | in/out | HIMCI 0x10100000 | `/dev/mmcblk0`, p1 `oet-data` @ 724.5 MiB | himci | detected | `storage` | measured E#emmc |
-| SD card slot | in/out | HIMCI 0x100f0000 (mmc1) | `/dev/mmcblk1` when a card is inserted | himci | detected | `sd` | measured E#emmc |
+| SD card slot | in/out | HIMCI 0x100f0000 (mmc1); **connector not fitted** on this unit, out of scope (external storage is USB only) | — | himci | detected | `sd` | measured E#emmc; user 2026-10-25 "le connecteur de carte sd n'est pas soudé" |
 | RTC | in | 0x12080000, CR2032 | `/dev/rtc0` | hibvt_rtc | detected | `rtc` | measured E#rtc-wdt |
 | Watchdog | — | SP805 0x12051000 (DT okay), hi_wdg 0x12050000 | none (no `/sys/class/watchdog`) | not bound; stock hi3516cv500_wdt.ko | driver-missing | `watchdog` | measured E#rtc-wdt |
 | SoC temperature | in | SoC tsensor (address unknown) | none (no `/sys/class/thermal`) | — | unknown | `temp` | measured E#rtc-wdt |
