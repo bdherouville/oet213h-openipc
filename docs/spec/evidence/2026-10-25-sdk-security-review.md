@@ -108,3 +108,21 @@
 - No dynamic testing and no build. No comparison against an official HiSilicon SDK release beyond the
   two cross-checks with this project's `oet-s543-media` sources noted in S1 and S2.
 - The legal assessment is an engineer's flag, not legal advice.
+
+## Board check (2026-10-25, our RAM image, boot after the cold-boot run)
+
+```text
+crw-rw----    1 root     root       10,  59 /dev/mmz_userdev
+crw-rw----    1 root     root      218,   8 /dev/sys
+crw-rw----    1 root     root      218,   9 /dev/vb
+crw-rw----    1 root     root      218,  20 /dev/isp_dev
+crw-rw----    1 root     root      218,  63 /dev/vi
+crw-rw----    1 root     root      218,  10 /dev/vpss
+crw-------    1 root     root        1,   1 /dev/mem
+-r--r--r--    1 root     root             0 /proc/media-mem
+```
+
+- S1/S5 need root, and today everything on the image runs as root (oetd, the console shell), so they open no new privilege boundary yet. They matter as
+  soon as an L3 app runs as a non-root user: keep these nodes root-only (group root, 0660 as now) and do not add app users to group root.
+- `/proc/media-mem` is world-readable (the physical memory layout leak noted as Info).
+- S2 is fixed in our media sources (br-ext-oet213h/package/oet-s543-media/0001-hifb-clamp-proc-write-memset.patch); `hifb.ko` is not loaded on the board.
