@@ -3,7 +3,7 @@
 use super::{on_off, publish};
 use crate::{ffi, state::State};
 use std::{
-    sync::{atomic::{AtomicBool, AtomicU8, Ordering}, Arc},
+    sync::{atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering}, Arc},
     thread,
     time::{Duration, Instant},
 };
@@ -13,8 +13,11 @@ static WANT: AtomicBool = AtomicBool::new(true);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// Mains anti-flicker, 50 or 60 Hz, 0 = off. Starts at cam.c's OET_MAINS_HZ.
 static HZ: AtomicU8 = AtomicU8::new(50);
+/// Last measured fps ×10, so a tap can redraw the tile at once instead of at the next 2 s tick.
+static FPS10: AtomicU32 = AtomicU32::new(0);
 
 fn show(st: &State, streaming: bool, fps: f64) {
+    FPS10.store((fps * 10.0) as u32, Ordering::SeqCst);
     let hz = HZ.load(Ordering::SeqCst);
     let json = format!("{{\"streaming\":{streaming},\"fps\":{fps:.1},\"width\":1920,\"height\":1080,\"antiflicker\":{hz}}}");
     let filter = if hz == 0 { "flicker off".to_string() } else { format!("{hz}Hz") };
@@ -67,12 +70,14 @@ pub fn spawn(st: &Arc<State>) {
 }
 
 /// `stream on|off` (or just `on|off`), `antiflicker 50|60|off`. `snapshot` is not built yet.
-pub fn set(value: &str, _: &Arc<State>) -> Result<(), String> {
+pub fn set(value: &str, st: &Arc<State>) -> Result<(), String> {
     let v = value.trim();
     if let Some(a) = v.strip_prefix("antiflicker ") {
         let hz = match a.trim() { "50" => 50, "60" => 60, "off" | "0" => 0, _ => return Err("usage: antiflicker 50|60|off".into()) };
         HZ.store(hz, Ordering::SeqCst);
-        return apply(hz);
+        let r = apply(hz);
+        show(st, RUNNING.load(Ordering::SeqCst), FPS10.load(Ordering::SeqCst) as f64 / 10.0);
+        return r;
     }
     let on = on_off(v.strip_prefix("stream ").unwrap_or(v)).ok_or("usage: stream on|off")?;
     WANT.store(on, Ordering::SeqCst);
