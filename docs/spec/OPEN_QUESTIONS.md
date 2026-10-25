@@ -84,7 +84,9 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
 ## temp: does the CV500 tsensor work under this kernel?
 - Next: find the tsensor registers in the SDK; read them with `devmem` (read-only).
 
-## lights: do PWM0/PWM1 (0x12070000, pads 0x111f0024/28 = 0x601) drive the illumination LEDs?
+## lights: answered for on/off. GPIO54/55 with the pads at 0x600 drive them (see peripherals/lights.md). Open: which GPIO is white and which is IR, and which pad function gives PWM?
+
+## lights (original question): do PWM0/PWM1 (0x12070000, pads 0x111f0024/28 = 0x601) drive the illumination LEDs?
 - Known: the PWM controller runs. With period 1 ms and duty 50 %, the PWM0 registers read 0x0=0xBB8, 0x4=0x5DC, 0xC=0x5, and PWM1 sits at offset 0x20.
   The user saw the illumination LEDs light up by themselves when covering the light sensor next to U6, under our image, which drives no PWM (see camera2).
 - Tried:

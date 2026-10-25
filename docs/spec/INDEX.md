@@ -16,7 +16,7 @@ The only place that holds peripheral status. Status values and sourcing rules:
 | Card reader MCU (RFID) | in | UART4 0x120a4000, pinmux 0x111f0000/04 func 0x32; stock 19200 8N1 | `/dev/ttyAMA1` (frames `FF 20 04 UID[4] sum`) | pl011 | enabled | `rfid` | measured [peripherals/rfid.md](peripherals/rfid.md); vendor-firmware init.sh:99 |
 | Status LED (under screen) | out | card-reader MCU over UART4: `FF F1 01 01 F3` red, `FF F1 01 02 F4` green | `/dev/ttyAMA1` | pl011 | enabled | `status-led` | measured [peripherals/status-led.md](peripherals/status-led.md) |
 | Buzzer | out | card-reader MCU over UART4: `FF F3 01 01 F5` = one ~500 ms beep; also beeps on its own on each card read | `/dev/ttyAMA1` | pl011 | enabled | `buzzer` | measured [peripherals/buzzer.md](peripherals/buzzer.md); spec [cleanroom/reader-mcu.md](cleanroom/reader-mcu.md) |
-| Illumination lights (IR + white) | out | PWM 0x12070000 ch0/ch1, pads 0x111f0024/28 func 1 | `/sys/class/pwm/pwmchip0` (npwm 2) | hibvt-pwm | detected | `lights` | measured E#pwm; dts ram-boot.dtsi |
+| Illumination lights (IR + white) | out | GPIO54, GPIO55 (active high; white/IR mapping unknown), pads 0x111f0024/28 = 0x600; PWM pad function unknown | `/sys/class/gpio/gpio54`, `gpio55` | gpiolib | enabled | `lights` | measured [peripherals/lights.md](peripherals/lights.md); stock U-Boot |
 | IR receiver | in | hi_ir 0x120f0000 | — | hi3516cv500_ir.ko (stock) | unknown | `ir-rx` | measured E#other-dt (DT node only) |
 | Exit button | in | button_open GPIO38 (in) | GPIO | — | unknown | `button-open` | vendor-firmware E#gpio-table |
 | Alarm button | in | alarm_button GPIO64 (in) | GPIO | — | unknown | `button-alarm` | vendor-firmware E#gpio-table |
