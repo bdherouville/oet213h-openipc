@@ -1,0 +1,52 @@
+# Status LED under the screen (`status-led`)
+
+Status: see [INDEX.md](../INDEX.md).
+
+## Hardware
+
+| Item | Value | Source |
+| --- | --- | --- |
+| Part | multicolour LED driven by the card-reader MCU (not a SoC GPIO) | measured; stock boot log: no run-LED GPIO (`no [gstGreenRunLedGpio] led pin`, E#stock-boot) |
+| Bus | the same UART4 link as the reader: `/dev/ttyAMA1`, 19200 8N1 | measured |
+
+## Protocol (SoC → reader), measured
+
+The framing is the reader's: `FF cmd len data… sum`, where sum is the sum of the bytes from cmd to the last data byte, modulo 256.
+
+| Frame | Effect |
+| --- | --- |
+| `FF F1 01 01 F3` | LED red |
+| `FF F1 01 02 F4` | LED green |
+
+The MCU sends no reply to these frames. An earlier RE run noted that the LED goes back to blue by itself; that is not re-verified here.
+Other `F1` values and other colours have not been tested.
+
+## Smoke test
+
+```sh
+tools/oet run "T=/dev/ttyAMA1; stty -F \$T 19200 cs8 -cstopb -parenb raw -echo; printf '\377\361\001\001\363' > \$T; sleep 4; printf '\377\361\001\002\364' > \$T"
+# a human watches the LED: red, then green
+```
+
+## Evidence
+
+2026-10-25, unit `48:ea:63:xx:xx:aa`, RAM image `oet213h-ram-media.uImage` (boot_id `9128340f-…`, not the first test since boot).
+
+```text
+sent_red
+sent_green
+0          <- bytes received from the reader during the 10 s: no reply
+```
+
+Observed by the user at the panel: "Rouge puis vert".
+
+## oetd
+
+- Kind: output command
+- `set`: `red | green` (later also other colours, once verified)
+- `get`: the last colour set, as tracked by oetd, since the MCU does not report it
+- Screen tile: a coloured dot matching the last command
+
+## Known limits
+
+- oetd must own `/dev/ttyAMA1` alone: the reader events (cmd `0x20`) and the LED commands share the link.
