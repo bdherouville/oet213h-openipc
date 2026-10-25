@@ -18,6 +18,7 @@ The only place that holds peripheral status. Status values and sourcing rules:
 | Buzzer | out | card-reader MCU over UART4: `FF F3 01 01 F5` = one ~500 ms beep; also beeps on its own on each card read | `/dev/ttyAMA1` | pl011 | enabled | `buzzer` | measured [peripherals/buzzer.md](peripherals/buzzer.md); spec [cleanroom/reader-mcu.md](cleanroom/reader-mcu.md) |
 | Illumination lights (IR + white) | out | GPIO54, GPIO55 (active high; white/IR mapping unknown), pads 0x111f0024/28 = 0x600; PWM pad function unknown | `/sys/class/gpio/gpio54`, `gpio55` | gpiolib | enabled | `lights` | measured [peripherals/lights.md](peripherals/lights.md); stock U-Boot |
 | IR receiver | in | hi_ir 0x120f0000 | — | hi3516cv500_ir.ko (stock) | unknown | `ir-rx` | measured E#other-dt (DT node only) |
+| Tamper switch | in | not on any SoC GPIO in GPIO mode, not on the reader UART | — | — | blocked | `tamper` | measured, see OPEN_QUESTIONS tamper |
 | Exit button | in | button_open GPIO38 (in) | GPIO | — | unknown | `button-open` | vendor-firmware E#gpio-table |
 | Alarm button | in | alarm_button GPIO64 (in) | GPIO | — | unknown | `button-alarm` | vendor-firmware E#gpio-table |
 | Door contact | in | door_contact GPIO29 (in) | GPIO | — | unknown | `door-contact` | vendor-firmware E#gpio-table |

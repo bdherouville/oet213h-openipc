@@ -45,7 +45,16 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
      Only bank 2 bit 3 (GPIO19 = touch_int) changed, `0x39 ↔ 0x31`, 18 times. Idle snapshot:
      `0x01 0xFE 0x39 0xDF 0xB0 0xCC 0x38 0x00 0x08 0x00 0xC0 0x00`. Nothing changed for the button.
 - So the button the user pressed is on no SoC GPIO in GPIO mode. Either its pad is not muxed to GPIO in our image, or it is another part: a terminal-block
-  "exit" input that needs bridging, or a tamper switch read by an MCU. Open: which physical button was pressed.
+  "exit" input that needs bridging, or a tamper switch read by an MCU. User: "j'ai appuyé sur le bouton de tampering", so both tests above concern the **tamper** switch, not
+  the exit button. GPIO38 (exit button) stays untested until the terminal block is wired ("On verra plus tard pour le bornier").
+
+## tamper: where does the tamper switch go? Status: blocked
+- Tried (2026-10-25, RAM boot a6a8456d, user pressing the tamper switch):
+  1. GPIO38 polled (see button-open): no change.
+  2. All 12 GPIO bank data registers polled: only GPIO19 (touch_int) moved.
+  3. The reader MCU UART (`/dev/ttyAMA1`, 19200 8N1) captured for 90 s while the user pressed 3 times and then held: `0` bytes.
+- Stock: the tamper input is `wgcard_tamp` (a GPIO read by kgpio ioctl 0x2048), and that GPIO is absent on QPTSV2R2B09 (reader-mcu.md R6, R8, R9).
+- Remaining candidates: the security MCU (NU76, "mcu" row) on a UART our image does not enable, or a GPIO whose pad is not muxed to GPIO.
 
 ## button-alarm: what level does GPIO64 read when pressed, and is it the physical pushbutton near the 5-pin connector?
 - Next: export GPIO64 as input, read idle and pressed.
