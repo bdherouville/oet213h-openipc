@@ -27,10 +27,6 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
 - Known: stock table `ctr_lcd_backlight` GPIO67 out-high; stock ioctl `DEV_LCD_BACKLIGHT_CTL`.
 - Next: export GPIO67 as input and read its level while the panel is lit (read-only).
 
-## rfid: does the card-reader MCU answer on ttyAMA1 at 19200, and what is its frame format?
-- Known: stock writes `card_reader_app.bin` to UART4 at 19200; native UART4 is `ttyAMA1` (driver default 9600).
-- Next: `stty -F /dev/ttyAMA1 19200 raw; cat` while presenting a card (passive listen).
-
 ## status-led: which UART frames set the LED colour?
 - Known (stock RE run s535/s536, not re-verified): `FF F1 01 01 F3` red, `FF F1 01 02 F4` green.
 - Next: after `rfid` is confirmed, send one frame with the user's OK.
