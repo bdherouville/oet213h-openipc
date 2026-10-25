@@ -84,6 +84,16 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
 ## temp: does the CV500 tsensor work under this kernel?
 - Next: find the tsensor registers in the SDK; read them with `devmem` (read-only).
 
+## lights: do PWM0/PWM1 (0x12070000, pads 0x111f0024/28 = 0x601) drive the illumination LEDs?
+- Known: the PWM controller runs. With period 1 ms and duty 50 %, the PWM0 registers read 0x0=0xBB8, 0x4=0x5DC, 0xC=0x5, and PWM1 sits at offset 0x20.
+  The user saw the illumination LEDs light up by themselves when covering the light sensor next to U6, under our image, which drives no PWM (see camera2).
+- Tried:
+  1. 2026-10-25, fresh RAM boot, `/run/lights.sh`: PWM0 and then PWM1 at 100 % for 10 s each, 4 cycles. The user watched and nothing lit.
+  2. 2026-10-25, same boot, `oet-probe camera --fixed` (SC2310) in a lit room: off `mean=1376.6`, PWM0 100 % `mean=1373.5`, PWM1 100 % `mean=1380.9`,
+     off again `mean=1381.1`. No measurable effect. (An earlier test in other light gave 528 off against 1024 on; see camera2.)
+- Next (attempt 3): the user covers the light sensor so the LEDs are on, while PWM toggles between 0 % and 100 %. If the brightness changes, PWM only dims
+  LEDs that the light sensor gates. If not, look for an enable GPIO, or for the stock `DEV_LIGHT_DUTY_CTL` path.
+
 ## camera2: why does the SC2232 (sensor 2) not answer on I2C1?
 - **Parked by the user, 2026-10-25.** Resume with the measurement below.
 - Board photos (2026-10-25, user; not committed because of their GPS EXIF): the sensor board `02C290 A1` (= SEN-0302C290) has one 40-pin FPC,
