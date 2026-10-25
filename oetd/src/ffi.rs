@@ -12,6 +12,7 @@ mod c {
         fn oet_video_start() -> i32;
         fn oet_video_stop() -> i32;
         fn oet_video_frames() -> u32;
+        fn oet_cam_antiflicker(hz: i32) -> i32;
         fn oet_ao_play(pcm: *const i16, samples: u32, volume_db: i32) -> i32;
         fn oet_ai_record(pcm: *mut i16, samples: u32, input_db: u32) -> i32;
         fn oet_mem_access(addr: u32, value: *mut u32, write: i32) -> i32;
@@ -26,6 +27,9 @@ mod c {
     }
     pub fn video_frames() -> u32 {
         unsafe { oet_video_frames() }
+    }
+    pub fn antiflicker(hz: u8) -> bool {
+        unsafe { oet_cam_antiflicker(hz as i32) == 0 }
     }
     pub fn ao_play(pcm: &[i16], volume_db: i32) -> bool {
         unsafe { oet_ao_play(pcm.as_ptr(), pcm.len() as u32, volume_db) == 0 }
@@ -57,6 +61,9 @@ mod c {
     pub fn video_stop() {}
     pub fn video_frames() -> u32 {
         0
+    }
+    pub fn antiflicker(_: u8) -> bool {
+        false
     }
     pub fn ao_play(_: &[i16], _: i32) -> bool {
         false

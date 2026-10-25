@@ -3,7 +3,7 @@
 use super::{on_off, publish};
 use crate::{ffi, state::State};
 use std::{
-    sync::{atomic::{AtomicBool, Ordering}, Arc},
+    sync::{atomic::{AtomicBool, AtomicU8, Ordering}, Arc},
     thread,
     time::{Duration, Instant},
 };
@@ -11,10 +11,22 @@ use std::{
 pub const ID: &str = "camera";
 static WANT: AtomicBool = AtomicBool::new(true);
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Mains anti-flicker, 50 or 60 Hz, 0 = off. Starts at cam.c's OET_MAINS_HZ.
+static HZ: AtomicU8 = AtomicU8::new(50);
 
 fn show(st: &State, streaming: bool, fps: f64) {
-    let json = format!("{{\"streaming\":{streaming},\"fps\":{fps:.1},\"width\":1920,\"height\":1080}}");
-    publish(st, ID, &json, &if streaming { format!("live\n{fps:.0}fps") } else { "paused".into() });
+    let hz = HZ.load(Ordering::SeqCst);
+    let json = format!("{{\"streaming\":{streaming},\"fps\":{fps:.1},\"width\":1920,\"height\":1080,\"antiflicker\":{hz}}}");
+    let filter = if hz == 0 { "flicker off".to_string() } else { format!("{hz}Hz") };
+    publish(st, ID, &json, &if streaming { format!("{fps:.0}fps\n{filter}") } else { format!("paused\n{filter}") });
+}
+
+fn apply(hz: u8) -> Result<(), String> {
+    if !RUNNING.load(Ordering::SeqCst) {
+        return Ok(()); // applied at the next start
+    }
+    let _mpp = ffi::MPP.lock().unwrap();
+    if ffi::antiflicker(hz) { Ok(()) } else { Err("anti-flicker refused by the ISP".into()) }
 }
 
 pub fn spawn(st: &Arc<State>) {
@@ -31,6 +43,9 @@ pub fn spawn(st: &Arc<State>) {
                     ffi::video_start()
                 };
                 RUNNING.store(running, Ordering::SeqCst);
+                if running && HZ.load(Ordering::SeqCst) != 50 {
+                    ffi::antiflicker(HZ.load(Ordering::SeqCst));
+                }
                 mark = (Instant::now(), 0);
                 if !running {
                     WANT.store(false, Ordering::SeqCst);
@@ -51,16 +66,23 @@ pub fn spawn(st: &Arc<State>) {
     });
 }
 
-/// `stream on|off`, or just `on|off`. `snapshot` is not built yet.
+/// `stream on|off` (or just `on|off`), `antiflicker 50|60|off`. `snapshot` is not built yet.
 pub fn set(value: &str, _: &Arc<State>) -> Result<(), String> {
     let v = value.trim();
+    if let Some(a) = v.strip_prefix("antiflicker ") {
+        let hz = match a.trim() { "50" => 50, "60" => 60, "off" | "0" => 0, _ => return Err("usage: antiflicker 50|60|off".into()) };
+        HZ.store(hz, Ordering::SeqCst);
+        return apply(hz);
+    }
     let on = on_off(v.strip_prefix("stream ").unwrap_or(v)).ok_or("usage: stream on|off")?;
     WANT.store(on, Ordering::SeqCst);
     Ok(())
 }
 
-pub fn toggle(st: &Arc<State>) -> Result<(), String> {
-    set(if WANT.load(Ordering::SeqCst) { "off" } else { "on" }, st)
+/// The tile tap: 50 Hz -> 60 Hz -> off -> 50 Hz. Pausing stays on the API (`set camera off`).
+pub fn cycle_antiflicker(st: &Arc<State>) -> Result<(), String> {
+    let next = match HZ.load(Ordering::SeqCst) { 50 => "60", 60 => "off", _ => "50" };
+    set(&format!("antiflicker {next}"), st)
 }
 
 /// Stops the sensor and the MPP pipeline and waits for it: killing the process with VI running

@@ -83,7 +83,7 @@ pub fn on_touch(x: i32, y: i32, st: &Arc<State>) {
     // Actions can take seconds (a tone); the touch thread must not wait for them.
     thread::spawn(move || {
         let r = match IDS[i] {
-            camera::ID => camera::toggle(&st),
+            camera::ID => camera::cycle_antiflicker(&st),
             status_led::ID => status_led::cycle(&st),
             buzzer::ID => buzzer::set("beep", &st),
             speaker::ID => speaker::set("tone 1000 500", &st),

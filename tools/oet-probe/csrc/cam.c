@@ -383,6 +383,24 @@ static ISP_BAYER_FORMAT_E bayer(void)
     return !strcmp(b, "rggb") ? BAYER_RGGB : !strcmp(b, "grbg") ? BAYER_GRBG : !strcmp(b, "gbrg") ? BAYER_GBRG : BAYER_BGGR;
 }
 
+/* Mains anti-flicker on the running ISP: hz 50 or 60, 0 = off. oetd only. */
+int oet_cam_antiflicker(int hz)
+{
+    ISP_EXPOSURE_ATTR_S e;
+    HI_S32 rg = HI_MPI_ISP_GetExposureAttr(cam->pipe, &e), rs = rg;
+    if (rg == HI_SUCCESS) {
+        e.stAuto.stAntiflicker.bEnable = hz ? HI_TRUE : HI_FALSE;
+        if (hz) e.stAuto.stAntiflicker.u8Frequency = hz;
+        e.stAuto.stAntiflicker.enMode = ISP_ANTIFLICKER_NORMAL_MODE;
+        rs = HI_MPI_ISP_SetExposureAttr(cam->pipe, &e);
+        rg = HI_MPI_ISP_GetExposureAttr(cam->pipe, &e);
+    }
+    printf("OET_VIDEO antiflicker hz=%d set_rc=0x%08x get_rc=0x%08x readback en=%d hz=%d mode=%d\n", hz, (unsigned)rs,
+           (unsigned)rg, e.stAuto.stAntiflicker.bEnable, e.stAuto.stAntiflicker.u8Frequency, e.stAuto.stAntiflicker.enMode);
+    fflush(stdout);
+    return rs != HI_SUCCESS || rg != HI_SUCCESS;
+}
+
 static int isp_start(void)
 {
     VI_PIPE p = cam->pipe;
@@ -447,15 +465,8 @@ static int isp_start(void)
         e.stAuto.enAEMode = AE_MODE_FIX_FRAME_RATE;
         if (step(HI_MPI_ISP_SetExposureAttr(p, &e), "ae_attr_auto_fix_frame_rate") ||
             step(HI_MPI_ISP_GetExposureAttr(p, &e), "ae_attr_readback")) return 1;
-        if (cam->antiflicker_hz) {
-            e.stAuto.stAntiflicker.bEnable = HI_TRUE;
-            e.stAuto.stAntiflicker.u8Frequency = cam->antiflicker_hz;
-            e.stAuto.stAntiflicker.enMode = ISP_ANTIFLICKER_NORMAL_MODE;
-            HI_S32 rs = HI_MPI_ISP_SetExposureAttr(p, &e), rg = HI_MPI_ISP_GetExposureAttr(p, &e);
-            printf("OET_VIDEO antiflicker hz=%d set_rc=0x%08x get_rc=0x%08x readback en=%d hz=%d mode=%d\n", cam->antiflicker_hz,
-                   (unsigned)rs, (unsigned)rg, e.stAuto.stAntiflicker.bEnable, e.stAuto.stAntiflicker.u8Frequency,
-                   e.stAuto.stAntiflicker.enMode);
-        }
+        if (cam->antiflicker_hz && oet_cam_antiflicker(cam->antiflicker_hz) == 0)
+            HI_MPI_ISP_GetExposureAttr(p, &e);
         printf("%s ae_attr op=%d mode=%d compensation=%u exptime=%u..%u again=%u..%u dgain=%u..%u ispdgain=%u..%u "
                "antiflicker=%d hmax_ns_or_us=%u line_rate=%.0f vts=%u\n", cam->tag, e.enOpType, e.stAuto.enAEMode,
                e.stAuto.u8Compensation, e.stAuto.stExpTimeRange.u32Min, e.stAuto.stExpTimeRange.u32Max,
