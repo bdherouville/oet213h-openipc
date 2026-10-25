@@ -10,7 +10,7 @@ Status: see [INDEX.md](../INDEX.md).
 | Hub | Cypress `04b4:6570`, 4 ports, on bus 1 port 1 | measured |
 | Port used in the test | `1-1.3` (hub port 3), high-speed | measured (below) |
 | Power | `usb hub power` GPIO87, stock `OUT_HIGH`. Our image does not drive it, yet the hub enumerates | vendor-firmware E#gpio-table; stock `catgpiodev` 2026-10-25; measured |
-| Physical ports | **one** port reachable from outside; the stick on it enumerated as `1-1.3` (hub port 3). The other 3 hub ports are internal (Wi-Fi dongle slot per stock `init.sh`) | user 2026-10-25 "1 port accessible uniquement"; measured |
+| Physical ports | **one** port reachable from outside; the stick on it enumerated as `1-1.3` (hub port 3). The other 3 hub ports are internal or unused (inferred; stock `init.sh` expects an optional USB Wi-Fi dongle) | user 2026-10-25 "1 port accessible uniquement"; measured |
 
 ## Linux interface
 
