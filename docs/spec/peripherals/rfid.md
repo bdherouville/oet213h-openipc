@@ -23,6 +23,10 @@ The reader sends one unsolicited frame per read, and repeats it while the card s
 | 3–6 | UID | 4-byte card UID. A phone sends a random UID, which starts with `0x08` as ISO 14443 random NFCID1s do |
 | 7 | checksum | sum of bytes 1 to 6, modulo 256 |
 
+Version query (SoC → reader), measured 2026-10-25: send `FF A8 00 A8`, get `FF A8 01 06 AF` back, which is **reader firmware version 0x06** (sum `A8+01+06 = AF`).
+The reader went on reading cards normally afterwards (8 identical badge frames in 15 s). The command comes from the stock MCU updater
+(spec [cleanroom/reader-mcu.md](../cleanroom/reader-mcu.md)); none of the other updater frames is to be sent.
+
 The same framing (`FF cmd len data… sum`) matches the LED command `FF F1 01 01 F3` (red), noted in an earlier RE run (not re-verified).
 
 ## Smoke test
