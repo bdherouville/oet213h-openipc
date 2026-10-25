@@ -21,7 +21,8 @@ EXTERNAL = ROOT / 'br-ext-oet213h'
 PROFILE = EXTERNAL / 'configs/oet213h_s543_platform_defconfig.in'
 TARGETS = ('linux', 'oet-s543-platform', 'oet-s543-media', 'oet-s543-isp', 'busybox', 'oetd')
 # Repository-owned (not imported) package inputs, pinned in the lock like the imported ones.
-OWN = ('br-ext-oet213h/package/oetd/Config.in', 'br-ext-oet213h/package/oetd/oetd.mk')
+OWN = ('br-ext-oet213h/package/oetd/Config.in', 'br-ext-oet213h/package/oetd/oetd.mk',
+       'br-ext-oet213h/package/oet-s543-media/0001-hifb-clamp-proc-write-memset.patch')
 FORBIDDEN = ('BR2_PACKAGE_OET_S543_CAMERA', 'BR2_PACKAGE_OET_S543_UI',
     'BR2_PACKAGE_OET_S543_AV', 'BR2_PACKAGE_OET_S543_WEB', 'BR2_PACKAGE_OET_S543_STORE',
     'BR2_PACKAGE_OET_S543_RUNTIME', 'BR2_PACKAGE_MAJESTIC', 'BR2_PACKAGE_BARESIP_OPENIPC',

@@ -1,0 +1,18 @@
+hifb: zero only the bytes copied in the proc write handler
+
+hifb_proc_write copies at most TMP_BUF_LEN bytes into a stack buffer but then
+zeroes `count` bytes, the caller's length: writing more than TMP_BUF_LEN bytes
+to /proc/umap/hifbN overwrites the kernel stack (root only).
+Found by docs/spec/evidence/2026-10-25-sdk-security-review.md (S2).
+
+--- a/kernel/hifb/hi3516cv500/hifb_main.c
++++ b/kernel/hifb/hi3516cv500/hifb_main.c
+@@ -9171,7 +9171,7 @@
+     }
+ 
+     hifb_parse_proccmd(s, par->layer_id, (hi_char *)tmp_buf);
+-    osal_memset((void *)tmp_buf, 0, count);
++    osal_memset((void *)tmp_buf, 0, len);
+ #endif
+     return count;
+ }

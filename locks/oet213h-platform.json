@@ -52,7 +52,8 @@
     "br-ext-oet213h/package/oet-s543-isp/oet-s543-isp.mk": "c12c7e0dac2161dc1500a480a10107f850baa2079d239ab9145edb0866847333",
     "br-ext-oet213h/imported/tools/firmware/patches/sc2310-linear24/0005-hi3516cv500-sys-config-sc2310-empty-token.patch": "67cbe4cc8006f1232163780dc67afbded9dd6190b8f057168f67f97c9cc26033",
     "br-ext-oet213h/package/oetd/Config.in": "2d471817ddb745252a5c690fceb781660b19f557384b79d66e5495eaa958d43b",
-    "br-ext-oet213h/package/oetd/oetd.mk": "c385c49d5a832fbcdcd0ed8c1194354a6cc54112af4ac68ab2230a8c7edac4c2"
+    "br-ext-oet213h/package/oetd/oetd.mk": "c385c49d5a832fbcdcd0ed8c1194354a6cc54112af4ac68ab2230a8c7edac4c2",
+    "br-ext-oet213h/package/oet-s543-media/0001-hifb-clamp-proc-write-memset.patch": "ec3b9216b5f858cf25a0ac22047c987bb61a68bb31c624e98a1b9ec92c65e925"
   },
   "archives": {
     "buildroot": {
