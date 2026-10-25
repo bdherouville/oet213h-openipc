@@ -104,6 +104,8 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
      Outputs, same session: U3 and U6 = 2.8 V (AVDD for each sensor), U4 and U5 = 3.3 V. Both sensors are powered, so the power hypothesis is closed.
      User observation, same session: covering the sensor next to U6 with a thumb turns the illumination LEDs on (under our RAM image, which drives no PWM,
      so probably a hardware light sensor). The user places the IR camera on the U3 side. No image appeared on screen, which is expected: our image shows no camera stream.
+     Which lens is which, same session, fresh RAM boot, `oet-probe camera --fixed` (SC2310): user covers the video sensor →
+     `mean=361.3 min=206 max=1567`; uncovered → `mean=1316.1 min=256 max=4095`. The lens the user covered is the SC2310, so sensor 2 (IR) is the other one, on the U3 side.
      Next hypothesis: sensor 2 stays in reset or gets no MCLK (a sensor in reset or without a clock does not ACK on I2C). Not yet measured: its reset and MCLK, and the I2C1 lines at the FPC.
 - **Status: blocked.** Spec §8 infers that the stock firmware itself never starts sensor 2 on this product. kmanuparse sets the sensor count from the
   product type, and QPTSV2R2B09 maps to single-sensor names, so stock uses `sns1=NULL`. No power rail or GPIO for sensor 2 appears anywhere in stock.
