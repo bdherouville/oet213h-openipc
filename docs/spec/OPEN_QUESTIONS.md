@@ -27,9 +27,11 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
 - Known: stock table `ctr_lcd_backlight` GPIO67 out-high; stock ioctl `DEV_LCD_BACKLIGHT_CTL`.
 - Next: export GPIO67 as input and read its level while the panel is lit (read-only).
 
-## buzzer: is the buzzer driven by the card-reader MCU or by a GPIO?
-- Known: stock `DRV_SetCardReaderWiegandBuzzer`; no buzzer GPIO in the QPTSV2R2B09 table.
-- Next: decompile `DRV_SetCardReaderWiegandBuzzer` in stock `libdriver.so` (REA).
+## buzzer: can the SoC make the reader beep?
+- Known (spec [cleanroom/reader-mcu.md](cleanroom/reader-mcu.md)): stock never commands a beep over the UART. The reader MCU beeps by itself on each read.
+  `DRV_SetCardReaderWiegandBuzzer` drives the `wgcard_buzzer_out` GPIO for an external Wiegand reader, and that GPIO is not defined in the QPTSV2R2B09 profile.
+- Unknown: whether the reader firmware (`card_reader_app.bin`, 8051) accepts a beep command. Only its command parser can answer that.
+- Next (user's call): a clean-room pass over the 8051 reader firmware, or accept "beep on read only" for oetd.
 
 ## ir-rx: is an IR receiver populated?
 - Known: DT node `hi_ir` 0x120f0000 only; stock ships `hi3516cv500_ir.ko`.
