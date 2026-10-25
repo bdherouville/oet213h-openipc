@@ -34,6 +34,7 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
 - Set aside by the user on 2026-10-25 ("Mets les entrées GPIO de côté"). Rows stay `unknown`.
 
 ## ir-rx: is an IR receiver populated?
+- User, 2026-10-25: "je ne crois pas qu'il y ait de recepteur ir ni de ble et wifi" (not checked on the PCB). Deprioritised.
 - Known: DT node `hi_ir` 0x120f0000 only; stock ships `hi3516cv500_ir.ko`.
 - Next: load the IR module from RAM and press a remote, or check the PCB.
 
@@ -84,6 +85,7 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
 - Next: decompile `Rs485GetTxEnPin` and its caller in `libdriver.so` (REA).
 
 ## ble: is a BLE module fitted, and on which bus?
+- User, 2026-10-25: "je ne crois pas qu'il y ait de recepteur ir ni de ble et wifi" (not checked on the PCB). Deprioritised.
 - Known: GPIO26 reset, GPIO27 status, GPIO28 mode.
 - Next: read GPIO27 as input; search `libdriver.so` and the `program` tree for the BLE UART.
 
@@ -92,11 +94,11 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
 - Next: REA on `hi_uart.ko` for its base address.
 
 ## wifi: is a Wi-Fi dongle fitted but unpowered?
+- User, 2026-10-25: "je ne crois pas qu'il y ait de recepteur ir ni de ble et wifi" (not checked on the PCB). Deprioritised.
 - Known: no USB device besides the Cypress hub; `wifi_pwr_en` GPIO18 is not driven by the native image.
 - Next: with the user's OK, drive GPIO18 high and re-run `lsusb`.
 
-## temp: does the CV500 tsensor work under this kernel?
-- Next: find the tsensor registers in the SDK; read them with `devmem` (read-only).
+## temp: answered, see peripherals/temp.md. Open: calibrate the inferred formula against a thermometer.
 
 ## lights: answered for on/off. GPIO54/55 with the pads at 0x600 drive them (see peripherals/lights.md). Open: which GPIO is white and which is IR, and which pad function gives PWM?
 
