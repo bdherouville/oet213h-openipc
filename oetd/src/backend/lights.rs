@@ -1,12 +1,12 @@
 // GPIO54/55 (lights.md): pads 0x111F0024/28 must read 0x600 (GPIO function) first.
-// ponytail: GPIO54 = white, GPIO55 = ir is a guess; lights.md did not record which is which.
+// GPIO55 = white, GPIO54 = ir: the user saw the "ir" toggle switch the white LEDs with 54/55 the other way (2026-10-25).
 use super::{gpio, on_off, publish};
 use crate::{ffi, state::State};
 use std::sync::{atomic::{AtomicU8, Ordering}, Arc};
 
 pub const ID: &str = "lights";
-const WHITE: u32 = 54;
-const IR: u32 = 55;
+const WHITE: u32 = 55;
+const IR: u32 = 54;
 static BITS: AtomicU8 = AtomicU8::new(0); // bit 0 white, bit 1 ir
 
 pub fn spawn(st: &Arc<State>) {
@@ -25,8 +25,8 @@ pub fn spawn(st: &Arc<State>) {
 fn show(st: &State) {
     let b = BITS.load(Ordering::SeqCst);
     let (w, i) = (b & 1, b >> 1 & 1);
-    let t = |v| if v == 1 { "on" } else { "off" };
-    publish(st, ID, &format!("{{\"white\":{w},\"ir\":{i}}}"), &format!("white {}\nir {}", t(w), t(i)));
+    let text = ["off", "white", "ir", "both"][(w | i << 1) as usize]; // one word: the side tile is 131 px
+    publish(st, ID, &format!("{{\"white\":{w},\"ir\":{i}}}"), text);
 }
 
 /// `white 0|1` or `ir 0|1`.
@@ -44,8 +44,9 @@ pub fn set(value: &str, st: &Arc<State>) -> Result<(), String> {
     Ok(())
 }
 
-pub fn toggle(which: &str, st: &Arc<State>) -> Result<(), String> {
-    let bit = if which == "white" { 1 } else { 2 };
-    let now = BITS.load(Ordering::SeqCst) & bit != 0;
-    set(&format!("{which} {}", u8::from(!now)), st)
+/// One tap: off -> white -> ir -> white+ir -> off. A split tile was too narrow to hit reliably.
+pub fn cycle(st: &Arc<State>) -> Result<(), String> {
+    let next = match BITS.load(Ordering::SeqCst) & 3 { 0 => 1, 1 => 2, 2 => 3, _ => 0 };
+    set(&format!("white {}", next & 1), st)?;
+    set(&format!("ir {}", next >> 1), st)
 }

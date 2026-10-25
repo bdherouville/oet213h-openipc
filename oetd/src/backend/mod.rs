@@ -79,7 +79,6 @@ pub fn on_touch(x: i32, y: i32, st: &Arc<State>) {
         return; // the screen was dark: this touch only wakes it
     }
     let Some(i) = ui::hit(x, y) else { return };
-    let left = x < (ui::rect(i).0 + ui::rect(i).2 / 2) as i32;
     let st = st.clone();
     // Actions can take seconds (a tone); the touch thread must not wait for them.
     thread::spawn(move || {
@@ -88,7 +87,7 @@ pub fn on_touch(x: i32, y: i32, st: &Arc<State>) {
             status_led::ID => status_led::cycle(&st),
             buzzer::ID => buzzer::set("beep", &st),
             speaker::ID => speaker::set("tone 1000 500", &st),
-            lights::ID => lights::toggle(if left { "white" } else { "ir" }, &st),
+            lights::ID => lights::cycle(&st),
             backlight::ID => backlight::off_for(Duration::from_secs(3), &st),
             _ => Ok(()),
         };
