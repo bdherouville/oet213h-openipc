@@ -32,6 +32,7 @@
 struct cam {
     const char *tag, *raw_path;
     int bus, mipi_dev, vi_dev, pipe, raw10, own_sensor, sdk3a;
+    int rotation, antiflicker_hz; /* ROTATION_E of VI chn 0 (0 = none), mains Hz (0 = leave the filter off): oetd only */
     short lanes[4];
     SENSOR_ID id;
     uint8_t depth; /* 0x3031: 0x0C on the 12-bit SC2310 sequence, 0x0A on the 10-bit SC2232 one */
@@ -446,6 +447,15 @@ static int isp_start(void)
         e.stAuto.enAEMode = AE_MODE_FIX_FRAME_RATE;
         if (step(HI_MPI_ISP_SetExposureAttr(p, &e), "ae_attr_auto_fix_frame_rate") ||
             step(HI_MPI_ISP_GetExposureAttr(p, &e), "ae_attr_readback")) return 1;
+        if (cam->antiflicker_hz) {
+            e.stAuto.stAntiflicker.bEnable = HI_TRUE;
+            e.stAuto.stAntiflicker.u8Frequency = cam->antiflicker_hz;
+            e.stAuto.stAntiflicker.enMode = ISP_ANTIFLICKER_NORMAL_MODE;
+            HI_S32 rs = HI_MPI_ISP_SetExposureAttr(p, &e), rg = HI_MPI_ISP_GetExposureAttr(p, &e);
+            printf("OET_VIDEO antiflicker hz=%d set_rc=0x%08x get_rc=0x%08x readback en=%d hz=%d mode=%d\n", cam->antiflicker_hz,
+                   (unsigned)rs, (unsigned)rg, e.stAuto.stAntiflicker.bEnable, e.stAuto.stAntiflicker.u8Frequency,
+                   e.stAuto.stAntiflicker.enMode);
+        }
         printf("%s ae_attr op=%d mode=%d compensation=%u exptime=%u..%u again=%u..%u dgain=%u..%u ispdgain=%u..%u "
                "antiflicker=%d hmax_ns_or_us=%u line_rate=%.0f vts=%u\n", cam->tag, e.enOpType, e.stAuto.enAEMode,
                e.stAuto.u8Compensation, e.stAuto.stExpTimeRange.u32Min, e.stAuto.stExpTimeRange.u32Max,
@@ -553,7 +563,9 @@ static int vi_start(void)
     chn.enCompressMode = COMPRESS_MODE_NONE;
     chn.u32Depth = 1;
     chn.stFrameRate.s32SrcFrameRate = chn.stFrameRate.s32DstFrameRate = -1;
-    if (step(HI_MPI_VI_SetChnAttr(cam->pipe, 0, &chn), "vi_chn_attr_nv21") || step(HI_MPI_VI_EnableChn(cam->pipe, 0), "vi_enable_chn")) return 1;
+    if (step(HI_MPI_VI_SetChnAttr(cam->pipe, 0, &chn), "vi_chn_attr_nv21")) return 1;
+    if (cam->rotation && step(HI_MPI_VI_SetChnRotation(cam->pipe, 0, cam->rotation), "vi_chn_rotation")) return 1;
+    if (step(HI_MPI_VI_EnableChn(cam->pipe, 0), "vi_enable_chn")) return 1;
     st_chn = 1;
     return isp_start();
 }
@@ -868,8 +880,11 @@ out:
  * 1920x1080 NV21 and the caller binds it. No signals, no alarm, no RAW dump read. oet_sys_shared
  * (mpp_shim.c) tells the audio calls that SYS and VB belong to the camera. */
 extern int oet_sys_shared;
+#define OET_CAM_ROTATION ROTATION_0 /* VI chn rotation: no frames reach VPSS with ROTATION_270 (attempt 1); video.c rotates in VPSS */
+#define OET_MAINS_HZ 50 /* 50 or 60 */
 static struct cam oetd_cam = {.tag = "OET_CAM", .raw_path = "frame.raw", .bus = 0, .mipi_dev = 0, .vi_dev = 0,
-                              .pipe = 0, .sdk3a = 1, .lanes = {0, 2, -1, -1}, .id = 2310, .depth = 0x0c};
+                              .pipe = 0, .sdk3a = 1, .lanes = {0, 2, -1, -1}, .id = 2310, .depth = 0x0c,
+                              .rotation = OET_CAM_ROTATION, .antiflicker_hz = OET_MAINS_HZ};
 
 int oet_cam_start(void)
 {

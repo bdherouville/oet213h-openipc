@@ -26,8 +26,12 @@ pub mod usb;
 
 /// Also the tile order on the screen.
 pub const IDS: [&str; 15] = [
-    display::ID, camera::ID, touch::ID, rfid::ID, status_led::ID, buzzer::ID, speaker::ID, mic::ID,
-    lights::ID, backlight::ID, network::ID, usb::ID, rtc::ID, storage::ID, temp::ID,
+    // left of the video, top to bottom
+    camera::ID, touch::ID, rfid::ID, mic::ID, display::ID,
+    // right of the video
+    status_led::ID, buzzer::ID, speaker::ID, lights::ID, backlight::ID,
+    // rows below the video
+    network::ID, usb::ID, rtc::ID, storage::ID, temp::ID,
 ];
 
 pub fn has(id: &str) -> bool {
@@ -75,7 +79,7 @@ pub fn on_touch(x: i32, y: i32, st: &Arc<State>) {
         return; // the screen was dark: this touch only wakes it
     }
     let Some(i) = ui::hit(x, y) else { return };
-    let left = x < (ui::origin(i).0 + ui::TILE_W / 2) as i32;
+    let left = x < (ui::rect(i).0 + ui::rect(i).2 / 2) as i32;
     let st = st.clone();
     // Actions can take seconds (a tone); the touch thread must not wait for them.
     thread::spawn(move || {

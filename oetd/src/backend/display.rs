@@ -19,9 +19,10 @@ pub fn spawn(st: &Arc<State>) {
     };
     let st = st.clone();
     thread::spawn(move || {
-        // The band starts black (opaque); the camera overwrites it. The tiles follow the page 0 rows.
+        // The video region is never written here (the camera owns it).
         let mut px = vec![0x8000u16; ui::W * ui::H];
         let mut last: Vec<(String, bool)> = vec![];
+
         loop {
             let now: Vec<(String, bool)> = IDS
                 .iter()
@@ -31,9 +32,15 @@ pub fn spawn(st: &Arc<State>) {
                 let tiles: Vec<ui::Tile> = IDS.iter().zip(&now).map(|(id, (v, recent))| ui::Tile { title: id, value: v, recent: *recent }).collect();
                 ui::draw(&mut px, &tiles);
                 let bytes: Vec<u8> = px.iter().flat_map(|p| p.to_le_bytes()).collect();
-                let skip = if last.is_empty() { 0 } else { ui::VIDEO_H * ui::W * 2 }; // later draws leave the band to the camera
-                if let Err(e) = fb.write_all_at(&bytes[skip..], skip as u64) {
-                    eprintln!("oetd: fb1: {e}");
+                // Rows beside the video get two segments; the camera owns the middle.
+                let (vx, vw, vh) = (ui::VIDEO.0 * 2, ui::VIDEO.2 * 2, ui::VIDEO.3);
+                for (y, row) in bytes.chunks(ui::W * 2).enumerate() {
+                    let segs: &[(usize, usize)] = if y < vh { &[(0, vx), (vx + vw, ui::W * 2)] } else { &[(0, ui::W * 2)] };
+                    for &(a, b) in segs {
+                        if let Err(e) = fb.write_all_at(&row[a..b], (y * ui::W * 2 + a) as u64) {
+                            eprintln!("oetd: fb1: {e}");
+                        }
+                    }
                 }
                 last = now;
             }

@@ -14,7 +14,7 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 
 fn show(st: &State, streaming: bool, fps: f64) {
     let json = format!("{{\"streaming\":{streaming},\"fps\":{fps:.1},\"width\":1920,\"height\":1080}}");
-    publish(st, ID, &json, &if streaming { format!("live\n{fps:.1} fps") } else { "paused".into() });
+    publish(st, ID, &json, &if streaming { format!("live\n{fps:.0}fps") } else { "paused".into() });
 }
 
 pub fn spawn(st: &Arc<State>) {

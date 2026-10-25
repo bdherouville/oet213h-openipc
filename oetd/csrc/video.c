@@ -1,4 +1,4 @@
-/* Camera band of the oetd screen: VI (cam.c) -> VPSS channel 600x338 -> TDE NV21 to ARGB1555 into an
+/* Camera band of the oetd screen: VI (cam.c) -> VPSS channel 338x600 (VI rotated) -> TDE NV21 to ARGB1555 into an
  * MMZ buffer -> memcpy into the top rows of /dev/fb1 (TDE rejects fb1's DMA memory: it is not MMZ). No VO layer exists on this board. The patterns are the board-proven
  * ones in br-ext-oet213h/imported/reference/package/oet-hwd/{vpss_native_preview.h,tde_nv21.h}.
  * Returns 0 on success; failures print the MPI rc. */
@@ -17,17 +17,25 @@
 #include "mpi_sys.h"
 #include "mpi_vpss.h"
 
-#define BAND_W 600
-#define BAND_H 338
+#define BAND_W 338 /* the portrait video, centred at the top of the 600 wide screen */
+#define BAND_H 600
+#define BAND_X 131
+#define SRC_W 600 /* the VPSS band, landscape: VI/VPSS rotation gave no frames, TDE rotates it */
+#define SRC_H 338
+#define SRC_STRIDE 1200
+#define VIDEO_ROTATION TDE_ROTATE_CLOCKWISE_270 /* = 90 counter-clockwise; the single place to flip (CLOCKWISE_90) */
+#define SCREEN_W 600
 #define FB_STRIDE 1200 /* 600 pixels * 2 bytes */
+#define BUF_STRIDE 688 /* 338 * 2 bytes, aligned to 16 */
 
 int oet_cam_start(void);
 int oet_cam_stop(void);
 
-static HI_U64 band_phys;
-static void *band_virt;
+static HI_U64 band_phys, tmp_phys;
+static void *band_virt, *tmp_virt;
 static unsigned char *fb_map;
-#define BAND_BYTES (BAND_H * FB_STRIDE)
+#define BAND_BYTES (BAND_H * BUF_STRIDE)
+#define FB_BYTES (BAND_H * FB_STRIDE)
 static pthread_t thread;
 static volatile int running;
 static volatile unsigned frames;
@@ -50,12 +58,12 @@ static int fb_find(void)
         perror("fb1");
         return 1;
     }
-    if (var.xres != BAND_W || var.yres != 1024 || fix.line_length != FB_STRIDE) {
+    if (var.xres != SCREEN_W || var.yres != 1024 || fix.line_length != FB_STRIDE) {
         printf("OET_VIDEO fb1 geometry %ux%u stride %u unexpected\n", var.xres, var.yres, fix.line_length);
         close(fd);
         return 1;
     }
-    fb_map = mmap(NULL, BAND_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    fb_map = mmap(NULL, FB_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
     if (fb_map == MAP_FAILED) {
         fb_map = NULL;
@@ -70,23 +78,31 @@ static int fb_find(void)
 static int blit(const VIDEO_FRAME_INFO_S *f)
 {
     TDE2_MB_S src = {.enMbFmt = TDE2_MB_COLOR_FMT_JPG_YCbCr420MBP, .YPhyAddr = f->stVFrame.u64PhyAddr[0],
-                     .CbCrPhyAddr = f->stVFrame.u64PhyAddr[1], .u32YWidth = BAND_W, .u32YHeight = BAND_H,
+                     .CbCrPhyAddr = f->stVFrame.u64PhyAddr[1], .u32YWidth = SRC_W, .u32YHeight = SRC_H,
                      .u32YStride = f->stVFrame.u32Stride[0], .u32CbCrStride = f->stVFrame.u32Stride[1]};
-    TDE2_RECT_S sr = {0, 0, BAND_W, BAND_H}, dr = {0, 0, BAND_W, BAND_H};
-    TDE2_SURFACE_S dst = {.PhyAddr = band_phys, .enColorFmt = TDE2_COLOR_FMT_ARGB1555, .u32Width = BAND_W,
-                          .u32Height = BAND_H, .u32Stride = FB_STRIDE, .bAlphaMax255 = HI_TRUE};
+    TDE2_RECT_S sr = {0, 0, SRC_W, SRC_H}, dr = {0, 0, SRC_W, SRC_H}, rr = {0, 0, BAND_W, BAND_H};
+    TDE2_SURFACE_S dst = {.PhyAddr = tmp_phys, .enColorFmt = TDE2_COLOR_FMT_ARGB1555, .u32Width = SRC_W,
+                          .u32Height = SRC_H, .u32Stride = SRC_STRIDE, .bAlphaMax255 = HI_TRUE};
+    TDE2_SURFACE_S rot = {.PhyAddr = band_phys, .enColorFmt = TDE2_COLOR_FMT_ARGB1555, .u32Width = BAND_W,
+                          .u32Height = BAND_H, .u32Stride = BUF_STRIDE, .bAlphaMax255 = HI_TRUE};
     TDE2_MBOPT_S opt = {.enResize = TDE2_MBRESIZE_QUALITY_LOW, .bSetOutAlpha = HI_TRUE, .u8OutAlpha = 255};
     TDE_HANDLE job = HI_TDE2_BeginJob();
     if (job < 0) return job;
     int rc = HI_TDE2_MbBlit(job, &src, &sr, &dst, &dr, &opt);
     if (!rc) rc = HI_TDE2_EndJob(job, HI_FALSE, HI_TRUE, 100);
+    if (!rc) {
+        job = HI_TDE2_BeginJob();
+        if (job < 0) return job;
+        rc = HI_TDE2_Rotate(job, &dst, &dr, &rot, &rr, VIDEO_ROTATION);
+        if (!rc) rc = HI_TDE2_EndJob(job, HI_FALSE, HI_TRUE, 100);
+    }
     if (rc) {
         HI_TDE2_CancelJob(job);
         HI_TDE2_Reset();
         return rc;
     }
-    memcpy(fb_map, band_virt, BAND_BYTES); /* ponytail: one page, tearing possible; flip pages if it shows */
-    return 0;
+    for (int y = 0; y < BAND_H; y++) memcpy(fb_map + y * FB_STRIDE + BAND_X * 2, (char *)band_virt + y * BUF_STRIDE, BAND_W * 2);
+    return 0; /* ponytail: one page, tearing possible; flip pages if it shows */
 }
 
 static void *loop(void *unused)
@@ -123,7 +139,9 @@ int oet_video_stop(void)
     if (vpss_grp) bad |= mpi("DestroyGrp", HI_MPI_VPSS_DestroyGrp(0));
     if (tde_open) HI_TDE2_Close();
     if (band_virt) HI_MPI_SYS_MmzFree(band_phys, band_virt);
-    if (fb_map) munmap(fb_map, BAND_BYTES);
+    if (tmp_virt) HI_MPI_SYS_MmzFree(tmp_phys, tmp_virt);
+    tmp_virt = NULL;
+    if (fb_map) munmap(fb_map, FB_BYTES);
     band_virt = NULL;
     fb_map = NULL;
     vpss_bound = vpss_run = vpss_chn = vpss_grp = tde_open = 0;
@@ -138,6 +156,7 @@ int oet_video_start(void)
     if (fb_find() || oet_cam_start()) return 1;
     if (mpi("TDE_Open", HI_TDE2_Open())) goto fail;
     tde_open = 1;
+    if (mpi("MmzAllocTmp", HI_MPI_SYS_MmzAlloc(&tmp_phys, &tmp_virt, "oetd-tmp", NULL, SRC_H * SRC_STRIDE))) goto fail;
     if (mpi("MmzAlloc", HI_MPI_SYS_MmzAlloc(&band_phys, &band_virt, "oetd-band", NULL, BAND_BYTES))) goto fail;
     group.u32MaxW = 1920;
     group.u32MaxH = 1080;
@@ -150,8 +169,8 @@ int oet_video_start(void)
     if (mpi("CreateGrp", HI_MPI_VPSS_CreateGrp(0, &group))) goto fail;
     vpss_grp = 1;
     channel.enChnMode = VPSS_CHN_MODE_USER;
-    channel.u32Width = BAND_W;
-    channel.u32Height = BAND_H;
+    channel.u32Width = SRC_W;
+    channel.u32Height = SRC_H;
     channel.enPixelFormat = PIXEL_FORMAT_YVU_SEMIPLANAR_420;
     channel.enDynamicRange = DYNAMIC_RANGE_SDR8;
     channel.enVideoFormat = VIDEO_FORMAT_LINEAR;

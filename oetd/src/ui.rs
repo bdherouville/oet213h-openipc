@@ -1,19 +1,25 @@
-// Tile grid painter on a 600x1024 ARGB1555 buffer (bit 15 = opaque). The video band stays untouched.
+// Tile painter on a 600x1024 ARGB1555 buffer (bit 15 = opaque). The portrait video sits in
+// VIDEO (x 131..469, y 0..600), written by video.c and never touched here. Tiles 0..5 are stacked
+// on its left, 5..10 on its right, 10..15 are full-width rows below it.
 pub const W: usize = 600;
 pub const H: usize = 1024;
-pub const VIDEO_H: usize = 338;
-pub const COLS: usize = 3;
-pub const ROWS: usize = 5;
-pub const TILE_W: usize = W / COLS;
-pub const TILE_H: usize = (H - VIDEO_H) / ROWS;
+pub const VIDEO: (usize, usize, usize, usize) = (131, 0, 338, 600); // x, y, w, h
+pub const SIDE_W: usize = 131;
+pub const SIDE_H: usize = 120;
+pub const ROW_H: usize = 84;
+pub const TILES: usize = 15;
+const GAP: usize = 2; // each tile is inset by this much on every side of its cell
 
 const fn rgb(r: u16, g: u16, b: u16) -> u16 {
     0x8000 | (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3)
 }
-const IDLE: u16 = rgb(24, 28, 36);
-const RECENT: u16 = rgb(20, 90, 60);
-const BORDER: u16 = rgb(70, 78, 92);
-const TITLE: u16 = rgb(150, 160, 175);
+const BG: u16 = rgb(8, 10, 14);
+const IDLE: u16 = rgb(26, 30, 40);
+const RECENT: u16 = rgb(14, 92, 68);
+const BORDER: u16 = rgb(52, 58, 72);
+const BORDER_RECENT: u16 = rgb(80, 230, 170);
+const TITLE: u16 = rgb(130, 140, 156);
+const TITLE_RECENT: u16 = rgb(190, 245, 225);
 const VALUE: u16 = rgb(255, 255, 255);
 
 pub struct Tile<'a> {
@@ -22,31 +28,43 @@ pub struct Tile<'a> {
     pub recent: bool,
 }
 
-/// Top-left corner of tile `i`.
-pub fn origin(i: usize) -> (usize, usize) {
-    ((i % COLS) * TILE_W, VIDEO_H + (i / COLS) * TILE_H)
+/// Cell (x, y, w, h) of tile `i`, before the gap.
+pub fn rect(i: usize) -> (usize, usize, usize, usize) {
+    match i {
+        0..=4 => (0, i * SIDE_H, SIDE_W, SIDE_H),
+        5..=9 => (VIDEO.0 + VIDEO.2, (i - 5) * SIDE_H, SIDE_W, SIDE_H),
+        _ => (0, VIDEO.3 + (i - 10) * ROW_H, W, ROW_H),
+    }
 }
 
-/// Tile index under a touch, None over the video band.
+/// Tile index under a touch, None over the video or outside the screen.
 pub fn hit(x: i32, y: i32) -> Option<usize> {
-    if x < 0 || y < VIDEO_H as i32 || x >= W as i32 || y >= (VIDEO_H + ROWS * TILE_H) as i32 {
+    if x < 0 || y < 0 || x >= W as i32 || y >= (VIDEO.3 + 5 * ROW_H) as i32 {
         return None;
     }
-    Some((y as usize - VIDEO_H) / TILE_H * COLS + x as usize / TILE_W)
+    let (x, y) = (x as usize, y as usize);
+    if y >= VIDEO.3 {
+        return Some(10 + (y - VIDEO.3) / ROW_H);
+    }
+    match x {
+        _ if x < SIDE_W => Some(y / SIDE_H),
+        _ if x >= VIDEO.0 + VIDEO.2 => Some(5 + y / SIDE_H),
+        _ => None,
+    }
 }
 
-fn text(fb: &mut [u16], x: usize, y: usize, s: &str, col: u16, max_x: usize) {
+/// Draws `s` with the 8x8 font enlarged `k` times; returns nothing, clips at `max_x`.
+fn text(fb: &mut [u16], x: usize, y: usize, s: &str, k: usize, col: u16, max_x: usize) {
     for (n, c) in s.chars().enumerate() {
-        let gx = x + n * 16;
-        if gx + 16 > max_x {
+        let gx = x + n * 8 * k;
+        if gx + 8 * k > max_x {
             break;
         }
-        let g = glyph(c);
-        for (row, bits) in g.iter().enumerate() {
+        for (row, bits) in glyph(c).iter().enumerate() {
             for bit in 0..8 {
                 if bits >> bit & 1 == 1 {
-                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                        fb[(y + row * 2 + dy) * W + gx + bit * 2 + dx] = col;
+                    for (dx, dy) in (0..k * k).map(|n| (n % k, n / k)) {
+                        fb[(y + row * k + dy) * W + gx + bit * k + dx] = col;
                     }
                 }
             }
@@ -54,20 +72,39 @@ fn text(fb: &mut [u16], x: usize, y: usize, s: &str, col: u16, max_x: usize) {
     }
 }
 
+/// Fills everything but the video, then draws the tiles.
 pub fn draw(fb: &mut [u16], tiles: &[Tile]) {
     assert!(fb.len() >= W * H);
-    for (i, t) in tiles.iter().take(COLS * ROWS).enumerate() {
-        let (ox, oy) = origin(i);
-        let bg = if t.recent { RECENT } else { IDLE };
-        for y in 0..TILE_H {
-            for x in 0..TILE_W {
-                let edge = x == 0 || y == 0 || x == TILE_W - 1 || y == TILE_H - 1;
-                fb[(oy + y) * W + ox + x] = if edge { BORDER } else { bg };
+    let (vx, vy, vw, vh) = VIDEO;
+    for y in 0..H {
+        for x in 0..W {
+            if !(x >= vx && x < vx + vw && y >= vy && y < vy + vh) {
+                fb[y * W + x] = BG;
             }
         }
-        text(fb, ox + 4, oy + 8, t.title, TITLE, ox + TILE_W - 4);
-        for (n, line) in t.value.lines().take(3).enumerate() {
-            text(fb, ox + 4, oy + 40 + n * 28, line, VALUE, ox + TILE_W - 4);
+    }
+    for (i, t) in tiles.iter().take(TILES).enumerate() {
+        let (cx, cy, cw, ch) = rect(i);
+        let (ox, oy, w, h) = (cx + GAP, cy + GAP, cw - 2 * GAP, ch - 2 * GAP);
+        let (bg, border, title) = if t.recent { (RECENT, BORDER_RECENT, TITLE_RECENT) } else { (IDLE, BORDER, TITLE) };
+        for y in 0..h {
+            for x in 0..w {
+                let (ex, ey) = (x.min(w - 1 - x), y.min(h - 1 - y));
+                if ex + ey < 3 {
+                    continue; // rounded corner: leave the background
+                }
+                fb[(oy + y) * W + ox + x] = if ex == 0 || ey == 0 || ex + ey == 3 { border } else { bg };
+            }
+        }
+        let max_x = ox + w - 6;
+        text(fb, ox + 6, oy + 6, t.title, 1, title, max_x);
+        for (n, line) in t.value.lines().take(4).enumerate() {
+            // x2 when the line fits, else x1: nothing is cut off for the texts we publish
+            let k = if 6 + line.chars().count() * 16 <= w - 6 { 2 } else { 1 };
+            let y = oy + 22 + n * 20;
+            if y + 8 * k <= oy + h {
+                text(fb, ox + 6, y, line, k, VALUE, max_x);
+            }
         }
     }
 }
@@ -182,29 +219,33 @@ mod tests {
 
     #[test]
     fn layout_and_hit() {
-        assert_eq!((TILE_W, TILE_H), (200, 137));
-        assert_eq!(origin(0), (0, 338));
-        assert_eq!(origin(14), (400, 338 + 4 * 137));
-        assert_eq!(hit(0, 337), None);
-        assert_eq!(hit(0, 338), Some(0));
-        assert_eq!(hit(199, 338 + 136), Some(0));
-        assert_eq!(hit(200, 338), Some(1));
-        assert_eq!(hit(599, 1022), Some(14));
-        assert_eq!(hit(600, 400), None);
-        assert_eq!(hit(-1, 400), None);
-        assert_eq!(hit(10, 1023), None);
+        assert_eq!(rect(0), (0, 0, 131, 120));
+        assert_eq!(rect(4), (0, 480, 131, 120));
+        assert_eq!(rect(5), (469, 0, 131, 120));
+        assert_eq!(rect(14), (0, 936, 600, 84));
+        assert_eq!(hit(130, 0), Some(0));
+        assert_eq!(hit(131, 0), None); // video
+        assert_eq!(hit(468, 599), None);
+        assert_eq!(hit(469, 0), Some(5));
+        assert_eq!(hit(599, 599), Some(9));
+        assert_eq!(hit(300, 600), Some(10));
+        assert_eq!(hit(0, 1019), Some(14));
+        assert_eq!(hit(0, 1020), None);
+        assert_eq!(hit(600, 10), None);
+        assert_eq!(hit(-1, 10), None);
     }
 
     #[test]
     fn draw_leaves_video_alone_and_marks_state() {
         let mut fb = vec![0x1234u16; W * H];
-        let t = |recent| Tile { title: "touch", value: "x=1 y=2", recent };
+        let t = |recent| Tile { title: "touch", value: "x=1 y=2\nlong text here", recent };
         draw(&mut fb, &[t(false), t(true)]);
-        assert!(fb[..W * VIDEO_H].iter().all(|p| *p == 0x1234));
-        let at = |x: usize, y: usize| fb[(VIDEO_H + y) * W + x];
-        assert_eq!((at(190, 100), at(390, 100)), (IDLE, RECENT)); // tile 0 idle, tile 1 recent
-        assert_eq!(at(210, 100 + TILE_H), 0x1234); // tile 4 not drawn
-        assert!(fb[W * VIDEO_H..W * (VIDEO_H + TILE_H)].contains(&VALUE));
-        assert!((0..TILE_W).all(|x| at(x, 5) & 0x8000 != 0));
+        let (vx, vy, vw, vh) = VIDEO;
+        assert!((vy..vy + vh).all(|y| fb[y * W + vx..y * W + vx + vw].iter().all(|p| *p == 0x1234)));
+        assert_eq!(fb[60 * W + 100], IDLE); // tile 0 idle (inside its box, away from text)
+        assert_eq!(fb[(SIDE_H + 100) * W + 120], RECENT); // tile 1 recent
+        assert_eq!(fb[(2 * SIDE_H + 60) * W + 60], BG); // tile 2 not drawn
+        assert_eq!(fb[(SIDE_H + 60) * W + 1], BG); // gap
+        assert!(fb[..SIDE_H * W].contains(&VALUE));
     }
 }

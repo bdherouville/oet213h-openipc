@@ -15,7 +15,7 @@ pub fn spawn(st: &Arc<State>) {
     every(3.0, move || match ffi::mem_read(0x120300BC) {
         Some(r) => {
             let c = celsius(r);
-            publish(&st, ID, &format!("{{\"celsius\":{c:.1}}}"), &format!("{c:.1} C"));
+            publish(&st, ID, &format!("{{\"celsius\":{c:.1}}}"), &format!("{c:.1}C"));
         }
         None => st.set_tile(ID, "no /dev/mem"),
     });
