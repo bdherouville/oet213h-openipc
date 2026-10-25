@@ -129,7 +129,9 @@ static void sc2310_ae_fill(AE_SENSOR_DEFAULT_S *d)
     d->au8HistThresh[2] = 0x60;
     d->au8HistThresh[3] = 0x80;
     d->u8AeCompensation = 0x38;
-    d->u32LinesPer500ms = (unsigned)(sc2310_fps * sc2310_vts_std / 2);
+    /* Exposure units per 500 ms. The AE's units are the register's half-lines (sc2310_ae_inttime writes them as is),
+     * so this is fps * VTS, not fps * VTS / 2: with lines here, the 50 Hz anti-flicker step came out as 5 ms (seen as banding). */
+    d->u32LinesPer500ms = (unsigned)(sc2310_fps * sc2310_vts_std);
     d->u32FlickerFreq = 0x3200; /* 50 Hz, 8.8 */
     d->f32Fps = sc2310_fps;
     d->u32HmaxTimes = sc2310_hmax();
