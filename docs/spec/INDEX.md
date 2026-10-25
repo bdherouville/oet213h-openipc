@@ -5,6 +5,8 @@ The only place that holds peripheral status. Status values and sourcing rules:
 [evidence/2026-10-24-inventory.md](evidence/2026-10-24-inventory.md). GPIO numbers are Linux numbers
 (bank × 8 + line). "flag" is the stock `gpio_request_one` initial state, not the active level.
 
+**Port closed on 2026-10-25.** The `enabled` rows make up the supported hardware. A row with any other status is out of scope. Its status records how far it got.
+
 | Peripheral | Kind | Bus / addr / GPIO | Linux interface | Driver | Status | oetd id | Source |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Display, 7" 600×1024 MIPI DSI | out | VO/hifb 0x11440000, MIPI-TX 0x11270000; rst_lcd GPIO25 (flag out-high) | `/dev/fb1` 600×1024 ARGB1555, 2 frames | oet_fb.ko (loaded at boot) | enabled | `display` | measured [peripherals/display.md](peripherals/display.md); vendor-firmware E#gpio-table |

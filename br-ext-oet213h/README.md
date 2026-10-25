@@ -1,22 +1,18 @@
-# OET213H CV500 platform
+# OET-213H platform (Hi3516CV500)
 
-The hardware is verified **Hi3516CV500**, with a 600×1024 portrait LVDS panel,
-ARGB1555 framebuffer on `/dev/fb1`, GT911 touch and an SC2310 camera. Older
-DV300-era bring-up files are kept in `attic/` for reference; no build reads them.
+This is the Buildroot external tree for the OET-213H.
+- **Hardware:** Hi3516CV500, a 7" 600×1024 portrait MIPI DSI panel (`/dev/fb1`, ARGB1555), GT911 touch and an SC2310 camera.
+- **Status:** the port is done (2026-10-25). The supported peripherals are the `enabled` rows of
+  [docs/spec/INDEX.md](../docs/spec/INDEX.md).
+- **Build:** see [contrib/oet213h/README.md](../contrib/oet213h/README.md).
+  The output is a RAM-bootable uImage that starts `oetd`.
 
-The application-neutral S543 profile and verified imports are maintained here.
-Build and SDK entrypoints are documented in
-[the platform guide](../contrib/oet213h/README.md). They use the recovered,
-hardware-tested platform inputs without Photobooth UI, web, storage or startup
-policy. Source, imported proprietary dependencies and hardware qualification
-are separate acceptance claims.
+| Path | Holds |
+| --- | --- |
+| `configs/oet213h_s543_platform_defconfig.in` | defconfig template, filled in by `configure_platform.py` |
+| `package/oet-s543-*` | kernel modules, the MPP media stack and the ISP, from the verified imports |
+| `package/oetd` | the L2 daemon (`../oetd`) |
+| `imported/` | reproducible kernel config, patch and DTS fragment, OET drivers, and reference C sources |
 
-Photobooth belongs in `../oet213h-photobooth`; Doorbell belongs in
-`../oet213h-doorbell`. Applications consume the versioned platform SDK rather
-than each other's source or historical image builders. Neither application
-should replace kernel/DTB, drivers or media ownership as an incidental UI change.
-
-This local board integration is not a prepared upstream firmware PR. The
-upstream repository's rules still route kernel fixes and retail-device profiles
-to their owning projects. No deployment, eMMC or U-Boot writes are part of
-source import, SDK preparation or offline builds.
+Applications live in sibling repositories and use oetd only. No source import, SDK preparation or
+offline build writes to the eMMC or to U-Boot. This tree is not an upstream OpenIPC pull request.

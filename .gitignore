@@ -27,3 +27,6 @@ screenlog.*
 # Local third-party build of the dis51 8051 disassembler (clean-room spec work only).
 /tools/dis51-0.5.orig/
 /tools/dis51_0.5.orig.tar.gz
+
+# Personal files: board photos with GPS EXIF, vendor PDF, reader firmware dump. Never committed.
+/private/

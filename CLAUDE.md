@@ -10,6 +10,15 @@ another repository and talks to the hardware only through oetd.
 `AGENTS.md` is a symlink to this file. The upstream OpenIPC contributor rules are in
 `docs/upstream-CLAUDE.md`. They apply **only** when preparing a pull request to OpenIPC/firmware.
 
+## Port status: done (2026-10-25)
+
+The OpenIPC port of the OET-213H is complete. The 15 `enabled` peripherals in `docs/spec/INDEX.md` are
+in the RAM image, and oetd serves each one on screen and on `/run/oetd.sock`. The evidence is in
+`docs/spec/evidence/2026-10-25-oetd.md`. Every other row is out of scope unless the user reopens it.
+Those rows are the terminal-block I/O, tamper, the second camera, BLE, Wi-Fi, IR, RS-485, Wiegand, the
+watchdog and the SD slot. Their known facts stay in `docs/spec/OPEN_QUESTIONS.md`.
+New work here is maintenance, or a generic L2 API requested by an app.
+
 ## Device facts (verified on hardware: do not re-verify unless something contradicts them)
 
 - SoC **Hi3516CV500**, Cortex-A7, Linux 4.9.37, glibc, EABI with the soft-float calling convention.
@@ -33,8 +42,7 @@ another repository and talks to the hardware only through oetd.
 
 An application need is never implemented here. Write it as a request for a generic L2 API in
 `docs/spec/OPEN_QUESTIONS.md`. L3 code that used to live here is in each app repo under
-`from-openipc/`. `br-ext-oet213h/attic/` holds DV300-era bring-up files that no build reads;
-consult them, never build from them.
+`from-openipc/`.
 
 ## Definition of done: one peripheral (L1)
 

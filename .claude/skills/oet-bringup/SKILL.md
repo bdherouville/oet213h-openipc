@@ -56,4 +56,4 @@ tools/oet run "cat /sys/kernel/debug/pinctrl/*/pinmux-pins 2>/dev/null | head"
 | Module / init loading | `br-ext-oet213h/package/oet-s543-*/`, `tools/firmware/prepare_s543_*.py` |
 
 Each of these files is hash-pinned in `locks/oet213h-platform.json`, so update its sha256 in the
-same change. `br-ext-oet213h/attic/` (DV300 era) is reference only.
+same change.

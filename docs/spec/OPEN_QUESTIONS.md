@@ -124,7 +124,7 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
 
 ## camera2: why does the SC2232 (sensor 2) not answer on I2C1?
 - **Parked by the user, 2026-10-25.** Resume with the measurement below.
-- Board photos (2026-10-25, user; not committed because of their GPS EXIF): the sensor board `02C290 A1` (= SEN-0302C290) has one 40-pin FPC,
+- Board photos (2026-10-25, user; the sensor board is `evidence/2026-10-25-camera-board.jpg`, EXIF stripped; the others stay uncommitted in `private/`): the sensor board `02C290 A1` (= SEN-0302C290) has one 40-pin FPC,
   `J1`, to the main board `02C2S4 A0` (= ENC-0302C2S4). OSC1 and OSC2 are unpopulated, so the clocks come from the SoC. The regulators U3 (left, "SPFJK")
   and U6 (right) form a symmetric pair, with U4/U5 shared, and all are populated. Next to the FPC on the main board are U10 and a buck regulator (U36, L7 "4R7").
 - Next step when resumed: with `camera2` looping, measure U3 and U6 (output and EN) and U4/U5 (output). If one LDO is off with its EN low,

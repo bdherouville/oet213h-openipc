@@ -26,7 +26,7 @@ The source of truth for app developers and the oetd MCP server. Rules for editin
 | --- | --- | --- |
 | Bootloader | vendor U-Boot, prompt `uboot # ` | measured (screenlog.0) |
 | Development boot | `tools/oet boot <file>` = `tftpboot 82000000 <host>:<file>; bootm 82000000` (RAM only, no flash write). U-Boot env: `ipaddr=192.168.0.4`, `ethaddr=48:ea:63:xx:xx:bb` (measured) | ../oet213h-doorbell/from-openipc/contrib/oet213h/doorbell_ram.py |
-| RAM console | init from `build_ram_admission.py` prints `OET_OS_RAM_ADMISSION_ONLY`; the older photobooth-built image printed `OET_OPENIPC_RAM_CONSOLE_READY`. Then a shell on the serial console | contrib/oet213h/ram-admission-init.sh; br-ext-oet213h/attic/board/uniview/oet213h/openipc-ram/post_build.py |
+| RAM console | init from `build_ram_admission.py` prints `OET_OS_RAM_ADMISSION_ONLY`; the older photobooth-built image printed `OET_OPENIPC_RAM_CONSOLE_READY`. Then a shell on the serial console | contrib/oet213h/ram-admission-init.sh |
 | Kernel command line (built in) | `console=ttyAMA0,115200 earlycon=pl011,0x120a0000 keep_bootcon rdinit=/init init=/init root=/dev/ram0 blkdevparts=mmcblk0:-@759693312(oet-data) mmz=anonymous,0,0x90000000,0x4000000` | measured (`/proc/cmdline`, oet213h-ram-cleanup) |
 | Persistent boot | — (stock firmware is still on eMMC) | — |
 
