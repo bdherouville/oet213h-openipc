@@ -100,6 +100,13 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
 
 ## temp: answered, see peripherals/temp.md. Open: calibrate the inferred formula against a thermometer.
 
+## SDK clean-room answers (2026-10-25, docs/spec/cleanroom/sdk-cv500.md); next steps, not yet tested
+- lights PWM pad function: not in the SDK (no driver writes 0x111F0024/28). Do not touch 0x111F002C: it is the SVB_PWM pad feeding the core regulator.
+- camera rotation in hardware: VI/VPSS 90/270 rotation goes through GDC, which takes its output block from the common VB pools. A rotated 1080×1920 frame
+  (stride 1088) needs 3,133,440 B, which is 23,040 B more than our largest YUV pool block. That explains VPSS RecvPic0=0. Next: add a ≥1088×1920×1.5 pool with ≥4 blocks.
+- VO/MIPI-TX: loading the MIPI-TX driver with its default `smooth=0` resets the panel link U-Boot set up. Load it with `smooth=1`. VO_Enable skips setup if U-Boot already enabled the device.
+- watchdog: not in the SDK; use the kernel SP805 driver.
+
 ## lights: answered for on/off. GPIO54/55 with the pads at 0x600 drive them (see peripherals/lights.md). Open: which GPIO is white and which is IR, and which pad function gives PWM?
 
 ## lights (original question): do PWM0/PWM1 (0x12070000, pads 0x111f0024/28 = 0x601) drive the illumination LEDs?

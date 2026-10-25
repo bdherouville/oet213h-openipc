@@ -7,9 +7,9 @@ Status: see [INDEX.md](../INDEX.md).
 | Item | Value | Source |
 | --- | --- | --- |
 | Part | the Hi3516CV500 on-chip T-sensor, in the MISC block (`12030000-12037fff : misc`) | measured (`/proc/iomem`) |
-| Control | 0x120300B4 reads `0xC0400000` after boot: already enabled, by an unknown agent (U-Boot or kernel). Nothing is written | measured |
+| Control | 0x120300B4 reads `0xC0400000` after boot: enabled by the boot code's register table. Nothing is written | measured; spec cleanroom/sdk-cv500.md |
 | Readings | 0x120300BC, 0x120300C0, 0x120300C4: two 10-bit codes per word (`0x02150215`). The low 10 bits of 0x120300BC are used | measured |
-| Conversion | °C = (code − 117) × 165 / 798 − 40 | inferred: the formula OpenIPC's ipctool uses for the CV500/DV300 family. Not checked against a reference thermometer |
+| Conversion | °C = (code − 136) × 1704 / 8192 − 40, clamped to −40..125 | spec [cleanroom/sdk-cv500.md](../cleanroom/sdk-cv500.md) (vendor boot code, GPL). The earlier ipctool-style formula (code − 117) × 165 / 798 − 40 read about 3.5 °C high. Not checked against a thermometer |
 
 ## Linux interface
 
@@ -60,5 +60,5 @@ The code follows the CPU load and comes back down, so it is a live temperature r
 
 ## Known limits
 
-- The absolute value depends on the inferred formula, which is not calibrated. The trend is reliable.
-- Who enables the sensor at boot is unknown. If a later image boots with 0x120300B4 = 0, enabling it is a write to a MISC register, to be checked first.
+- The formula is the vendor's, but it was not checked against a thermometer. The evidence below was computed with the older formula (code 534 → 46.2 °C there, 42.8 °C now).
+- The vendor boot register table writes 0x120300B4 = 0xC0400000 (cleanroom/sdk-cv500.md), which is what reads back after boot.
