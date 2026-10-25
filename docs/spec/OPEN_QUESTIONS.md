@@ -23,9 +23,8 @@ Format:
 Each heading is `oetd id: question`. Evidence: `evidence/2026-10-24-inventory.md`. Every next probe
 below that drives a line or sends a byte needs the user's OK first (inventory was read-only).
 
-## backlight: is GPIO67 the backlight enable, and is it PWM-dimmable?
-- Known: stock table `ctr_lcd_backlight` GPIO67 out-high; stock ioctl `DEV_LCD_BACKLIGHT_CTL`.
-- Next: export GPIO67 as input and read its level while the panel is lit (read-only).
+## backlight: GPIO67 is the on/off enable (answered, see peripherals/backlight.md). Open: can it be dimmed?
+- Known: stock ioctl `DEV_LCD_BACKLIGHT_CTL`. No PWM channel is free for it (PWM0/PWM1 belong to the lights).
 
 ## buzzer: can the SoC make the reader beep? Answer: yes, cmd 0xF3
 - `FF F3 01 01 F5` beeps once (~500 ms), heard by the user on 2026-10-25 with nothing connected to the lock/relay outputs. See [peripherals/buzzer.md](peripherals/buzzer.md).
