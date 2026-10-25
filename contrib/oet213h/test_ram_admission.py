@@ -35,6 +35,20 @@ class Admission(unittest.TestCase):
         self.assertEqual(after[0][1][after[0][2]:after[0][2] + after[0][3]], b'new init')
         self.assertNotEqual(release, ram.rewrite(data, b'other init')[1])
 
+    def test_added_member_is_appended_executable_and_changes_release(self):
+        data = self.fixture()
+        plain = ram.rewrite(data, b'new init')
+        changed, release, count = ram.rewrite(data, b'new init', {'usr/sbin/oetd': (b'\x7fELF', 0o755)})
+        rows, _ = ram.records(changed)
+        self.assertEqual([r[0] for r in rows], ['init', 'etc/oet-release', 'lib/module', 'usr/sbin/oetd'])
+        name, raw, pos, size, mode, links = rows[3]
+        self.assertEqual((raw[pos:pos + size], mode, links), (b'\x7fELF', stat.S_IFREG | 0o755, 1))
+        before = ram.records(plain[0])[0]
+        self.assertEqual((rows[0], rows[2]), (before[0], before[2]))
+        self.assertNotEqual(release, plain[1])
+        with self.assertRaises(ValueError):  # already present: duplicate member
+            ram.rewrite(data, b'new init', {'lib/module': (b'x', 0o755)})
+
     def test_malformed_traversal_duplicate_and_hardlink_delta_refused(self):
         for data in (b'bad', self.fixture()[:-3], entry('../init') + entry('TRAILER!!!'),
                 entry('init') + entry('init') + entry('TRAILER!!!'),
@@ -51,6 +65,8 @@ class Admission(unittest.TestCase):
         self.assertEqual(h[3:7], (6, 0x80008000, 0x80008000, zlib.crc32(b'kernel')))
         with self.assertRaises(ValueError):
             ram.uimage(b'kernel', 'x' * 33)
+        with self.assertRaises(ValueError):
+            ram.uimage(bytes(0x82000000 - 0x80008000), 'admission')
 
     def test_init_starts_network_and_media_but_no_storage_write_or_application(self):
         text = ram.INIT.read_text()
@@ -63,8 +79,11 @@ class Admission(unittest.TestCase):
         self.assertEqual(text.count('/dev/mmc'), 1)
         self.assertIn('dd if=/dev/mmcblk0 bs=64k skip=8 count=1', text)
         self.assertIn('udhcpc -i eth0', text)
-        for step in ('/usr/sbin/oet-camera-start', '/usr/sbin/oet-video-start', 'insmod /lib/modules/oet_fb.ko', 'OET_MEDIA'):
-            self.assertIn(step, text)
+        steps = ('/usr/sbin/oet-camera-start', '/usr/sbin/oet-video-start', 'insmod /lib/modules/oet_fb.ko',
+            'echo "OET_MEDIA', 'insmod /lib/modules/fat.ko', 'insmod /lib/modules/vfat.ko', 'dmesg -n 1',
+            '/usr/sbin/oetd </dev/null >/dev/console 2>&1 &')
+        positions = [text.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
         self.assertIn('OET_OS_RAM_ADMISSION_ONLY', text)
 
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# RAM console: network and media modules. No block-storage writes, GPIO or application startup.
+# RAM console: network, media modules and oetd. No block-storage writes, GPIO or application startup.
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 umask 077
 mount -t proc -o nosuid,nodev,noexec proc /proc || exec /bin/sh
@@ -23,6 +23,10 @@ media=ok
 [ "$media" = ok ] && { /usr/sbin/oet-video-start || media="fail video"; }
 [ "$media" = ok ] && { insmod /lib/modules/oet_fb.ko || media="fail fb"; }
 echo "OET_MEDIA $media"
+# FAT/vfat modules only; nothing is mounted here. oetd is the platform daemon; its OETD lines are serial evidence.
+insmod /lib/modules/fat.ko; insmod /lib/modules/vfat.ko
+dmesg -n 1
+/usr/sbin/oetd </dev/null >/dev/console 2>&1 &
 cat /etc/oet-release
 cat /proc/sys/kernel/random/boot_id
 while true; do

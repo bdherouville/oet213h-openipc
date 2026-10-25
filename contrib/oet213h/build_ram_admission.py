@@ -64,9 +64,21 @@ def records(data):
         rows.append((name, data[start:offset], payload - start, size, mode, links))
 
 
-def rewrite(data, init):
+def member(name, content, mode):
+    encoded = name.encode() + b'\0'
+    header = b'070701' + b''.join(f'{v:08x}'.encode() for v in
+        (0, mode, 0, 0, 1, EPOCH, len(content), 0, 0, 0, 0, len(encoded), 0))
+    raw = header + encoded
+    raw += bytes(-len(raw) % 4)
+    return raw + content + bytes(-len(content) % 4)
+
+
+def rewrite(data, init, added=None):
+    """Replace init/release; append `added` ({name: (content, mode)}) as new regular files."""
+    added = added or {}
     rows, trailer = records(data)
-    release = hashlib.sha256(b'OET-OS-RAM-ADMISSION-v1\0' + data + init).hexdigest()[:20]
+    extra = b''.join(name.encode() + b'\0' + content for name, (content, _) in sorted(added.items()))
+    release = hashlib.sha256(b'OET-OS-RAM-ADMISSION-v1\0' + data + init + extra).hexdigest()[:20]
     changes = {'init': init, 'etc/oet-release': (release + '\n').encode()}
     result, changed = bytearray(), []
     for name, raw, pos, size, mode, links in rows:
@@ -83,9 +95,11 @@ def rewrite(data, init):
         changed.append(name)
     if set(changed) != set(changes):
         raise ValueError('Missing delta members')
+    for name, (content, mode) in sorted(added.items()):
+        result.extend(member(name, content, stat.S_IFREG | mode))
     result.extend(trailer)
     after, tail = records(bytes(result))
-    if tail != trailer or [r[0] for r in rows] != [r[0] for r in after]:
+    if tail != trailer or [r[0] for r in rows] + sorted(added) != [r[0] for r in after]:
         raise ValueError('CPIO structure changed')
     if any(a[1] != b[1] for a, b in zip(rows, after) if a[0] not in changes):
         raise ValueError('Unrelated member changed')
@@ -93,7 +107,8 @@ def rewrite(data, init):
 
 
 def uimage(payload, name):
-    if len(payload) + 64 > 16 << 20 or len(name.encode('ascii')) > 32:
+    # bootm copies the payload from the TFTP buffer (0x82000000) to 0x80008000: it must fit below it.
+    if len(payload) + 64 > 0x82000000 - 0x80008000 or len(name.encode('ascii')) > 32:
         raise ValueError('Image extent/name refused')
     h = struct.pack('>7I4B32s', 0x27051956, 0, EPOCH, len(payload),
                     0x80008000, 0x80008000, zlib.crc32(payload), 5, 2, 2, 0, name.encode())
@@ -117,13 +132,16 @@ def build(reference, output, execute=False, platform=None):
     config = files.regular(source / '.config').read_text()
     if config.splitlines().count('CONFIG_INITRAMFS_SOURCE=""') != 1:
         raise ValueError('Unexpected platform initramfs config')
-    data, release, count = rewrite(reference.read_bytes(), INIT.read_bytes())
+    oetd = files.regular(platform / 'output/target/usr/sbin/oetd')
+    data, release, count = rewrite(reference.read_bytes(), INIT.read_bytes(),
+                                   {'usr/sbin/oetd': (oetd.read_bytes(), 0o755)})
     report = {'status': 'offline_plan_no_device', 'reference_sha256': REFERENCE_SHA,
         'dtb_sha256': DTB_SHA, 'release': release, 'preserved_entries': count,
-        'changed_payloads': ['init', 'etc/oet-release'], 'device_accessed': False,
+        'changed_payloads': ['init', 'etc/oet-release', 'usr/sbin/oetd'], 'device_accessed': False,
         'applications_activated': False, 'storage_automount': False,
         'source_closure_complete': False, 'boot_qualified': False,
-        'builder_sha256': files.digest(Path(__file__)), 'init_sha256': files.digest(INIT)}
+        'builder_sha256': files.digest(Path(__file__)), 'init_sha256': files.digest(INIT),
+        'oetd_sha256': files.digest(oetd)}
     if not execute:
         return report
     output.mkdir(mode=0o700)

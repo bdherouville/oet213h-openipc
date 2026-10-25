@@ -136,7 +136,9 @@ class ConfigurationTests(unittest.TestCase):
         self.assertNotIn('BR2_PACKAGE_OET_S543_RUNTIME=y', profile)
         external = (configure.EXTERNAL / 'external.mk').read_text()
         self.assertNotIn('oet-hwd.mk', external)
-        self.assertEqual(external.count('include '), 3)
+        self.assertEqual(external.count('include '), 4)
+        self.assertIn('oetd/oetd.mk', external)
+        self.assertIn('BR2_PACKAGE_OETD=y', profile)
 
     def test_plan_does_not_create_output_or_execute_make(self):
         with tempfile.TemporaryDirectory(prefix='oet-config-') as tmp:

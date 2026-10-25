@@ -128,17 +128,25 @@ tools/oet fetch oet-probe /run/oet-probe      # /tmp is noexec on the board
 ### oetd (Rust)
 
 The Rust target is `armv7-unknown-linux-gnueabi` (glibc, soft-float ABI), already installed through
-rustup. Link it with the SDK's GCC:
+rustup. `make BOARD=oet213h_s543_platform` builds it as the `oetd` Buildroot package
+(`br-ext-oet213h/package/oetd/`, host toolchain via `--cargo`) and the RAM image starts it after
+`OET_MEDIA`; it prints `OETD ready` on the console. By hand, with the same env as oet-probe:
 
 ```sh
-export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_LINKER=$PWD/output-oet213h-sdk-first/bin/arm-openipc-linux-gnueabi-gcc
-cargo build --release --target armv7-unknown-linux-gnueabi --manifest-path oetd/Cargo.toml
+SDK=$PWD/output-oet213h-sdk-first/bin/arm-openipc-linux-gnueabi-gcc
+CC_armv7_unknown_linux_gnueabi=$SDK CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_LINKER=$SDK \
+OET_SDK_INCLUDE=$(ls -d $PWD/build/oet213h-*-platform/output/build/oet-s543-media-*/kernel/include/hi3516cv500 | head -1) \
+OET_MPP_LIBS=/path/to/extracted/opt/oet-camera OETD_SPEC=$PWD/docs/spec/INDEX.md \
+cargo build --offline --release --target armv7-unknown-linux-gnueabi --manifest-path oetd/Cargo.toml
 cargo test --manifest-path oetd/Cargo.toml          # host tests
 ```
 
-Keep the dependency list short; every crate costs flash. The video path (VO/VPSS) goes through the
-vendor MPP C libraries. The camera stream belongs on the VO video layer, and oetd draws its
-indicators on the `/dev/fb1` overlay.
+On the board, `oetd ctl` is the socket client (BusyBox `nc` has no `-U`):
+`tools/oet run "echo describe | oetd ctl"`.
+
+Keep the dependency list short; every crate costs flash. The video path goes through the vendor MPP
+C libraries (`oetd/csrc/video.c`): there is no VO module in the image, so VPSS → TDE writes the camera
+band into `/dev/fb1` through an MMZ buffer, and oetd draws its tiles around it on the same surface.
 
 ## Agent delegation
 

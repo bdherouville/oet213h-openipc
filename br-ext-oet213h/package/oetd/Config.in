@@ -1,0 +1,15 @@
+config BR2_PACKAGE_OETD
+	bool "oetd"
+	depends on BR2_PACKAGE_OET_S543_MEDIA
+	help
+	  OET-213H platform daemon: device state on /run/oetd.sock and on
+	  the screen. Built from the repository's oetd/ with the host
+	  rustup toolchain, not Buildroot's.
+
+config BR2_PACKAGE_OETD_CARGO
+	string "Host cargo with the armv7-unknown-linux-gnueabi target"
+	depends on BR2_PACKAGE_OETD
+	help
+	  Absolute path of a rustup toolchain's bin/cargo (not the rustup
+	  proxy: the build runs with its own HOME). rustc is taken from the
+	  same directory.

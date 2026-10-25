@@ -19,7 +19,9 @@ import import_platform as source
 ROOT = source.ROOT
 EXTERNAL = ROOT / 'br-ext-oet213h'
 PROFILE = EXTERNAL / 'configs/oet213h_s543_platform_defconfig.in'
-TARGETS = ('linux', 'oet-s543-platform', 'oet-s543-media', 'oet-s543-isp', 'busybox')
+TARGETS = ('linux', 'oet-s543-platform', 'oet-s543-media', 'oet-s543-isp', 'busybox', 'oetd')
+# Repository-owned (not imported) package inputs, pinned in the lock like the imported ones.
+OWN = ('br-ext-oet213h/package/oetd/Config.in', 'br-ext-oet213h/package/oetd/oetd.mk')
 FORBIDDEN = ('BR2_PACKAGE_OET_S543_CAMERA', 'BR2_PACKAGE_OET_S543_UI',
     'BR2_PACKAGE_OET_S543_AV', 'BR2_PACKAGE_OET_S543_WEB', 'BR2_PACKAGE_OET_S543_STORE',
     'BR2_PACKAGE_OET_S543_RUNTIME', 'BR2_PACKAGE_MAJESTIC', 'BR2_PACKAGE_BARESIP_OPENIPC',
@@ -101,7 +103,7 @@ def validate_graph(output, *, application=False):
     required = {'BR2_arm': 'y', 'BR2_cortex_a7': 'y', 'BR2_ARM_EABI': 'y',
         'BR2_TOOLCHAIN_USES_GLIBC': 'y', 'BR2_SHARED_LIBS': 'y', 'BR2_INIT_NONE': 'y',
         'BR2_LINUX_KERNEL': 'y', 'BR2_PACKAGE_OET_S543_PLATFORM': 'y',
-        'BR2_PACKAGE_OET_S543_MEDIA': 'y', 'BR2_PACKAGE_OET_S543_ISP': 'y',
+        'BR2_PACKAGE_OET_S543_MEDIA': 'y', 'BR2_PACKAGE_OET_S543_ISP': 'y', 'BR2_PACKAGE_OETD': 'y',
         'BR2_ROOTFS_OVERLAY': '""', 'BR2_ROOTFS_POST_BUILD_SCRIPT': '""',
         'BR2_ROOTFS_POST_IMAGE_SCRIPT': '""'}
     if any(config.get(key) != value for key, value in required.items()):
@@ -145,6 +147,7 @@ def preflight(destination, repository, inputs, application_external, cargo):
     expected_files = {str((source.INPUTS / name).relative_to(ROOT)) for name in (*source.RECOVERED, source.PATCH)}
     expected_files.update(str((source.INPUTS / 'reference' / name).relative_to(ROOT)) for name in source.ADAPTER_SOURCES)
     expected_files.update(source.LIVE.values())
+    expected_files.update(OWN)
     provenance = lock.get('provenance', {})
     if (set(lock.get('files', {})) != expected_files or set(lock.get('archives', {})) != set(source.ARCHIVES)
             or provenance.get('recovered_bundle_sha256') != source.BUNDLE_SHA256
@@ -170,18 +173,18 @@ def preflight(destination, repository, inputs, application_external, cargo):
     local = [PROFILE, EXTERNAL / 'Config.in', EXTERNAL / 'external.desc', EXTERNAL / 'external.mk',
         Path(__file__).resolve(), Path(source.__file__).resolve(), source.LOCK]
     application = None
-    cargo_path = None
+    # oetd (platform) and the Doorbell package both build with the host Rust toolchain.
+    if cargo is None:
+        raise ValueError('oetd requires --cargo: an absolute toolchain cargo, e.g. $(rustc --print sysroot)/bin/cargo')
+    cargo_path = source.canonical(cargo)
+    if not cargo_path.is_file() or not os.access(cargo_path, os.X_OK) or not (cargo_path.parent / 'rustc').is_file():
+        raise ValueError('--cargo must be an absolute modern Cargo with a sibling rustc')
     if application_external is not None:
         application = source.canonical(application_external)
         if (application / 'external.desc').read_text().splitlines()[0] != 'name: OET_DOORBELL':
             raise ValueError('Only the explicitly named Doorbell external is supported')
         local += [application / name for name in ('external.desc', 'Config.in', 'external.mk',
             'package/oet-doorbell/Config.in', 'package/oet-doorbell/oet-doorbell.mk')]
-        if cargo is None:
-            raise ValueError('Application package requires --cargo with an absolute modern Cargo toolchain')
-        cargo_path = source.canonical(cargo)
-        if not cargo_path.is_file() or not os.access(cargo_path, os.X_OK) or not (cargo_path.parent / 'rustc').is_file():
-            raise ValueError('Application package requires an absolute modern Cargo and sibling rustc')
     hashes = {str(path): source.digest(source.regular(path)) for path in local}
     verify_git(repository)
     return destination, lock, hashes, application, cargo_path
@@ -288,7 +291,7 @@ def configure(output, *, repository=ROOT, inputs=source.INPUTS,
         replacements = {'TOOLCHAIN': (ROOT / lock['archives']['toolchain']['path']).as_uri(),
             'LINUX': (ROOT / lock['archives']['linux']['path']).as_uri(),
             'OPENHISILICON': (ROOT / lock['archives']['openhisilicon']['path']).as_uri(),
-            'INPUTS': str(staged), 'BUSYBOX_FRAGMENT': str(EXTERNAL / 'package/oet-s543-platform/busybox-s543.config')}
+            'INPUTS': str(staged), 'CARGO': str(cargo_path), 'BUSYBOX_FRAGMENT': str(EXTERNAL / 'package/oet-s543-platform/busybox-s543.config')}
         definition = PROFILE.read_text()
         for key, value in replacements.items():
             definition = definition.replace('@' + key + '@', value)
@@ -357,7 +360,7 @@ def main():
     parser.add_argument('--openipc-repo', type=Path, default=ROOT)
     parser.add_argument('--inputs', type=Path, default=source.INPUTS)
     parser.add_argument('--application-external', type=Path)
-    parser.add_argument('--cargo', type=Path, help='Modern host Cargo executable required by the Doorbell package')
+    parser.add_argument('--cargo', type=Path, help='Absolute host toolchain cargo (with sibling rustc) for oetd and the Doorbell package')
     parser.add_argument('--execute', action='store_true')
     parser.add_argument('--build', action='store_true')
     parser.add_argument('--jobs', type=int, default=2)

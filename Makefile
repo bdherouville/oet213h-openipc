@@ -37,7 +37,8 @@ ifneq ($(filter oet213h%,$(BOARD)),)
 OET_OUT := $(PWD)/build/oet213h-$(TIMER)
 .DEFAULT_GOAL := oet213h
 oet213h:
-	python3 contrib/oet213h/configure_platform.py --output $(OET_OUT)-platform --execute --build --jobs 6
+	python3 contrib/oet213h/configure_platform.py --output $(OET_OUT)-platform --execute --build --jobs 6 \
+		--cargo $$(rustc --print sysroot)/bin/cargo
 	python3 contrib/oet213h/build_ram_admission.py --platform $(OET_OUT)-platform \
 		--reference-rootfs $(PWD)/build/oet213h-reference-rootfs.cpio --output $(OET_OUT)-ram --execute
 	@echo "image: $(OET_OUT)-ram/images/uImage"
