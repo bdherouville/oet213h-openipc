@@ -99,6 +99,9 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
   2. The same run with retries at 100 and 300 ms, then a read-only scan of 0x08–0x77 on /dev/i2c-1 → no ACK at any address; `wait idle timeout, RIS: 0x10, SR: 0xa0000`.
   3. 2026-10-25, with spec §8 (the pads kgpio actually writes): 0x60=0x662, 0x64=0x672 (sensor 2 reset, inferred), 0x6C=0x461, 0x70=0x671,
      bit 7 of 0x12090000 (0x00100160→0x001001e0), plus the same clock, reset and MIPI steps → again no ACK at any address on I2C1, `wait idle timeout`.
+  6. 2026-10-25, the user measured U3 and U6 on the sensor board (`02C290 A1`) while `oet-probe camera2` looped: both carry the same voltages,
+     1.1 V, 3.2 V and 5 V on different pins (pin by pin not recorded). The two sides look equally powered, so an unpowered side regulator is unlikely.
+     Not yet measured: U4/U5, and the I2C1 lines at the FPC.
 - **Status: blocked.** Spec §8 infers that the stock firmware itself never starts sensor 2 on this product. kmanuparse sets the sensor count from the
   product type, and QPTSV2R2B09 maps to single-sensor names, so stock uses `sns1=NULL`. No power rail or GPIO for sensor 2 appears anywhere in stock.
   4. 2026-10-25, new hypothesis "sensor 2 is on another bus": the same setup, plus the I2C2 pads 0x111F0018/1C = 0x501, then a read-only scan of
