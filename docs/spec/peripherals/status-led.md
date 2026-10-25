@@ -52,7 +52,7 @@ sent_reset_F0
 0          <- bytes received from the reader: no reply
 ```
 
-User: "Led test OK" (red, blue, red, back to blue).
+User: "Led test OK", then "Led turned back blue" (after `F0`).
 
 ## oetd
 
