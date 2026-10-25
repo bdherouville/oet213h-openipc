@@ -27,12 +27,12 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
 - Known: stock table `ctr_lcd_backlight` GPIO67 out-high; stock ioctl `DEV_LCD_BACKLIGHT_CTL`.
 - Next: export GPIO67 as input and read its level while the panel is lit (read-only).
 
-## buzzer: can the SoC make the reader beep? Answer: no beep command exists
-- The reader firmware (`card_reader_app.bin`, version 0x06, which is the image running on the unit) has no beep command, and the on-read beep is autonomous
-  (spec [cleanroom/reader-mcu.md](cleanroom/reader-mcu.md), section "Reader firmware command set").
-- The only timed output is cmd `0xF3` (a ~500 ms pulse). Whether it drives the buzzer or a relay (possibly the lock) is UNKNOWN, so it is on the do-not-send list.
-  Testing it needs the user's explicit OK, with the lock and relay outputs disconnected.
-- oetd contract for now: "beep on read" (autonomous), no `set`.
+## buzzer: can the SoC make the reader beep? Answer: yes, cmd 0xF3
+- `FF F3 01 01 F5` beeps once (~500 ms), heard by the user on 2026-10-25 with nothing connected to the lock/relay outputs. See [peripherals/buzzer.md](peripherals/buzzer.md).
+- Still unknown: what data values other than `01` drive (the firmware copies the byte to an output).
+
+## gpio-inputs: exit button, door contact, alarm inputs, tamper
+- Set aside by the user on 2026-10-25 ("Mets les entrées GPIO de côté"). Rows stay `unknown`.
 
 ## ir-rx: is an IR receiver populated?
 - Known: DT node `hi_ir` 0x120f0000 only; stock ships `hi3516cv500_ir.ko`.
