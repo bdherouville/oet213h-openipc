@@ -1,0 +1,10 @@
+[package]
+name = "oetd"
+version = "0.1.0"
+edition = "2021"
+description = "OET-213H platform daemon: device state on a socket and on the screen"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
