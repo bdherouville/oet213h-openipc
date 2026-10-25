@@ -34,7 +34,7 @@ The only place that holds peripheral status. Status values and sourcing rules:
 | USB host + Cypress hub | in | xHCI 0x100e0000 irq 29; hub 04b4:6570 (4 ports); usb hub power GPIO87 | `/dev/sd*` when a stick is plugged; vfat needs `insmod fat.ko vfat.ko` | xhci-hcd, usb-storage (built in), vfat (module, not loaded at boot) | enabled | `usb` | measured [peripherals/usb.md](peripherals/usb.md), E#usb; vendor-firmware E#gpio-table |
 | eMMC, 004GA0 3.69 GiB | in/out | HIMCI 0x10100000 | `/dev/mmcblk0`, p1 `oet-data` @ 724.5 MiB | himci | detected | `storage` | measured E#emmc |
 | SD card slot | in/out | HIMCI 0x100f0000 (mmc1); **connector not fitted** on this unit, out of scope (external storage is USB only) | — | himci | detected | `sd` | measured E#emmc; user 2026-10-25 "le connecteur de carte sd n'est pas soudé" |
-| RTC | in | 0x12080000, CR2032 | `/dev/rtc0` | hibvt_rtc | detected | `rtc` | measured E#rtc-wdt |
+| RTC | in | 0x12080000, CR2032 | `/dev/rtc0`, sets the system clock at boot | hibvt_rtc | enabled | `rtc` | measured [peripherals/rtc.md](peripherals/rtc.md), E#rtc-wdt |
 | Watchdog | — | SP805 0x12051000 (DT okay), hi_wdg 0x12050000 | none (no `/sys/class/watchdog`) | not bound; stock hi3516cv500_wdt.ko | driver-missing | `watchdog` | measured E#rtc-wdt |
 | SoC temperature | in | SoC tsensor (address unknown) | none (no `/sys/class/thermal`) | — | unknown | `temp` | measured E#rtc-wdt |
 | Second camera, SmartSens SC2232 | in | I²C1 0x120b1000 addr 0x30 (spec, no ACK yet); MIPI RX dev 1, lanes {1,3}; VI dev 1 / pipe 2, RAW10 | MPP VI/ISP | `oet-probe camera2` (no ACK on I2C1) | blocked | `camera2` | spec [cleanroom/sensor2.md](cleanroom/sensor2.md); unit manuinfo `SEN-0302C290` (dual) |
