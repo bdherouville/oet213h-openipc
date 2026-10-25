@@ -90,7 +90,7 @@ class Admission(unittest.TestCase):
         self.assertIn('udhcpc -i eth0', text)
         steps = ('/usr/sbin/oet-camera-start', '/usr/sbin/oet-video-start', 'insmod /lib/modules/oet_fb.ko',
             'echo "OET_MEDIA', 'insmod /lib/modules/fat.ko', 'insmod /lib/modules/vfat.ko', 'dmesg -n 1',
-            '/usr/sbin/oetd </dev/null >/dev/console 2>&1 &')
+            '/usr/sbin/oetd </dev/null >/dev/console 2>&1 &', 'ln -sf /usr/sbin/oetd /bin/nc')
         positions = [text.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
         self.assertIn('OET_OS_RAM_ADMISSION_ONLY', text)

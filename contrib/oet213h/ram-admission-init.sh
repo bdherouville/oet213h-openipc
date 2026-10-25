@@ -27,6 +27,8 @@ echo "OET_MEDIA $media"
 insmod /lib/modules/fat.ko; insmod /lib/modules/vfat.ko
 dmesg -n 1
 /usr/sbin/oetd </dev/null >/dev/console 2>&1 &
+# BusyBox nc has no -U: /bin/nc (first in PATH) is oetd, which serves `nc -U` and hands every other use to BusyBox.
+ln -sf /usr/sbin/oetd /bin/nc
 cat /etc/oet-release
 cat /proc/sys/kernel/random/boot_id
 while true; do

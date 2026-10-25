@@ -1,4 +1,6 @@
 // oetd: device state on /run/oetd.sock. `oetd ctl` is the client (stdin lines -> socket -> stdout).
+// Called as `nc` (the RAM image links /bin/nc here), `nc -U <path>` is the same client; any other
+// `nc` use goes to BusyBox, whose nc has no -U.
 #![allow(dead_code)] // backends and the painter are wired in as they land
 
 mod api;
@@ -13,6 +15,7 @@ mod spec {
 
 use std::{
     env, io,
+    os::unix::process::CommandExt,
     os::unix::net::{UnixListener, UnixStream},
     process::exit,
     sync::{atomic::{AtomicBool, Ordering}, Arc},
@@ -31,8 +34,8 @@ fn sock() -> String {
     env::var("OETD_SOCK").unwrap_or_else(|_| "/run/oetd.sock".into())
 }
 
-fn ctl() -> io::Result<()> {
-    let s = UnixStream::connect(sock())?;
+fn ctl(path: &str) -> io::Result<()> {
+    let s = UnixStream::connect(path)?;
     let mut w = s.try_clone()?;
     thread::spawn(move || {
         let _ = io::copy(&mut io::stdin(), &mut w);
@@ -43,8 +46,25 @@ fn ctl() -> io::Result<()> {
 }
 
 fn main() {
-    if env::args().nth(1).as_deref() == Some("ctl") {
-        if let Err(e) = ctl() {
+    let args: Vec<String> = env::args().collect();
+    if args[0].rsplit('/').next() == Some("nc") {
+        match &args[1..] {
+            [u, path] if u == "-U" => {
+                if let Err(e) = ctl(path) {
+                    eprintln!("nc: {path}: {e}");
+                    exit(1);
+                }
+                return;
+            }
+            rest => {
+                let e = std::process::Command::new("/bin/busybox").arg("nc").args(rest).exec();
+                eprintln!("nc: /bin/busybox: {e}");
+                exit(1);
+            }
+        }
+    }
+    if args.get(1).map(String::as_str) == Some("ctl") {
+        if let Err(e) = ctl(&sock()) {
             eprintln!("oetd ctl: {}: {e}", sock());
             exit(1);
         }

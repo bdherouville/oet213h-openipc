@@ -141,8 +141,8 @@ cargo build --offline --release --target armv7-unknown-linux-gnueabi --manifest-
 cargo test --manifest-path oetd/Cargo.toml          # host tests
 ```
 
-On the board, `oetd ctl` is the socket client (BusyBox `nc` has no `-U`):
-`tools/oet run "echo describe | oetd ctl"`.
+On the board, `echo describe | nc -U /run/oetd.sock` (or `oetd ctl`) is the socket client: BusyBox `nc` has
+no `-U`, so init links `/bin/nc` to oetd, which serves `-U` and hands any other `nc` use to BusyBox.
 
 Keep the dependency list short; every crate costs flash. The video path goes through the vendor MPP
 C libraries (`oetd/csrc/video.c`): there is no VO module in the image, so VPSS → TDE writes the camera
