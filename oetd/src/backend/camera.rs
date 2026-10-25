@@ -3,7 +3,7 @@
 use super::{on_off, publish};
 use crate::{ffi, state::State};
 use std::{
-    sync::{atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering}, Arc},
+    sync::{atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering}, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -15,6 +15,9 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 static HZ: AtomicU8 = AtomicU8::new(50);
 /// Last measured fps ×10, so a tap can redraw the tile at once instead of at the next 2 s tick.
 static FPS10: AtomicU32 = AtomicU32::new(0);
+/// Guards the ISP against a concurrent start/stop. Not MPP: the mic holds that one almost all the time,
+/// and taps queued behind it applied out of order.
+static ISP: Mutex<()> = Mutex::new(());
 
 fn show(st: &State, streaming: bool, fps: f64) {
     FPS10.store((fps * 10.0) as u32, Ordering::SeqCst);
@@ -24,12 +27,13 @@ fn show(st: &State, streaming: bool, fps: f64) {
     publish(st, ID, &json, &if streaming { format!("{fps:.0}fps\n{filter}") } else { format!("paused\n{filter}") });
 }
 
-fn apply(hz: u8) -> Result<(), String> {
+/// Applies the latest HZ, whatever value the caller was started for, so late taps cannot win.
+fn apply() -> Result<(), String> {
+    let _isp = ISP.lock().unwrap();
     if !RUNNING.load(Ordering::SeqCst) {
         return Ok(()); // applied at the next start
     }
-    let _mpp = ffi::MPP.lock().unwrap();
-    if ffi::antiflicker(hz) { Ok(()) } else { Err("anti-flicker refused by the ISP".into()) }
+    if ffi::antiflicker(HZ.load(Ordering::SeqCst)) { Ok(()) } else { Err("anti-flicker refused by the ISP".into()) }
 }
 
 pub fn spawn(st: &Arc<State>) {
@@ -42,12 +46,12 @@ pub fn spawn(st: &Arc<State>) {
             let want = WANT.load(Ordering::SeqCst);
             if want && !running {
                 running = {
-                    let _mpp = ffi::MPP.lock().unwrap();
+                    let (_mpp, _isp) = (ffi::MPP.lock().unwrap(), ISP.lock().unwrap());
                     ffi::video_start()
                 };
                 RUNNING.store(running, Ordering::SeqCst);
                 if running && HZ.load(Ordering::SeqCst) != 50 {
-                    ffi::antiflicker(HZ.load(Ordering::SeqCst));
+                    let _ = apply(); // cam.c starts at 50 Hz
                 }
                 mark = (Instant::now(), 0);
                 if !running {
@@ -55,10 +59,10 @@ pub fn spawn(st: &Arc<State>) {
                     st.set_tile(ID, "start failed");
                 }
             } else if !want && running {
-                let _mpp = ffi::MPP.lock().unwrap();
+                let (_mpp, _isp) = (ffi::MPP.lock().unwrap(), ISP.lock().unwrap());
+                RUNNING.store(false, Ordering::SeqCst);
                 ffi::video_stop();
                 running = false;
-                RUNNING.store(false, Ordering::SeqCst);
                 show(&st, false, 0.0);
             } else if running && mark.0.elapsed() >= Duration::from_secs(2) {
                 let n = ffi::video_frames();
@@ -75,7 +79,7 @@ pub fn set(value: &str, st: &Arc<State>) -> Result<(), String> {
     if let Some(a) = v.strip_prefix("antiflicker ") {
         let hz = match a.trim() { "50" => 50, "60" => 60, "off" | "0" => 0, _ => return Err("usage: antiflicker 50|60|off".into()) };
         HZ.store(hz, Ordering::SeqCst);
-        let r = apply(hz);
+        let r = apply();
         show(st, RUNNING.load(Ordering::SeqCst), FPS10.load(Ordering::SeqCst) as f64 / 10.0);
         return r;
     }
