@@ -17,9 +17,11 @@ The framing is the reader's: `FF cmd len data… sum`, where sum is the sum of t
 | --- | --- |
 | `FF F1 01 01 F3` | LED red |
 | `FF F1 01 02 F4` | LED green |
+| `FF F1 01 03 F5` | LED blue |
+| `FF F0 00 F0` | LED back to the default (blue) |
 
 The MCU sends no reply to these frames. **The default colour is blue** (observed by the user, 2026-10-25). An earlier RE run noted that the LED goes back to blue by itself after a command; the time it takes has not been measured.
-From the reader firmware spec ([cleanroom/reader-mcu.md](../cleanroom/reader-mcu.md)): `F1` data `03` = blue (inferred, not yet tested); there is no off value; `FF F0 00 F0` resets the LED lines to the default (inferred). The reader blocks reception until it has processed a frame, so wait a few ms between frames.
+From the reader firmware spec ([cleanroom/reader-mcu.md](../cleanroom/reader-mcu.md)): there is no off value. `F1 03` and `F0` were inferred there and are now measured (see Evidence). The reader blocks reception until it has processed a frame, so wait a few ms between frames.
 
 ## Smoke test
 
@@ -40,10 +42,22 @@ sent_green
 
 Observed by the user at the panel: "Rouge puis vert".
 
+2026-10-25, same unit and boot, red → `F1 03` → red → `F0`, 4 s apart, reader RX captured meanwhile:
+
+```text
+sent_red
+sent_blue_03
+sent_red
+sent_reset_F0
+0          <- bytes received from the reader: no reply
+```
+
+User: "Led test OK" (red, blue, red, back to blue).
+
 ## oetd
 
 - Kind: output command
-- `set`: `red | green` (later also other colours, once verified)
+- `set`: `red | green | blue | default` (`default` sends `FF F0 00 F0`)
 - `get`: the last colour set, as tracked by oetd, since the MCU does not report it
 - Screen tile: a coloured dot matching the last command
 
