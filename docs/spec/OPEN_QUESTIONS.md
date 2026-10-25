@@ -91,6 +91,8 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
   1. 2026-10-25, fresh RAM boot, `/run/lights.sh`: PWM0 and then PWM1 at 100 % for 10 s each, 4 cycles. The user watched and nothing lit.
   2. 2026-10-25, same boot, `oet-probe camera --fixed` (SC2310) in a lit room: off `mean=1376.6`, PWM0 100 % `mean=1373.5`, PWM1 100 % `mean=1380.9`,
      off again `mean=1381.1`. No measurable effect. (An earlier test in other light gave 528 off against 1024 on; see camera2.)
+- Stock U-Boot (decompressed from this unit's `boot.bin`, fn ≈0x80803d74 and board_init ≈0x8080348c) sets pads 0x111F0024/28 = 0x600 (GPIO function),
+  then drives GPIO54 and GPIO55 high, printing "Turn on the light" and "Turn on the infrared light". So the lights may be plain GPIO54/55, and pad function 1 may not be PWM.
 - Next (attempt 3): the user covers the light sensor so the LEDs are on, while PWM toggles between 0 % and 100 %. If the brightness changes, PWM only dims
   LEDs that the light sensor gates. If not, look for an enable GPIO, or for the stock `DEV_LIGHT_DUTY_CTL` path.
 
@@ -118,6 +120,9 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
      `mean=361.3 min=206 max=1567`; uncovered → `mean=1316.1 min=256 max=4095`. The lens the user covered is the SC2310, so sensor 2 (IR) is the other one, on the U3 side.
      **Dropped by the user, 2026-10-25**: measuring MCLK and reset on the U3 side needs two hands on the probes at once; one camera is enough for now.
      Next hypothesis: sensor 2 stays in reset or gets no MCLK (a sensor in reset or without a clock does not ACK on I2C). Not yet measured: its reset and MCLK, and the I2C1 lines at the FPC.
+- Stock DTB and U-Boot analysed (2026-10-25, this unit's eMMC dumps): the appended DTB is the generic HiSilicon demo tree; i2c@120b1000 is `okay` with no children;
+  there are no sensor, regulator, pinctrl or gpio-hog nodes. U-Boot never writes 0x114F0060–0x80, CRG+0xF0 or I2C1. Its env has no sensor variable. Nothing new for sensor 2.
+  An untested idea: set SCL pad 0x114F007C to 0x512 (internal pull-up, as SDA). If the idle timeout turns into a NACK, external pull-ups are missing.
 - **Status: blocked.** Spec §8 infers that the stock firmware itself never starts sensor 2 on this product. kmanuparse sets the sensor count from the
   product type, and QPTSV2R2B09 maps to single-sensor names, so stock uses `sns1=NULL`. No power rail or GPIO for sensor 2 appears anywhere in stock.
   4. 2026-10-25, new hypothesis "sensor 2 is on another bus": the same setup, plus the I2C2 pads 0x111F0018/1C = 0x501, then a read-only scan of
