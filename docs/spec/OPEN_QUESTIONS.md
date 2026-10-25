@@ -93,6 +93,7 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
      off again `mean=1381.1`. No measurable effect. (An earlier test in other light gave 528 off against 1024 on; see camera2.)
 - Stock U-Boot (decompressed from this unit's `boot.bin`, fn ≈0x80803d74 and board_init ≈0x8080348c) sets pads 0x111F0024/28 = 0x600 (GPIO function),
   then drives GPIO54 and GPIO55 high, printing "Turn on the light" and "Turn on the infrared light". So the lights may be plain GPIO54/55, and pad function 1 may not be PWM.
+- 2026-10-25, user, booting the stock firmware: "les lumières led s'allument et s'éteignent au boot" (the LEDs switch on, then off, during boot), which fits U-Boot's GPIO54/55 writes.
 - Next (attempt 3): the user covers the light sensor so the LEDs are on, while PWM toggles between 0 % and 100 %. If the brightness changes, PWM only dims
   LEDs that the light sensor gates. If not, look for an enable GPIO, or for the stock `DEV_LIGHT_DUTY_CTL` path.
 
