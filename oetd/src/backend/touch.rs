@@ -1,5 +1,10 @@
 // evdev input_event, 32-bit ARM layout: tv_sec u32, tv_usec u32, type u16, code u16, value i32.
+use super::{on_touch, publish};
+use crate::state::State;
+use std::{fs::File, io::Read, sync::Arc, thread};
+
 pub const ID: &str = "touch";
+const DEV: &str = "/dev/input/event0";
 
 pub const EV_SYN: u16 = 0;
 pub const EV_KEY: u16 = 1;
@@ -42,6 +47,27 @@ impl Touch {
         }
         None
     }
+}
+
+
+pub fn spawn(st: &Arc<State>) {
+    publish(st, ID, "{\"down\":false,\"x\":0,\"y\":0}", "up");
+    let Ok(mut dev) = File::open(DEV) else {
+        eprintln!("oetd: cannot open {DEV}");
+        return;
+    };
+    let st = st.clone();
+    thread::spawn(move || {
+        let (mut t, mut was_down, mut b) = (Touch::default(), false, [0u8; 16]);
+        while dev.read_exact(&mut b).is_ok() {
+            let Some((x, y, down)) = t.feed(&parse(&b)) else { continue };
+            publish(&st, ID, &format!("{{\"down\":{down},\"x\":{x},\"y\":{y}}}"), &format!("{}\nx={x}\ny={y}", if down { "down" } else { "up" }));
+            if down && !was_down {
+                on_touch(x, y, &st);
+            }
+            was_down = down;
+        }
+    });
 }
 
 #[cfg(test)]

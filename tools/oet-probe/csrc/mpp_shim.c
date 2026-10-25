@@ -22,9 +22,13 @@ static int mpi(const char *name, HI_S32 rc)
     return rc != HI_SUCCESS;
 }
 
+/* Set by the camera (cam.c) while it owns SYS and VB: audio then borrows its pools. */
+int oet_sys_shared;
+
 static int sys_open(void)
 {
     VB_CONFIG_S pools = {0};
+    if (oet_sys_shared) return 0;
     pools.u32MaxPoolCnt = 1;
     pools.astCommPool[0].u64BlkSize = 4096;
     pools.astCommPool[0].u32BlkCnt = 12;
@@ -36,6 +40,7 @@ static int sys_open(void)
 
 static void sys_close(void)
 {
+    if (oet_sys_shared) return;
     HI_MPI_SYS_Exit();
     HI_MPI_VB_Exit();
 }

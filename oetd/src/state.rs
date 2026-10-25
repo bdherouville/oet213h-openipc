@@ -8,6 +8,7 @@ use std::{
 #[derive(Default)]
 struct Inner {
     map: BTreeMap<String, (String, Instant)>,
+    tiles: BTreeMap<String, String>,
     subs: Vec<mpsc::Sender<(String, String)>>,
 }
 
@@ -33,6 +34,15 @@ impl State {
         g.map.insert(id.into(), (json.into(), Instant::now()));
         println!("OETD {id} {json}");
         g.subs.retain(|s| s.send((id.into(), json.into())).is_ok());
+    }
+
+    /// What the screen tile of `id` shows: up to two lines of 12 characters.
+    pub fn set_tile(&self, id: &str, text: &str) {
+        self.0.lock().unwrap().tiles.insert(id.into(), text.into());
+    }
+
+    pub fn tile(&self, id: &str) -> String {
+        self.0.lock().unwrap().tiles.get(id).cloned().unwrap_or_else(|| "-".into())
     }
 
     pub fn subscribe(&self) -> mpsc::Receiver<(String, String)> {

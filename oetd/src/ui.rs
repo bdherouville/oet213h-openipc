@@ -66,7 +66,9 @@ pub fn draw(fb: &mut [u16], tiles: &[Tile]) {
             }
         }
         text(fb, ox + 4, oy + 8, t.title, TITLE, ox + TILE_W - 4);
-        text(fb, ox + 4, oy + 48, t.value, VALUE, ox + TILE_W - 4);
+        for (n, line) in t.value.lines().take(3).enumerate() {
+            text(fb, ox + 4, oy + 40 + n * 28, line, VALUE, ox + TILE_W - 4);
+        }
     }
 }
 

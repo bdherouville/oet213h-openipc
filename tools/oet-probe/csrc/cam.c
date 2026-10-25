@@ -770,30 +770,27 @@ static int color_window(void)
 }
 
 /* ---- the run ---- */
-static int run(const struct cam *c)
+static int identified;
+
+/* Everything up to a streaming sensor: I2C, MIPI RX, sensor id, VI/ISP, sensor mode. A failure
+ * returns 1 and leaves what was started for tear_down. */
+static int bring_up(const struct cam *c)
 {
-    struct sigaction action = {.sa_handler = on_signal};
-    uint8_t high = 0, low = 0, value = 255;
-    int result = 1, identified = 0;
+    uint8_t high = 0, low = 0;
     cam = c;
-    stopped = 0;
-    sigemptyset(&action.sa_mask);
-    sigaction(SIGINT, &action, NULL);
-    sigaction(SIGTERM, &action, NULL);
-    sigaction(SIGALRM, &action, NULL);
-    alarm(c->alarm_s);
+    identified = 0;
     i2c = i2c_open(c->bus);
-    if (step(i2c < 0 ? -1 : 0, c->bus ? "open_i2c1" : "open_i2c0")) goto out;
+    if (step(i2c < 0 ? -1 : 0, c->bus ? "open_i2c1" : "open_i2c0")) return 1;
     if (c->sdk3a) {
         ae_i2c = i2c_open(c->bus);
-        if (step(ae_i2c < 0 ? -1 : 0, "open_ae_i2c")) goto out;
+        if (step(ae_i2c < 0 ? -1 : 0, "open_ae_i2c")) return 1;
     }
-    if (c->own_sensor && sensor1_setup()) goto out;
-    if (rx_start()) goto out;
+    if (c->own_sensor && sensor1_setup()) return 1;
+    if (rx_start()) return 1;
     if (c->own_sensor) usleep(20000);
     if (reg_read(i2c, 0x3107, &high) || reg_read(i2c, 0x3108, &low)) {
         step(-1, "sensor_id_read");
-        if (!c->own_sensor) goto out;
+        if (!c->own_sensor) return 1;
         /* Sensor 1: retry after a longer reset release, then scan the bus before giving up. */
         int ok = 0;
         for (unsigned ms = 100; ms <= 300 && !ok; ms += 200) {
@@ -809,7 +806,7 @@ static int run(const struct cam *c)
                 if (fd >= 0) i2c_scan(fd, c->tag); else puts("open_failed");
                 if (fd >= 0 && fd != i2c) close(fd);
             }
-            goto out;
+            return 1;
         }
     }
     identified = 1;
@@ -817,9 +814,40 @@ static int run(const struct cam *c)
      * 0x22/0x32 is the public report, so it is printed, not enforced. */
     printf("%s sensor_id bus=%d address=0x30 reg3107=0x%02x reg3108=0x%02x expected=%s\n", c->tag, c->bus, high, low,
            c->raw10 ? "0x22,0x32(unverified)" : "0x23,0x11");
-    if (!c->raw10 && (high != 0x23 || low != 0x11)) goto out;
-    if (vi_start() || program()) goto out;
+    if (!c->raw10 && (high != 0x23 || low != 0x11)) return 1;
+    if (vi_start() || program()) return 1;
     sensor_ready = 1;
+    return 0;
+}
+
+static int tear_down(void)
+{
+    uint8_t value = 255;
+    int result = 0;
+    sensor_ready = 0;
+    if (identified) {
+        if (reg_write(i2c, 0x0100, 0) || reg_read(i2c, 0x0100, &value) || value) result |= step(-1, "stream_stop");
+        else step(0, "stream_stopped");
+    }
+    result |= vi_stop() | rx_stop();
+    if (cam->own_sensor) sensor1_restore();
+    if (ae_i2c >= 0) close(ae_i2c);
+    if (i2c >= 0) close(i2c);
+    ae_i2c = i2c = -1;
+    return result;
+}
+
+static int run(const struct cam *c)
+{
+    struct sigaction action = {.sa_handler = on_signal};
+    int result = 1;
+    stopped = 0;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGINT, &action, NULL);
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGALRM, &action, NULL);
+    alarm(c->alarm_s);
+    if (bring_up(c)) goto out;
     if (rx_observe() || raw_capture()) goto out;
     if (c->window && color_window()) goto out;
     if (!c->window) {
@@ -828,21 +856,38 @@ static int run(const struct cam *c)
     }
     result = 0;
 out:
-    sensor_ready = 0;
-    if (identified) {
-        if (reg_write(i2c, 0x0100, 0) || reg_read(i2c, 0x0100, &value) || value) result |= step(-1, "stream_stop");
-        else step(0, "stream_stopped");
-    }
-    result |= vi_stop() | rx_stop();
-    if (c->own_sensor) sensor1_restore();
-    if (ae_i2c >= 0) close(ae_i2c);
-    if (i2c >= 0) close(i2c);
-    ae_i2c = i2c = -1;
+    result |= tear_down();
     alarm(0);
     if (stopped) result = 1;
     printf("%s %s\n", c->tag, result ? "FAILED" : "OK");
     fflush(stdout);
     return result;
+}
+
+/* oetd: the same sensor sequence as oet_camera_auto, left streaming. VI channel 0 of pipe 0 is
+ * 1920x1080 NV21 and the caller binds it. No signals, no alarm, no RAW dump read. oet_sys_shared
+ * (mpp_shim.c) tells the audio calls that SYS and VB belong to the camera. */
+extern int oet_sys_shared;
+static struct cam oetd_cam = {.tag = "OET_CAM", .raw_path = "frame.raw", .bus = 0, .mipi_dev = 0, .vi_dev = 0,
+                              .pipe = 0, .sdk3a = 1, .lanes = {0, 2, -1, -1}, .id = 2310, .depth = 0x0c};
+
+int oet_cam_start(void)
+{
+    sc2310_3a_configure();
+    oetd_cam.vts = sc2310_vts_std;
+    stopped = 0;
+    if (bring_up(&oetd_cam)) {
+        tear_down();
+        return 1;
+    }
+    oet_sys_shared = 1;
+    return 0;
+}
+
+int oet_cam_stop(void)
+{
+    oet_sys_shared = 0;
+    return tear_down();
 }
 
 /* camera: SC2310 on I2C0, MIPI RX0 lanes {0,2}, VI dev 0 / pipe 0, RAW12, SDK AE/AWB.

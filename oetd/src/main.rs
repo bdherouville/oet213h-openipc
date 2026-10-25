@@ -3,6 +3,7 @@
 
 mod api;
 mod backend;
+mod ffi;
 mod state;
 mod ui;
 
@@ -14,9 +15,17 @@ use std::{
     env, io,
     os::unix::net::{UnixListener, UnixStream},
     process::exit,
-    sync::Arc,
+    sync::{atomic::{AtomicBool, Ordering}, Arc},
     thread,
 };
+
+static STOP: AtomicBool = AtomicBool::new(false);
+extern "C" {
+    fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+}
+extern "C" fn on_signal(_: i32) {
+    STOP.store(true, Ordering::SeqCst);
+}
 
 fn sock() -> String {
     env::var("OETD_SOCK").unwrap_or_else(|_| "/run/oetd.sock".into())
@@ -50,8 +59,21 @@ fn main() {
         eprintln!("oetd: bind {}: {e}", sock());
         exit(1)
     });
+    let st = Arc::new(state::State::default());
+    unsafe {
+        signal(2, on_signal); // SIGINT
+        signal(15, on_signal); // SIGTERM
+    }
+    thread::spawn(|| {
+        while !STOP.load(Ordering::SeqCst) {
+            thread::sleep(std::time::Duration::from_millis(100));
+        }
+        backend::camera::shutdown();
+        exit(0);
+    });
+    backend::spawn_all(&st);
     println!("OETD ready");
-    api::serve(l, Arc::new(state::State::default()));
+    api::serve(l, st);
 }
 
 #[cfg(test)]

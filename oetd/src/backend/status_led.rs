@@ -1,5 +1,11 @@
-use super::rfid::frame;
+use super::{publish, rfid::{self, frame}};
+use crate::state::State;
+use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+
 pub const ID: &str = "status-led";
+const CYCLE: [&str; 3] = ["red", "green", "blue"];
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
 
 /// `red | green | blue | default`, frames from status-led.md.
 pub fn command(colour: &str) -> Option<Vec<u8>> {
@@ -10,6 +16,23 @@ pub fn command(colour: &str) -> Option<Vec<u8>> {
         "default" => frame(0xF0, &[]),
         _ => return None,
     })
+}
+
+
+pub fn spawn(st: &Arc<State>) {
+    publish(st, ID, "{\"color\":\"default\"}", "default");
+}
+
+pub fn set(value: &str, st: &Arc<State>) -> Result<(), String> {
+    let c = value.trim();
+    rfid::send(&command(c).ok_or("usage: red | green | blue | default")?)?;
+    publish(st, ID, &format!("{{\"color\":\"{c}\"}}"), c);
+    Ok(())
+}
+
+/// Tile tap: red, green, blue, red...
+pub fn cycle(st: &Arc<State>) -> Result<(), String> {
+    set(CYCLE[NEXT.fetch_add(1, Ordering::Relaxed) % 3], st)
 }
 
 #[cfg(test)]

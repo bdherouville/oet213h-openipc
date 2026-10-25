@@ -41,7 +41,7 @@ fn known(id: &str) -> bool {
 }
 
 /// Answers one request line; `subscribe` is handled by the connection loop.
-pub fn reply(line: &str, st: &State) -> String {
+pub fn reply(line: &str, st: &Arc<State>) -> String {
     let mut w = line.trim().splitn(3, ' ');
     match (w.next().unwrap_or(""), w.next(), w.next()) {
         ("describe", None, _) => {
@@ -132,8 +132,10 @@ mod tests {
             assert!(d.contains(&format!("\"id\":\"{}\"", s.0)));
         }
         assert_eq!(ask("get rtc"), "{\"ok\":true,\"id\":\"rtc\",\"value\":null}");
-        assert_eq!(ask("set rtc hello world"), "{\"ok\":true}");
-        assert_eq!(ask("get rtc"), "{\"ok\":true,\"id\":\"rtc\",\"value\":\"hello world\"}");
+        assert!(ask("set rtc hello world").starts_with("{\"ok\":false,\"error\":\"usage"));
+        assert_eq!(ask("set temp 1"), "{\"ok\":false,\"error\":\"temp is read-only\"}");
+        st.set("rtc", "{\"valid\":true}");
+        assert_eq!(ask("get rtc"), "{\"ok\":true,\"id\":\"rtc\",\"value\":{\"valid\":true}}");
         assert_eq!(ask("get nope"), "{\"ok\":false,\"error\":\"unknown id nope\"}");
         assert!(ask("bogus").contains("\"ok\":false"));
 
