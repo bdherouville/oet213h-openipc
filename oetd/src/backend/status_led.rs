@@ -25,7 +25,10 @@ pub fn spawn(st: &Arc<State>) {
 
 pub fn set(value: &str, st: &Arc<State>) -> Result<(), String> {
     let c = value.trim();
-    rfid::send(&command(c).ok_or("usage: red | green | blue | default")?)?;
+    if c == "cycle" {
+        return cycle(st);
+    }
+    rfid::send(&command(c).ok_or("usage: red | green | blue | default | cycle")?)?;
     publish(st, ID, &format!("{{\"color\":\"{c}\"}}"), c);
     Ok(())
 }

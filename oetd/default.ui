@@ -1,0 +1,20 @@
+oetd-ui 1
+# Built-in screen: the camera band in the middle, five tiles on each side, five rows below.
+# Loaded when /run/data/oetd/ui.conf and ui.conf.prev are absent or invalid (docs/spec/oetd-ui.md).
+screen bg=#080a0e
+video  x=131 y=0
+tile id=camera     x=0   y=0   w=131 h=120 tap="set camera antiflicker cycle"
+tile id=touch      x=0   y=120 w=131 h=120
+tile id=rfid       x=0   y=240 w=131 h=120
+tile id=mic        x=0   y=360 w=131 h=120
+tile id=display    x=0   y=480 w=131 h=120 tap="set display test"
+tile id=status-led x=469 y=0   w=131 h=120 tap="set status-led cycle"
+tile id=buzzer     x=469 y=120 w=131 h=120 tap="set buzzer beep"
+tile id=speaker    x=469 y=240 w=131 h=120 tap="set speaker tone 1000 500"
+tile id=lights     x=469 y=360 w=131 h=120 tap="set lights cycle"
+tile id=backlight  x=469 y=480 w=131 h=120 tap="set backlight off 3"
+tile id=network    x=0   y=600 w=600 h=84
+tile id=usb        x=0   y=684 w=600 h=84
+tile id=rtc        x=0   y=768 w=600 h=84
+tile id=storage    x=0   y=852 w=600 h=84
+tile id=temp       x=0   y=936 w=600 h=84

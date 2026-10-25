@@ -29,15 +29,18 @@ fn show(st: &State) {
     publish(st, ID, &format!("{{\"white\":{w},\"ir\":{i}}}"), text);
 }
 
-/// `white 0|1` or `ir 0|1`.
+/// `white 0|1`, `ir 0|1` or `cycle`.
 pub fn set(value: &str, st: &Arc<State>) -> Result<(), String> {
+    if value.trim() == "cycle" {
+        return cycle(st);
+    }
     let mut w = value.split_whitespace();
     let (bit, g) = match w.next() {
         Some("white") => (1, WHITE),
         Some("ir") => (2, IR),
-        _ => return Err("usage: white 0|1 | ir 0|1".into()),
+        _ => return Err("usage: white 0|1 | ir 0|1 | cycle".into()),
     };
-    let on = on_off(w.next().unwrap_or("")).ok_or("usage: white 0|1 | ir 0|1")?;
+    let on = on_off(w.next().unwrap_or("")).ok_or("usage: white 0|1 | ir 0|1 | cycle")?;
     gpio(g, on)?;
     if on { BITS.fetch_or(bit, Ordering::SeqCst) } else { BITS.fetch_and(!bit, Ordering::SeqCst) };
     show(st);

@@ -19,7 +19,6 @@
 
 #define BAND_W 338 /* the portrait video, centred at the top of the 600 wide screen */
 #define BAND_H 600
-#define BAND_X 131
 #define SRC_W 600 /* the VPSS band, landscape: VI/VPSS rotation gave no frames, TDE rotates it */
 #define SRC_H 338
 #define SRC_STRIDE 1200
@@ -31,6 +30,8 @@
 int oet_cam_start(void);
 int oet_cam_stop(void);
 
+/* Where the band goes on screen; oetd moves or hides it when the layout changes (oet_video_place). */
+static volatile int band_x = 131, band_y = 0, band_on = 1;
 static HI_U64 band_phys, tmp_phys;
 static void *band_virt, *tmp_virt;
 static unsigned char *fb_map;
@@ -101,8 +102,19 @@ static int blit(const VIDEO_FRAME_INFO_S *f)
         HI_TDE2_Reset();
         return rc;
     }
-    for (int y = 0; y < BAND_H; y++) memcpy(fb_map + y * FB_STRIDE + BAND_X * 2, (char *)band_virt + y * BUF_STRIDE, BAND_W * 2);
+    int bx = band_x, by = band_y;
+    if (band_on)
+        for (int y = 0; y < BAND_H; y++) memcpy(fb_map + (by + y) * FB_STRIDE + bx * 2, (char *)band_virt + y * BUF_STRIDE, BAND_W * 2);
     return 0; /* ponytail: one page, tearing possible; flip pages if it shows */
+}
+
+/* x, y: top-left of the 338x600 band, already checked by oetd to fit on the 600x1024 screen. */
+void oet_video_place(int x, int y, int on)
+{
+    if (x < 0 || y < 0 || x + BAND_W > SCREEN_W || y + BAND_H > 1024) return;
+    band_x = x;
+    band_y = y;
+    band_on = on;
 }
 
 static void *loop(void *unused)

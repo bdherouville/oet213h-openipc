@@ -12,6 +12,7 @@ mod c {
         fn oet_video_start() -> i32;
         fn oet_video_stop() -> i32;
         fn oet_video_frames() -> u32;
+        fn oet_video_place(x: i32, y: i32, on: i32);
         fn oet_cam_antiflicker(hz: i32) -> i32;
         fn oet_ao_play(pcm: *const i16, samples: u32, volume_db: i32) -> i32;
         fn oet_ai_record(pcm: *mut i16, samples: u32, input_db: u32) -> i32;
@@ -27,6 +28,11 @@ mod c {
     }
     pub fn video_frames() -> u32 {
         unsafe { oet_video_frames() }
+    }
+    /// Moves the camera band to (x, y), or hides it with None.
+    pub fn video_place(at: Option<(usize, usize)>) {
+        let (x, y) = at.unwrap_or((131, 0));
+        unsafe { oet_video_place(x as i32, y as i32, at.is_some() as i32) };
     }
     pub fn antiflicker(hz: u8) -> bool {
         unsafe { oet_cam_antiflicker(hz as i32) == 0 }
@@ -62,6 +68,7 @@ mod c {
     pub fn video_frames() -> u32 {
         0
     }
+    pub fn video_place(_: Option<(usize, usize)>) {}
     pub fn antiflicker(_: u8) -> bool {
         false
     }

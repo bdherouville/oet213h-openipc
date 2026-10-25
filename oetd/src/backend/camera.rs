@@ -73,11 +73,14 @@ pub fn spawn(st: &Arc<State>) {
     });
 }
 
-/// `stream on|off` (or just `on|off`), `antiflicker 50|60|off`. `snapshot` is not built yet.
+/// `stream on|off` (or just `on|off`), `antiflicker 50|60|off|cycle`. `snapshot` is not built yet.
 pub fn set(value: &str, st: &Arc<State>) -> Result<(), String> {
     let v = value.trim();
+    if v == "antiflicker cycle" {
+        return cycle_antiflicker(st);
+    }
     if let Some(a) = v.strip_prefix("antiflicker ") {
-        let hz = match a.trim() { "50" => 50, "60" => 60, "off" | "0" => 0, _ => return Err("usage: antiflicker 50|60|off".into()) };
+        let hz = match a.trim() { "50" => 50, "60" => 60, "off" | "0" => 0, _ => return Err("usage: antiflicker 50|60|off|cycle".into()) };
         HZ.store(hz, Ordering::SeqCst);
         let r = apply();
         show(st, RUNNING.load(Ordering::SeqCst), FPS10.load(Ordering::SeqCst) as f64 / 10.0);

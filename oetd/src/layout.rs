@@ -1,0 +1,478 @@
+// Screen layouts, format `oetd-ui 1` (docs/spec/oetd-ui.md §2): one widget per line, `key=value`
+// tokens, double-quoted strings. A file is accepted whole or rejected with the first bad line.
+use crate::ui::{rgb555, H, W};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+pub const VIDEO_W: usize = 338;
+pub const VIDEO_H: usize = 600;
+const MAX_WIDGETS: usize = 64;
+const MAX_FILE: usize = 64 << 10;
+const MAX_IMAGES: usize = 2 << 20;
+pub const BUILTIN: &str = include_str!("../default.ui");
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Text {
+    pub text: String,
+    pub size: usize,
+    pub color: u16,
+    pub align: Align,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Kind {
+    Tile { id: String, title: String },
+    Value { id: String, field: String, text: Text },
+    Label(Text),
+    Button { text: Text, bg: u16, border: u16 },
+    Rect(u16),
+    Image { w: usize, h: usize, px: Vec<u16> },
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Widget {
+    pub kind: Kind,
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+    pub tap: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Layout {
+    pub bg: u16,
+    /// Top-left corner of the 338x600 camera band; None = `video none`.
+    pub video: Option<(usize, usize)>,
+    pub widgets: Vec<Widget>,
+}
+
+/// A rejected file: 1-based line number (0 = the whole file) and the reason.
+#[derive(Debug, PartialEq)]
+pub struct Error(pub usize, pub String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "line {}: {}", self.0, self.1)
+    }
+}
+
+/// `name` loads `images/<name>.img`: (w, h, pixels).
+pub type Images<'a> = &'a dyn Fn(&str) -> Option<(usize, usize, Vec<u16>)>;
+
+/// Splits `widget k=v k="v v"` into the name and its keys.
+fn tokens(line: &str) -> Result<(String, BTreeMap<String, String>), String> {
+    let mut c = line.chars().peekable();
+    let mut words = vec![];
+    loop {
+        while c.next_if(|ch| ch.is_whitespace()).is_some() {}
+        let Some(&first) = c.peek() else { break };
+        if first == '#' {
+            break;
+        }
+        let mut w = String::new();
+        while let Some(ch) = c.next_if(|ch| !ch.is_whitespace()) {
+            if ch != '"' {
+                w.push(ch);
+                continue;
+            }
+            loop {
+                match c.next() {
+                    None => return Err("unterminated string".into()),
+                    Some('"') => break,
+                    Some('\\') => match c.next() {
+                        Some('n') => w.push('\n'),
+                        Some(e @ ('"' | '\\')) => w.push(e),
+                        _ => return Err("bad escape (only \\\" \\\\ \\n)".into()),
+                    },
+                    Some(ch) => w.push(ch),
+                }
+            }
+        }
+        words.push(w);
+    }
+    let mut it = words.into_iter();
+    let name = it.next().unwrap_or_default();
+    let mut keys = BTreeMap::new();
+    for t in it {
+        if name == "video" && t == "none" {
+            keys.insert("none".into(), String::new());
+            continue;
+        }
+        let (k, v) = t.split_once('=').ok_or(format!("expected key=value, got {t}"))?;
+        if keys.insert(k.to_string(), v.to_string()).is_some() {
+            return Err(format!("duplicate key {k}"));
+        }
+    }
+    Ok((name, keys))
+}
+
+struct Keys(BTreeMap<String, String>);
+
+impl Keys {
+    fn take(&mut self, k: &str) -> Result<String, String> {
+        self.0.remove(k).ok_or(format!("missing {k}"))
+    }
+    fn num(&mut self, k: &str) -> Result<usize, String> {
+        let v = self.take(k)?;
+        v.parse().ok().filter(|_| v.bytes().all(|b| b.is_ascii_digit())).ok_or(format!("{k}={v}: not a number"))
+    }
+    fn color(&mut self, k: &str, default: Option<&str>) -> Result<u16, String> {
+        let v = self.0.remove(k).or(default.map(String::from)).ok_or(format!("missing {k}"))?;
+        let hex = v.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+        let n = u32::from_str_radix(hex.ok_or(format!("{k}={v}: expected #rrggbb"))?, 16).unwrap();
+        Ok(rgb555((n >> 16) as u16 & 0xff, (n >> 8) as u16 & 0xff, n as u16 & 0xff))
+    }
+    fn text(&mut self, text: String) -> Result<Text, String> {
+        let size = match self.0.remove("size").as_deref() {
+            None => 2,
+            Some(s @ ("1" | "2" | "3" | "4")) => s.parse().unwrap(),
+            Some(s) => return Err(format!("size={s}: expected 1-4")),
+        };
+        let align = match self.0.remove("align").as_deref() {
+            None | Some("left") => Align::Left,
+            Some("center") => Align::Center,
+            Some("right") => Align::Right,
+            Some(a) => return Err(format!("align={a}: expected left, center or right")),
+        };
+        Ok(Text { text, size, color: self.color("color", Some("#ffffff"))?, align })
+    }
+    fn done(self) -> Result<(), String> {
+        match self.0.keys().next() {
+            Some(k) => Err(format!("unknown key {k}")),
+            None => Ok(()),
+        }
+    }
+}
+
+fn id_ok(id: &str, ids: &[&str]) -> Result<String, String> {
+    ids.contains(&id).then(|| id.to_string()).ok_or(format!("unknown id {id}"))
+}
+
+fn tap_ok(t: &str, ids: &[&str]) -> Result<String, String> {
+    let mut w = t.splitn(3, ' ');
+    match (w.next(), w.next(), w.next()) {
+        (Some("set"), Some(id), Some(v)) if !v.trim().is_empty() => id_ok(id, ids).map(|_| t.to_string()),
+        _ => Err(format!("tap \"{t}\": expected \"set <id> <value>\"")),
+    }
+}
+
+fn name_ok(n: &str) -> bool {
+    (1..=32).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// Parses and checks a whole file. `ids` are the enabled oetd ids.
+pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
+    if src.len() > MAX_FILE {
+        return Err(Error(0, format!("file is over {} KiB", MAX_FILE >> 10)));
+    }
+    let mut l = Layout { bg: rgb555(8, 10, 14), video: Some((131, 0)), widgets: vec![] };
+    let (mut header, mut seen_screen, mut seen_video, mut image_bytes) = (false, false, false, 0);
+    let mut lines = vec![]; // line number of each widget
+    for (n, raw) in src.lines().enumerate().map(|(n, s)| (n + 1, s)) {
+        let e = |m: String| Error(n, m);
+        if !header {
+            match raw.split('#').next().unwrap().trim() {
+                "" => continue,
+                "oetd-ui 1" => header = true,
+                _ => return Err(e("the first line must be \"oetd-ui 1\"".into())),
+            }
+            continue;
+        }
+        let (name, keys) = tokens(raw).map_err(e)?;
+        if name.is_empty() {
+            continue;
+        }
+        let mut k = Keys(keys);
+        match name.as_str() {
+            "screen" => {
+                if seen_screen || !l.widgets.is_empty() || seen_video {
+                    return Err(e("screen must come once, before any other widget".into()));
+                }
+                seen_screen = true;
+                l.bg = k.color("bg", Some("#080a0e")).map_err(e)?;
+                k.done().map_err(e)?;
+                continue;
+            }
+            "video" => {
+                if seen_video {
+                    return Err(e("video given twice".into()));
+                }
+                seen_video = true;
+                l.video = if k.0.remove("none").is_some() {
+                    None
+                } else {
+                    let (x, y) = (k.num("x").map_err(e)?, k.num("y").map_err(e)?);
+                    if x + VIDEO_W > W || y + VIDEO_H > H {
+                        return Err(e(format!("video at {x},{y} does not fit on the screen")));
+                    }
+                    Some((x, y))
+                };
+                k.done().map_err(e)?;
+                continue;
+            }
+            _ => {}
+        }
+        if l.widgets.len() == MAX_WIDGETS {
+            return Err(e(format!("more than {MAX_WIDGETS} widgets")));
+        }
+        let w = (|| -> Result<Widget, String> {
+            let (x, y) = (k.num("x")?, k.num("y")?);
+            let mut tap = None;
+            let (kind, w, h) = match name.as_str() {
+                "image" => {
+                    let n = k.take("name")?;
+                    if !name_ok(&n) {
+                        return Err(format!("name={n}: expected [a-z0-9_-]{{1,32}}"));
+                    }
+                    let (w, h, px) = images(&n).ok_or(format!("image {n} is missing or malformed"))?;
+                    image_bytes += px.len() * 2;
+                    if image_bytes > MAX_IMAGES {
+                        return Err(format!("images are over {} MiB", MAX_IMAGES >> 20));
+                    }
+                    (Kind::Image { w, h, px }, w, h)
+                }
+                _ => {
+                    let (w, h) = (k.num("w")?, k.num("h")?);
+                    let kind = match name.as_str() {
+                        "tile" => {
+                            let id = id_ok(&k.take("id")?, ids)?;
+                            tap = k.0.remove("tap").map(|t| tap_ok(&t, ids)).transpose()?;
+                            Kind::Tile { title: k.0.remove("title").unwrap_or_else(|| id.clone()), id }
+                        }
+                        "value" => {
+                            let id = id_ok(&k.take("id")?, ids)?;
+                            let field = k.take("field")?;
+                            if field.is_empty() || !field.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+                                return Err(format!("field={field}: expected [a-z_]+"));
+                            }
+                            Kind::Value { id, field, text: k.text(String::new())? }
+                        }
+                        "label" => {
+                            let t = k.take("text")?;
+                            Kind::Label(k.text(t)?)
+                        }
+                        "button" => {
+                            let t = k.take("text")?;
+                            tap = Some(tap_ok(&k.take("tap")?, ids)?);
+                            let (bg, border) = (k.color("bg", Some("#1a1e28"))?, k.color("border", Some("#343a48"))?);
+                            Kind::Button { text: k.text(t)?, bg, border }
+                        }
+                        "rect" => Kind::Rect(k.color("color", None)?),
+                        other => return Err(format!("unknown widget {other}")),
+                    };
+                    (kind, w, h)
+                }
+            };
+            if w == 0 || h == 0 || x + w > W || y + h > H {
+                return Err(format!("{name} at {x},{y} size {w}x{h} does not fit on the 600x1024 screen"));
+            }
+            Ok(Widget { kind, x, y, w, h, tap })
+        })()
+        .map_err(e)?;
+        k.done().map_err(e)?;
+        l.widgets.push(w);
+        lines.push(n);
+    }
+    if !header {
+        return Err(Error(0, "empty file (the first line must be \"oetd-ui 1\")".into()));
+    }
+    if let Some((vx, vy)) = l.video {
+        for (w, n) in l.widgets.iter().zip(&lines) {
+            if w.x < vx + VIDEO_W && vx < w.x + w.w && w.y < vy + VIDEO_H && vy < w.y + w.h {
+                return Err(Error(*n, "overlaps the video band".into()));
+            }
+        }
+    }
+    Ok(l)
+}
+
+impl Layout {
+    /// The topmost tappable widget under (x, y): its index and its request line.
+    pub fn hit(&self, x: i32, y: i32) -> Option<(usize, &str)> {
+        let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
+        self.widgets.iter().enumerate().rev().find_map(|(i, w)| {
+            let inside = x >= w.x && x < w.x + w.w && y >= w.y && y < w.y + w.h;
+            match (&w.kind, &w.tap) {
+                (Kind::Tile { .. } | Kind::Button { .. }, Some(t)) if inside => Some((i, t.as_str())),
+                _ if inside => Some((i, "")), // an opaque widget swallows the touch
+                _ => None,
+            }
+        })
+        .filter(|(_, t)| !t.is_empty())
+    }
+}
+
+/// `images/<name>.img`: u32 LE width, u32 LE height, then w*h ARGB1555 pixels, u16 LE.
+pub fn decode_image(b: &[u8]) -> Option<(usize, usize, Vec<u16>)> {
+    let w = u32::from_le_bytes(b.get(0..4)?.try_into().ok()?) as usize;
+    let h = u32::from_le_bytes(b.get(4..8)?.try_into().ok()?) as usize;
+    if w == 0 || h == 0 || w > W || h > H || b.len() != 8 + w * h * 2 {
+        return None;
+    }
+    Some((w, h, b[8..].chunks(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect()))
+}
+
+/// The layout on screen, and a counter bumped by every change so the draw loop notices.
+static CURRENT: Mutex<Option<(u64, Arc<Layout>)>> = Mutex::new(None);
+
+pub fn current() -> (u64, Arc<Layout>) {
+    let mut g = CURRENT.lock().unwrap();
+    g.get_or_insert_with(|| (0, Arc::new(builtin()))).clone()
+}
+
+pub fn install(l: Layout) {
+    let mut g = CURRENT.lock().unwrap();
+    let gen = g.as_ref().map_or(0, |c| c.0) + 1;
+    *g = Some((gen, Arc::new(l)));
+}
+
+pub fn ids() -> Vec<&'static str> {
+    crate::spec::SPEC.iter().map(|s| s.0).collect()
+}
+
+pub fn builtin() -> Layout {
+    parse(BUILTIN, &ids(), &|_| None).expect("default.ui")
+}
+
+/// One top-level scalar field of a flat JSON object written by oetd: strings unquoted.
+pub fn json_field(json: &str, field: &str) -> Option<String> {
+    let (mut depth, mut in_str, mut esc) = (0, false, false);
+    let b = json.as_bytes();
+    let key = format!("\"{field}\":");
+    for i in 0..b.len() {
+        let ch = b[i];
+        if in_str {
+            match (esc, ch) {
+                (true, _) => esc = false,
+                (_, b'\\') => esc = true,
+                (_, b'"') => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            b'"' if depth == 1 && json[i..].starts_with(&key) => {
+                let v = json[i + key.len()..].trim_start();
+                return if let Some(s) = v.strip_prefix('"') {
+                    let mut o = String::new();
+                    let mut c = s.chars();
+                    while let Some(ch) = c.next() {
+                        match ch {
+                            '"' => return Some(o),
+                            '\\' => match c.next()? {
+                                'n' => o.push('\n'),
+                                'u' => o.push(char::from_u32(u32::from_str_radix(&c.by_ref().take(4).collect::<String>(), 16).ok()?)?),
+                                e => o.push(e),
+                            },
+                            ch => o.push(ch),
+                        }
+                    }
+                    None
+                } else {
+                    let end = v.find([',', '}', ']']).unwrap_or(v.len());
+                    Some(v[..end].trim().to_string()).filter(|s| !s.is_empty() && !s.starts_with(['{', '[']))
+                };
+            }
+            b'"' => in_str = true,
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    const IDS: &[&str] = &["camera", "temp", "lights", "speaker"];
+
+    fn img(name: &str) -> Option<(usize, usize, Vec<u16>)> {
+        (name == "logo").then(|| (10, 4, vec![0x8000; 40]))
+    }
+
+    #[test]
+    fn builtin_parses() {
+        let l = builtin();
+        assert_eq!(l.widgets.len(), 15);
+        assert_eq!(l.video, Some((131, 0)));
+    }
+
+    #[test]
+    fn samples_in_tests_ui() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ui");
+        let mut n = 0;
+        for e in fs::read_dir(format!("{dir}/ok")).unwrap() {
+            let p = e.unwrap().path();
+            let r = parse(&fs::read_to_string(&p).unwrap(), IDS, &img);
+            assert!(r.is_ok(), "{}: {:?}", p.display(), r.err());
+            n += 1;
+        }
+        // bad/*.conf: the first line says `# line N: <part of the reason>`.
+        for e in fs::read_dir(format!("{dir}/bad")).unwrap() {
+            let p = e.unwrap().path();
+            let src = fs::read_to_string(&p).unwrap();
+            let want = src.lines().next().unwrap().strip_prefix("# line ").unwrap();
+            let (line, reason) = want.split_once(": ").unwrap();
+            let got = parse(&src, IDS, &img).expect_err(&p.display().to_string());
+            assert_eq!(got.0.to_string(), line, "{}: {got}", p.display());
+            assert!(got.1.contains(reason), "{}: {got}", p.display());
+            n += 1;
+        }
+        assert!(n >= 20, "only {n} samples");
+    }
+
+    #[test]
+    fn hit_topmost_and_untappable() {
+        let src = "oetd-ui 1\nvideo none\nbutton x=0 y=0 w=100 h=100 text=a tap=\"set lights cycle\"\n\
+                   button x=50 y=50 w=100 h=100 text=b tap=\"set speaker tone 1000 500\"\n\
+                   label x=0 y=200 w=100 h=100 text=c\ntile id=temp x=0 y=400 w=100 h=100\n";
+        let l = parse(src, IDS, &img).unwrap();
+        assert_eq!(l.hit(10, 10), Some((0, "set lights cycle")));
+        assert_eq!(l.hit(60, 60), Some((1, "set speaker tone 1000 500")));
+        assert_eq!(l.hit(10, 210), None);
+        assert_eq!(l.hit(10, 410), None); // tile without tap
+        assert_eq!(l.hit(-1, 10), None);
+        assert_eq!(l.hit(599, 1023), None);
+    }
+
+    #[test]
+    fn strings_and_colors() {
+        let l = parse("oetd-ui 1 # c\nvideo none\nlabel x=0 y=0 w=600 h=40 text=\"Sonnez \\\"ici\\\"\\nmerci\" color=#ff0000\n", IDS, &img).unwrap();
+        let Kind::Label(t) = &l.widgets[0].kind else { panic!() };
+        assert_eq!(t.text, "Sonnez \"ici\"\nmerci");
+        assert_eq!(t.color, 0x8000 | 31 << 10);
+    }
+
+    #[test]
+    fn image_header() {
+        let mut b = vec![2, 0, 0, 0, 1, 0, 0, 0];
+        b.extend([0x00, 0x80, 0x1f, 0x00]);
+        assert_eq!(decode_image(&b), Some((2, 1, vec![0x8000, 0x001f])));
+        assert_eq!(decode_image(&b[..10]), None);
+        assert_eq!(decode_image(&[0; 8]), None);
+    }
+
+    #[test]
+    fn json_fields() {
+        let j = r#"{"celsius":47.5,"name":"a\"b","n":{"celsius":1},"ok":true,"list":[1,2]}"#;
+        assert_eq!(json_field(j, "celsius").as_deref(), Some("47.5"));
+        assert_eq!(json_field(j, "name").as_deref(), Some("a\"b"));
+        assert_eq!(json_field(j, "ok").as_deref(), Some("true"));
+        assert_eq!(json_field(j, "n"), None);
+        assert_eq!(json_field(j, "list"), None);
+        assert_eq!(json_field(j, "missing"), None);
+    }
+}

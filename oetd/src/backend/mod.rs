@@ -1,5 +1,5 @@
 // One module per peripheral, keyed by the `oetd id` of INDEX.md.
-use crate::{state::State, ui};
+use crate::{layout, state::State};
 use std::{
     fs,
     path::Path,
@@ -74,29 +74,30 @@ pub fn set(id: &str, value: &str, st: &Arc<State>) -> Result<(), String> {
     }
 }
 
-/// A finger went down at (x, y): wake the screen, then run the action of the tile under it.
+/// A finger went down at (x, y): wake the screen, then run the tap of the widget under it.
 pub fn on_touch(x: i32, y: i32, st: &Arc<State>) {
     if backlight::wake(st) {
         return; // the screen was dark: this touch only wakes it
     }
-    let Some(i) = ui::hit(x, y) else { return };
-    let st = st.clone();
+    let l = layout::current().1;
+    let Some((i, tap)) = l.hit(x, y) else { return };
+    display::flash(i);
+    let (tap, st) = (tap.to_string(), st.clone());
     // Actions can take seconds (a tone); the touch thread must not wait for them.
     thread::spawn(move || {
-        let r = match IDS[i] {
-            camera::ID => camera::cycle_antiflicker(&st),
-            status_led::ID => status_led::cycle(&st),
-            buzzer::ID => buzzer::set("beep", &st),
-            speaker::ID => speaker::set("tone 1000 500", &st),
-            lights::ID => lights::cycle(&st),
-            backlight::ID => backlight::off_for(Duration::from_secs(3), &st),
-            display::ID => display::set("test", &st),
-            _ => Ok(()),
-        };
-        if let Err(e) = r {
-            eprintln!("oetd: tap {}: {e}", IDS[i]);
+        if let Err(e) = run_tap(&tap, &st) {
+            println!("OETD tap error {tap}: {e}");
         }
     });
+}
+
+/// A layout tap: exactly `set <id> <value>`, as checked by layout::parse.
+pub fn run_tap(tap: &str, st: &Arc<State>) -> Result<(), String> {
+    let mut w = tap.splitn(3, ' ');
+    match (w.next(), w.next(), w.next()) {
+        (Some("set"), Some(id), Some(v)) => set(id, v, st),
+        _ => Err("not a set request".into()),
+    }
 }
 
 /// Stores a state value and the text of its tile.

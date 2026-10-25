@@ -1,66 +1,45 @@
-// Tile painter on a 600x1024 ARGB1555 buffer (bit 15 = opaque). The portrait video sits in
-// VIDEO (x 131..469, y 0..600), written by video.c and never touched here. Tiles 0..5 are stacked
-// on its left, 5..10 on its right, 10..15 are full-width rows below it.
+// Painter on a 600x1024 ARGB1555 buffer (bit 15 = opaque). It draws a `Layout` everywhere but the
+// camera band, which video.c writes 30 times per second.
+use crate::layout::{Align, Kind, Layout, Text, VIDEO_H, VIDEO_W};
+
 pub const W: usize = 600;
 pub const H: usize = 1024;
-pub const VIDEO: (usize, usize, usize, usize) = (131, 0, 338, 600); // x, y, w, h
-pub const SIDE_W: usize = 131;
-pub const SIDE_H: usize = 120;
-pub const ROW_H: usize = 84;
-pub const TILES: usize = 15;
-const GAP: usize = 2; // each tile is inset by this much on every side of its cell
+const GAP: usize = 2; // a tile is inset by this much on every side of its cell
 
-const fn rgb(r: u16, g: u16, b: u16) -> u16 {
+pub const fn rgb555(r: u16, g: u16, b: u16) -> u16 {
     0x8000 | (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3)
 }
-const BG: u16 = rgb(8, 10, 14);
-const IDLE: u16 = rgb(26, 30, 40);
-const RECENT: u16 = rgb(14, 92, 68);
-const BORDER: u16 = rgb(52, 58, 72);
-const BORDER_RECENT: u16 = rgb(80, 230, 170);
-const TITLE: u16 = rgb(130, 140, 156);
-const TITLE_RECENT: u16 = rgb(190, 245, 225);
-const VALUE: u16 = rgb(255, 255, 255);
+const IDLE: u16 = rgb555(26, 30, 40);
+const RECENT: u16 = rgb555(14, 92, 68);
+const BORDER: u16 = rgb555(52, 58, 72);
+const BORDER_RECENT: u16 = rgb555(80, 230, 170);
+const TITLE: u16 = rgb555(130, 140, 156);
+const TITLE_RECENT: u16 = rgb555(190, 245, 225);
+const VALUE: u16 = rgb555(255, 255, 255);
 
-pub struct Tile<'a> {
-    pub title: &'a str,
-    pub value: &'a str,
-    pub recent: bool,
+/// What the painter needs from the running daemon.
+pub struct Live<'a> {
+    /// Tile text of an id, and whether it changed in the last 1.5 s.
+    pub tile: &'a dyn Fn(&str) -> (String, bool),
+    /// `get <id>` JSON.
+    pub get: &'a dyn Fn(&str) -> Option<String>,
+    /// Index of a button tapped in the last 150 ms.
+    pub flash: Option<usize>,
 }
 
-/// Cell (x, y, w, h) of tile `i`, before the gap.
-pub fn rect(i: usize) -> (usize, usize, usize, usize) {
-    match i {
-        0..=4 => (0, i * SIDE_H, SIDE_W, SIDE_H),
-        5..=9 => (VIDEO.0 + VIDEO.2, (i - 5) * SIDE_H, SIDE_W, SIDE_H),
-        _ => (0, VIDEO.3 + (i - 10) * ROW_H, W, ROW_H),
-    }
+/// True inside the camera band of `l`.
+pub fn in_video(l: &Layout, x: usize, y: usize) -> bool {
+    l.video.is_some_and(|(vx, vy)| x >= vx && x < vx + VIDEO_W && y >= vy && y < vy + VIDEO_H)
 }
 
-/// Tile index under a touch, None over the video or outside the screen.
-pub fn hit(x: i32, y: i32) -> Option<usize> {
-    if x < 0 || y < 0 || x >= W as i32 || y >= (VIDEO.3 + 5 * ROW_H) as i32 {
-        return None;
-    }
-    let (x, y) = (x as usize, y as usize);
-    if y >= VIDEO.3 {
-        return Some(10 + (y - VIDEO.3) / ROW_H);
-    }
-    match x {
-        _ if x < SIDE_W => Some(y / SIDE_H),
-        _ if x >= VIDEO.0 + VIDEO.2 => Some(5 + y / SIDE_H),
-        _ => None,
-    }
-}
-
-/// Draws `s` with the 8x8 font enlarged `k` times; returns nothing, clips at `max_x`.
+/// Draws `s` with the 8x8 font enlarged `k` times; clips at `max_x`.
 fn text(fb: &mut [u16], x: usize, y: usize, s: &str, k: usize, col: u16, max_x: usize) {
     for (n, c) in s.chars().enumerate() {
         let gx = x + n * 8 * k;
         if gx + 8 * k > max_x {
             break;
         }
-        for (row, bits) in glyph(c).iter().enumerate() {
+        for (row, bits) in crate::font::glyph(c).iter().enumerate() {
             for bit in 0..8 {
                 if bits >> bit & 1 == 1 {
                     for (dx, dy) in (0..k * k).map(|n| (n % k, n / k)) {
@@ -72,180 +51,256 @@ fn text(fb: &mut [u16], x: usize, y: usize, s: &str, k: usize, col: u16, max_x: 
     }
 }
 
-/// Fills everything but the video, then draws the tiles.
-pub fn draw(fb: &mut [u16], tiles: &[Tile]) {
+/// A rounded box with a 1 px border: the tile and button look.
+fn boxed(fb: &mut [u16], ox: usize, oy: usize, w: usize, h: usize, bg: u16, border: u16) {
+    for y in 0..h {
+        for x in 0..w {
+            let (ex, ey) = (x.min(w - 1 - x), y.min(h - 1 - y));
+            if ex + ey < 3 {
+                continue; // rounded corner: leave the background
+            }
+            fb[(oy + y) * W + ox + x] = if ex == 0 || ey == 0 || ex + ey == 3 { border } else { bg };
+        }
+    }
+}
+
+/// Wrapped, aligned text inside (x, y, w, h); `middle` centres it vertically.
+fn block(fb: &mut [u16], (x, y, w, h): (usize, usize, usize, usize), t: &Text, s: &str, middle: bool) {
+    let (k, cols) = (t.size, (w / (8 * t.size)).max(1));
+    let mut lines = vec![];
+    for l in s.split('\n') {
+        let c: Vec<char> = l.chars().collect();
+        lines.extend(if c.is_empty() { vec![String::new()] } else { c.chunks(cols).map(|p| p.iter().collect()).collect() });
+    }
+    let lh = 10 * k;
+    lines.truncate((h / lh).max(1));
+    let top = if middle { y + h.saturating_sub(lines.len() * lh - 2 * k) / 2 } else { y };
+    for (n, l) in lines.iter().enumerate() {
+        let (ly, lw) = (top + n * lh, l.chars().count() * 8 * k);
+        if ly + 8 * k > y + h {
+            break;
+        }
+        let lx = match t.align {
+            Align::Left => x,
+            Align::Center => x + w.saturating_sub(lw) / 2,
+            Align::Right => x + w.saturating_sub(lw),
+        };
+        text(fb, lx, ly, l, k, t.color, x + w);
+    }
+}
+
+/// Fills everything but the video with the background, then draws the widgets in file order.
+pub fn render(fb: &mut [u16], l: &Layout, live: &Live) {
     assert!(fb.len() >= W * H);
-    let (vx, vy, vw, vh) = VIDEO;
     for y in 0..H {
         for x in 0..W {
-            if !(x >= vx && x < vx + vw && y >= vy && y < vy + vh) {
-                fb[y * W + x] = BG;
+            if !in_video(l, x, y) {
+                fb[y * W + x] = l.bg;
             }
         }
     }
-    for (i, t) in tiles.iter().take(TILES).enumerate() {
-        let (cx, cy, cw, ch) = rect(i);
-        let (ox, oy, w, h) = (cx + GAP, cy + GAP, cw - 2 * GAP, ch - 2 * GAP);
-        let (bg, border, title) = if t.recent { (RECENT, BORDER_RECENT, TITLE_RECENT) } else { (IDLE, BORDER, TITLE) };
-        for y in 0..h {
-            for x in 0..w {
-                let (ex, ey) = (x.min(w - 1 - x), y.min(h - 1 - y));
-                if ex + ey < 3 {
-                    continue; // rounded corner: leave the background
+    for (i, wd) in l.widgets.iter().enumerate() {
+        let r = (wd.x, wd.y, wd.w, wd.h);
+        match &wd.kind {
+            Kind::Tile { id, title } => {
+                let (value, recent) = (live.tile)(id);
+                let (ox, oy, w, h) = (wd.x + GAP, wd.y + GAP, wd.w - 2 * GAP, wd.h - 2 * GAP);
+                let (bg, border, tc) = if recent { (RECENT, BORDER_RECENT, TITLE_RECENT) } else { (IDLE, BORDER, TITLE) };
+                boxed(fb, ox, oy, w, h, bg, border);
+                let max_x = ox + w - 6;
+                text(fb, ox + 6, oy + 6, title, 1, tc, max_x);
+                for (n, line) in value.lines().take(4).enumerate() {
+                    // x2 when the line fits, else x1
+                    let k = if 6 + line.chars().count() * 16 <= w - 6 { 2 } else { 1 };
+                    let y = oy + 22 + n * 20;
+                    if y + 8 * k <= oy + h {
+                        text(fb, ox + 6, y, line, k, VALUE, max_x);
+                    }
                 }
-                fb[(oy + y) * W + ox + x] = if ex == 0 || ey == 0 || ex + ey == 3 { border } else { bg };
             }
-        }
-        let max_x = ox + w - 6;
-        text(fb, ox + 6, oy + 6, t.title, 1, title, max_x);
-        for (n, line) in t.value.lines().take(4).enumerate() {
-            // x2 when the line fits, else x1: nothing is cut off for the texts we publish
-            let k = if 6 + line.chars().count() * 16 <= w - 6 { 2 } else { 1 };
-            let y = oy + 22 + n * 20;
-            if y + 8 * k <= oy + h {
-                text(fb, ox + 6, y, line, k, VALUE, max_x);
+            Kind::Value { id, field, text: t } => {
+                let v = (live.get)(id).and_then(|j| crate::layout::json_field(&j, field)).unwrap_or_else(|| "-".into());
+                block(fb, r, t, &v, false);
+            }
+            Kind::Label(t) => block(fb, r, t, &t.text, false),
+            Kind::Button { text: t, bg, border } => {
+                let (bg, border) = if live.flash == Some(i) { (RECENT, BORDER_RECENT) } else { (*bg, *border) };
+                boxed(fb, wd.x, wd.y, wd.w, wd.h, bg, border);
+                block(fb, (wd.x + 4, wd.y + 2, wd.w - 8, wd.h - 4), t, &t.text, true);
+            }
+            Kind::Rect(c) => {
+                for y in wd.y..wd.y + wd.h {
+                    fb[y * W + wd.x..y * W + wd.x + wd.w].fill(*c);
+                }
+            }
+            Kind::Image { w, px, .. } => {
+                for (n, p) in px.iter().enumerate() {
+                    if p & 0x8000 != 0 {
+                        fb[(wd.y + n / w) * W + wd.x + n % w] = *p;
+                    }
+                }
             }
         }
     }
 }
 
-fn glyph(c: char) -> [u8; 8] {
-    let c = if (' '..='~').contains(&c) { c } else { '?' };
-    FONT[c as usize - 0x20]
-}
+// The static painter that `default.ui` replaced, kept to prove the new one draws the same pixels.
+#[cfg(test)]
+mod legacy {
+    use super::*;
+    pub const VIDEO: (usize, usize, usize, usize) = (131, 0, 338, 600);
+    pub const SIDE_W: usize = 131;
+    pub const SIDE_H: usize = 120;
+    pub const ROW_H: usize = 84;
+    pub const TILES: usize = 15;
+    pub const BG: u16 = rgb555(8, 10, 14);
 
-// font8x8_basic (public domain, Daniel Hepper), 0x20..0x7E, LSB = leftmost pixel.
-const FONT: [[u8; 8]; 95] = [
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x18, 0x3C, 0x3C, 0x18, 0x18, 0x00, 0x18, 0x00],
-    [0x36, 0x36, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x36, 0x36, 0x7F, 0x36, 0x7F, 0x36, 0x36, 0x00],
-    [0x0C, 0x3E, 0x03, 0x1E, 0x30, 0x1F, 0x0C, 0x00],
-    [0x00, 0x63, 0x33, 0x18, 0x0C, 0x66, 0x63, 0x00],
-    [0x1C, 0x36, 0x1C, 0x6E, 0x3B, 0x33, 0x6E, 0x00],
-    [0x06, 0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x18, 0x0C, 0x06, 0x06, 0x06, 0x0C, 0x18, 0x00],
-    [0x06, 0x0C, 0x18, 0x18, 0x18, 0x0C, 0x06, 0x00],
-    [0x00, 0x66, 0x3C, 0xFF, 0x3C, 0x66, 0x00, 0x00],
-    [0x00, 0x0C, 0x0C, 0x3F, 0x0C, 0x0C, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C, 0x06],
-    [0x00, 0x00, 0x00, 0x3F, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C, 0x00],
-    [0x60, 0x30, 0x18, 0x0C, 0x06, 0x03, 0x01, 0x00],
-    [0x3E, 0x63, 0x73, 0x7B, 0x6F, 0x67, 0x3E, 0x00],
-    [0x0C, 0x0E, 0x0C, 0x0C, 0x0C, 0x0C, 0x3F, 0x00],
-    [0x1E, 0x33, 0x30, 0x1C, 0x06, 0x33, 0x3F, 0x00],
-    [0x1E, 0x33, 0x30, 0x1C, 0x30, 0x33, 0x1E, 0x00],
-    [0x38, 0x3C, 0x36, 0x33, 0x7F, 0x30, 0x78, 0x00],
-    [0x3F, 0x03, 0x1F, 0x30, 0x30, 0x33, 0x1E, 0x00],
-    [0x1C, 0x06, 0x03, 0x1F, 0x33, 0x33, 0x1E, 0x00],
-    [0x3F, 0x33, 0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x00],
-    [0x1E, 0x33, 0x33, 0x1E, 0x33, 0x33, 0x1E, 0x00],
-    [0x1E, 0x33, 0x33, 0x3E, 0x30, 0x18, 0x0E, 0x00],
-    [0x00, 0x0C, 0x0C, 0x00, 0x00, 0x0C, 0x0C, 0x00],
-    [0x00, 0x0C, 0x0C, 0x00, 0x00, 0x0C, 0x0C, 0x06],
-    [0x18, 0x0C, 0x06, 0x03, 0x06, 0x0C, 0x18, 0x00],
-    [0x00, 0x00, 0x3F, 0x00, 0x00, 0x3F, 0x00, 0x00],
-    [0x06, 0x0C, 0x18, 0x30, 0x18, 0x0C, 0x06, 0x00],
-    [0x1E, 0x33, 0x30, 0x18, 0x0C, 0x00, 0x0C, 0x00],
-    [0x3E, 0x63, 0x7B, 0x7B, 0x7B, 0x03, 0x1E, 0x00],
-    [0x0C, 0x1E, 0x33, 0x33, 0x3F, 0x33, 0x33, 0x00],
-    [0x3F, 0x66, 0x66, 0x3E, 0x66, 0x66, 0x3F, 0x00],
-    [0x3C, 0x66, 0x03, 0x03, 0x03, 0x66, 0x3C, 0x00],
-    [0x1F, 0x36, 0x66, 0x66, 0x66, 0x36, 0x1F, 0x00],
-    [0x7F, 0x46, 0x16, 0x1E, 0x16, 0x46, 0x7F, 0x00],
-    [0x7F, 0x46, 0x16, 0x1E, 0x16, 0x06, 0x0F, 0x00],
-    [0x3C, 0x66, 0x03, 0x03, 0x73, 0x66, 0x7C, 0x00],
-    [0x33, 0x33, 0x33, 0x3F, 0x33, 0x33, 0x33, 0x00],
-    [0x1E, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00],
-    [0x78, 0x30, 0x30, 0x30, 0x33, 0x33, 0x1E, 0x00],
-    [0x67, 0x66, 0x36, 0x1E, 0x36, 0x66, 0x67, 0x00],
-    [0x0F, 0x06, 0x06, 0x06, 0x46, 0x66, 0x7F, 0x00],
-    [0x63, 0x77, 0x7F, 0x7F, 0x6B, 0x63, 0x63, 0x00],
-    [0x63, 0x67, 0x6F, 0x7B, 0x73, 0x63, 0x63, 0x00],
-    [0x1C, 0x36, 0x63, 0x63, 0x63, 0x36, 0x1C, 0x00],
-    [0x3F, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x0F, 0x00],
-    [0x1E, 0x33, 0x33, 0x33, 0x3B, 0x1E, 0x38, 0x00],
-    [0x3F, 0x66, 0x66, 0x3E, 0x36, 0x66, 0x67, 0x00],
-    [0x1E, 0x33, 0x07, 0x0E, 0x38, 0x33, 0x1E, 0x00],
-    [0x3F, 0x2D, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00],
-    [0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x3F, 0x00],
-    [0x33, 0x33, 0x33, 0x33, 0x33, 0x1E, 0x0C, 0x00],
-    [0x63, 0x63, 0x63, 0x6B, 0x7F, 0x77, 0x63, 0x00],
-    [0x63, 0x63, 0x36, 0x1C, 0x1C, 0x36, 0x63, 0x00],
-    [0x33, 0x33, 0x33, 0x1E, 0x0C, 0x0C, 0x1E, 0x00],
-    [0x7F, 0x63, 0x31, 0x18, 0x4C, 0x66, 0x7F, 0x00],
-    [0x1E, 0x06, 0x06, 0x06, 0x06, 0x06, 0x1E, 0x00],
-    [0x03, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x40, 0x00],
-    [0x1E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x1E, 0x00],
-    [0x08, 0x1C, 0x36, 0x63, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF],
-    [0x0C, 0x0C, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x1E, 0x30, 0x3E, 0x33, 0x6E, 0x00],
-    [0x07, 0x06, 0x06, 0x3E, 0x66, 0x66, 0x3B, 0x00],
-    [0x00, 0x00, 0x1E, 0x33, 0x03, 0x33, 0x1E, 0x00],
-    [0x38, 0x30, 0x30, 0x3E, 0x33, 0x33, 0x6E, 0x00],
-    [0x00, 0x00, 0x1E, 0x33, 0x3F, 0x03, 0x1E, 0x00],
-    [0x1C, 0x36, 0x06, 0x0F, 0x06, 0x06, 0x0F, 0x00],
-    [0x00, 0x00, 0x6E, 0x33, 0x33, 0x3E, 0x30, 0x1F],
-    [0x07, 0x06, 0x36, 0x6E, 0x66, 0x66, 0x67, 0x00],
-    [0x0C, 0x00, 0x0E, 0x0C, 0x0C, 0x0C, 0x1E, 0x00],
-    [0x30, 0x00, 0x30, 0x30, 0x30, 0x33, 0x33, 0x1E],
-    [0x07, 0x06, 0x66, 0x36, 0x1E, 0x36, 0x67, 0x00],
-    [0x0E, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00],
-    [0x00, 0x00, 0x33, 0x7F, 0x7F, 0x6B, 0x63, 0x00],
-    [0x00, 0x00, 0x1F, 0x33, 0x33, 0x33, 0x33, 0x00],
-    [0x00, 0x00, 0x1E, 0x33, 0x33, 0x33, 0x1E, 0x00],
-    [0x00, 0x00, 0x3B, 0x66, 0x66, 0x3E, 0x06, 0x0F],
-    [0x00, 0x00, 0x6E, 0x33, 0x33, 0x3E, 0x30, 0x78],
-    [0x00, 0x00, 0x3B, 0x6E, 0x66, 0x06, 0x0F, 0x00],
-    [0x00, 0x00, 0x3E, 0x03, 0x1E, 0x30, 0x1F, 0x00],
-    [0x08, 0x0C, 0x3E, 0x0C, 0x0C, 0x2C, 0x18, 0x00],
-    [0x00, 0x00, 0x33, 0x33, 0x33, 0x33, 0x6E, 0x00],
-    [0x00, 0x00, 0x33, 0x33, 0x33, 0x1E, 0x0C, 0x00],
-    [0x00, 0x00, 0x63, 0x6B, 0x7F, 0x7F, 0x36, 0x00],
-    [0x00, 0x00, 0x63, 0x36, 0x1C, 0x36, 0x63, 0x00],
-    [0x00, 0x00, 0x33, 0x33, 0x33, 0x3E, 0x30, 0x1F],
-    [0x00, 0x00, 0x3F, 0x19, 0x0C, 0x26, 0x3F, 0x00],
-    [0x38, 0x0C, 0x0C, 0x07, 0x0C, 0x0C, 0x38, 0x00],
-    [0x18, 0x18, 0x18, 0x00, 0x18, 0x18, 0x18, 0x00],
-    [0x07, 0x0C, 0x0C, 0x38, 0x0C, 0x0C, 0x07, 0x00],
-    [0x6E, 0x3B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-];
+    pub struct Tile<'a> {
+        pub title: &'a str,
+        pub value: &'a str,
+        pub recent: bool,
+    }
+    
+    /// Cell (x, y, w, h) of tile `i`, before the gap.
+    pub fn rect(i: usize) -> (usize, usize, usize, usize) {
+        match i {
+            0..=4 => (0, i * SIDE_H, SIDE_W, SIDE_H),
+            5..=9 => (VIDEO.0 + VIDEO.2, (i - 5) * SIDE_H, SIDE_W, SIDE_H),
+            _ => (0, VIDEO.3 + (i - 10) * ROW_H, W, ROW_H),
+        }
+    }
+    
+    /// Tile index under a touch, None over the video or outside the screen.
+    pub fn hit(x: i32, y: i32) -> Option<usize> {
+        if x < 0 || y < 0 || x >= W as i32 || y >= (VIDEO.3 + 5 * ROW_H) as i32 {
+            return None;
+        }
+        let (x, y) = (x as usize, y as usize);
+        if y >= VIDEO.3 {
+            return Some(10 + (y - VIDEO.3) / ROW_H);
+        }
+        match x {
+            _ if x < SIDE_W => Some(y / SIDE_H),
+            _ if x >= VIDEO.0 + VIDEO.2 => Some(5 + y / SIDE_H),
+            _ => None,
+        }
+    }
+    
+    /// Draws `s` with the 8x8 font enlarged `k` times; returns nothing, clips at `max_x`.
+    fn text(fb: &mut [u16], x: usize, y: usize, s: &str, k: usize, col: u16, max_x: usize) {
+        for (n, c) in s.chars().enumerate() {
+            let gx = x + n * 8 * k;
+            if gx + 8 * k > max_x {
+                break;
+            }
+            for (row, bits) in crate::font::glyph(c).iter().enumerate() {
+                for bit in 0..8 {
+                    if bits >> bit & 1 == 1 {
+                        for (dx, dy) in (0..k * k).map(|n| (n % k, n / k)) {
+                            fb[(y + row * k + dy) * W + gx + bit * k + dx] = col;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    
+    /// Fills everything but the video, then draws the tiles.
+    pub fn draw(fb: &mut [u16], tiles: &[Tile]) {
+        assert!(fb.len() >= W * H);
+        let (vx, vy, vw, vh) = VIDEO;
+        for y in 0..H {
+            for x in 0..W {
+                if !(x >= vx && x < vx + vw && y >= vy && y < vy + vh) {
+                    fb[y * W + x] = BG;
+                }
+            }
+        }
+        for (i, t) in tiles.iter().take(TILES).enumerate() {
+            let (cx, cy, cw, ch) = rect(i);
+            let (ox, oy, w, h) = (cx + GAP, cy + GAP, cw - 2 * GAP, ch - 2 * GAP);
+            let (bg, border, title) = if t.recent { (RECENT, BORDER_RECENT, TITLE_RECENT) } else { (IDLE, BORDER, TITLE) };
+            for y in 0..h {
+                for x in 0..w {
+                    let (ex, ey) = (x.min(w - 1 - x), y.min(h - 1 - y));
+                    if ex + ey < 3 {
+                        continue; // rounded corner: leave the background
+                    }
+                    fb[(oy + y) * W + ox + x] = if ex == 0 || ey == 0 || ex + ey == 3 { border } else { bg };
+                }
+            }
+            let max_x = ox + w - 6;
+            text(fb, ox + 6, oy + 6, t.title, 1, title, max_x);
+            for (n, line) in t.value.lines().take(4).enumerate() {
+                // x2 when the line fits, else x1: nothing is cut off for the texts we publish
+                let k = if 6 + line.chars().count() * 16 <= w - 6 { 2 } else { 1 };
+                let y = oy + 22 + n * 20;
+                if y + 8 * k <= oy + h {
+                    text(fb, ox + 6, y, line, k, VALUE, max_x);
+                }
+            }
+        }
+    }
+    
+    
+}
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{legacy, *};
+    use crate::layout::{builtin, parse};
 
-    #[test]
-    fn layout_and_hit() {
-        assert_eq!(rect(0), (0, 0, 131, 120));
-        assert_eq!(rect(4), (0, 480, 131, 120));
-        assert_eq!(rect(5), (469, 0, 131, 120));
-        assert_eq!(rect(14), (0, 936, 600, 84));
-        assert_eq!(hit(130, 0), Some(0));
-        assert_eq!(hit(131, 0), None); // video
-        assert_eq!(hit(468, 599), None);
-        assert_eq!(hit(469, 0), Some(5));
-        assert_eq!(hit(599, 599), Some(9));
-        assert_eq!(hit(300, 600), Some(10));
-        assert_eq!(hit(0, 1019), Some(14));
-        assert_eq!(hit(0, 1020), None);
-        assert_eq!(hit(600, 10), None);
-        assert_eq!(hit(-1, 10), None);
+    const IDS: [&str; 15] = crate::backend::IDS;
+
+    fn texts(n: usize) -> Vec<(String, bool)> {
+        IDS.iter().enumerate().map(|(i, id)| (format!("{id} {n}\nline two {i}\nthree\nfour"), (i + n) % 3 == 0)).collect()
     }
 
     #[test]
-    fn draw_leaves_video_alone_and_marks_state() {
+    fn builtin_draws_the_same_pixels_as_the_old_painter() {
+        let l = builtin();
+        for n in 0..3 {
+            let t = texts(n);
+            let (mut old, mut new) = (vec![0x1234u16; W * H], vec![0x1234u16; W * H]);
+            let tiles: Vec<legacy::Tile> = IDS.iter().zip(&t).map(|(id, (v, r))| legacy::Tile { title: id, value: v, recent: *r }).collect();
+            legacy::draw(&mut old, &tiles);
+            let tile = |id: &str| t[IDS.iter().position(|i| *i == id).unwrap()].clone();
+            render(&mut new, &l, &Live { tile: &tile, get: &|_| None, flash: None });
+            assert!(old == new, "pixels differ for sample {n}");
+        }
+    }
+
+    #[test]
+    fn builtin_taps_match_the_old_tiles() {
+        let l = builtin();
+        let tapped = ["camera", "display", "status-led", "buzzer", "speaker", "lights", "backlight"];
+        for y in (0..1030).step_by(7) {
+            for x in (-3..605).step_by(5) {
+                let old = legacy::hit(x, y).filter(|i| tapped.contains(&IDS[*i]));
+                assert_eq!(l.hit(x, y).map(|h| h.0), old, "at {x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn widgets() {
+        let ids = ["temp", "lights"];
+        let mut img = vec![2, 0, 0, 0, 1, 0, 0, 0];
+        img.extend([0x1f, 0x80, 0x00, 0x00]); // one opaque blue pixel, one transparent
+        let src = "oetd-ui 1\nscreen bg=#000000\nvideo none\n\
+                   label x=0 y=0 w=600 h=40 text=\"é\" size=2 align=right\n\
+                   value id=temp field=celsius x=0 y=100 w=600 h=20 size=1\n\
+                   button x=0 y=200 w=100 h=40 text=go tap=\"set lights cycle\"\n\
+                   rect x=0 y=300 w=10 h=10 color=#ff0000\nimage x=0 y=400 name=dot\n";
+        let l = parse(src, &ids, &|n| (n == "dot").then(|| crate::layout::decode_image(&img).unwrap())).unwrap();
         let mut fb = vec![0x1234u16; W * H];
-        let t = |recent| Tile { title: "touch", value: "x=1 y=2\nlong text here", recent };
-        draw(&mut fb, &[t(false), t(true)]);
-        let (vx, vy, vw, vh) = VIDEO;
-        assert!((vy..vy + vh).all(|y| fb[y * W + vx..y * W + vx + vw].iter().all(|p| *p == 0x1234)));
-        assert_eq!(fb[60 * W + 100], IDLE); // tile 0 idle (inside its box, away from text)
-        assert_eq!(fb[(SIDE_H + 100) * W + 120], RECENT); // tile 1 recent
-        assert_eq!(fb[(2 * SIDE_H + 60) * W + 60], BG); // tile 2 not drawn
-        assert_eq!(fb[(SIDE_H + 60) * W + 1], BG); // gap
-        assert!(fb[..SIDE_H * W].contains(&VALUE));
+        let get = |id: &str| (id == "temp").then(|| "{\"celsius\":47}".to_string());
+        render(&mut fb, &l, &Live { tile: &|_| (String::new(), false), get: &get, flash: Some(2) });
+        assert!(!fb.contains(&0x1234), "video none: every pixel is drawn");
+        assert!(fb[..40 * W].iter().enumerate().any(|(i, p)| *p == VALUE && i % W >= 584), "right-aligned label");
+        assert!(fb[100 * W..108 * W].iter().filter(|p| **p == VALUE).count() > 10, "value 47");
+        assert_eq!(fb[220 * W + 50], RECENT, "flashed button");
+        assert_eq!(fb[305 * W + 5], 0x8000 | 31 << 10);
+        assert_eq!((fb[400 * W], fb[400 * W + 1]), (0x801f, 0x8000), "image: transparent pixel keeps the background");
     }
 }

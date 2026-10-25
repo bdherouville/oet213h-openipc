@@ -6,6 +6,8 @@
 mod api;
 mod backend;
 mod ffi;
+mod font;
+mod layout;
 mod state;
 mod ui;
 

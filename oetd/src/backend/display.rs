@@ -1,17 +1,40 @@
-// Owns /dev/fb1 below the camera band: draws the tile grid from the tile texts of the other backends.
-use super::{publish, IDS};
-use crate::{state::State, ui};
+// Owns /dev/fb1 outside the camera band: draws the current layout from the state of the other backends.
+use super::publish;
+use crate::{
+    layout::{self, Kind, Layout},
+    state::State,
+    ui,
+};
 use std::{
     fs::OpenOptions,
     os::unix::fs::FileExt,
-    sync::{atomic::{AtomicU32, Ordering}, Arc},
+    sync::{atomic::{AtomicU32, Ordering}, Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const ID: &str = "display";
 /// Screen tests asked for (tap or `set display test`); the draw loop runs each one.
 static ASKED: AtomicU32 = AtomicU32::new(0);
+/// The widget tapped last, and when: a button shows the highlight for FLASH.
+static TAPPED: Mutex<Option<(usize, Instant)>> = Mutex::new(None);
+const FLASH: Duration = Duration::from_millis(150);
+const RECENT: Duration = Duration::from_millis(1500);
+
+pub fn flash(i: usize) {
+    *TAPPED.lock().unwrap() = Some((i, Instant::now()));
+}
+
+/// Everything a redraw depends on, so the loop redraws only on change.
+fn inputs(st: &State, l: &Layout) -> (Vec<(String, bool)>, Option<usize>) {
+    let vals = l.widgets.iter().filter_map(|w| match &w.kind {
+        Kind::Tile { id, .. } => Some((st.tile(id), st.changed_at(id).is_some_and(|t| t.elapsed() < RECENT))),
+        Kind::Value { id, .. } => Some((st.get(id).unwrap_or_default(), false)),
+        _ => None,
+    });
+    let flash = TAPPED.lock().unwrap().filter(|t| t.1.elapsed() < FLASH).map(|t| t.0);
+    (vals.collect(), flash)
+}
 
 fn show(st: &State, tests: u32) {
     publish(st, ID, &format!("{{\"width\":600,\"height\":1024,\"format\":\"argb1555\",\"tests\":{tests}}}"), &format!("600x1024\ntests {tests}"));
@@ -36,41 +59,44 @@ pub fn spawn(st: &Arc<State>) {
     thread::spawn(move || {
         // The video region is never written here (the camera owns it).
         let mut px = vec![0x8000u16; ui::W * ui::H];
-        let mut last: Vec<(String, bool)> = vec![];
+        let mut last = None;
         let mut done = 0;
 
         loop {
+            let (gen, l) = layout::current();
             if ASKED.load(Ordering::SeqCst) != done {
                 done = ASKED.load(Ordering::SeqCst);
-                write(&fb, &vec![0xffffu16; ui::W * ui::H]);
+                write(&fb, &vec![0xffffu16; ui::W * ui::H], &l);
                 thread::sleep(Duration::from_millis(1500));
                 show(&st, done);
-                last.clear(); // forces the redraw below
+                last = None; // forces the redraw below
             }
-            let now: Vec<(String, bool)> = IDS
-                .iter()
-                .map(|id| (st.tile(id), st.changed_at(id).is_some_and(|t| t.elapsed() < Duration::from_millis(1500))))
-                .collect();
-            if now != last {
-                let tiles: Vec<ui::Tile> = IDS.iter().zip(&now).map(|(id, (v, recent))| ui::Tile { title: id, value: v, recent: *recent }).collect();
-                ui::draw(&mut px, &tiles);
-                write(&fb, &px);
-                last = now;
+            let now = (gen, inputs(&st, &l));
+            if last.as_ref() != Some(&now) {
+                let tile = |id: &str| (st.tile(id), st.changed_at(id).is_some_and(|t| t.elapsed() < RECENT));
+                let get = |id: &str| st.get(id);
+                ui::render(&mut px, &l, &ui::Live { tile: &tile, get: &get, flash: now.1 .1 });
+                write(&fb, &px, &l);
+                crate::ffi::video_place(l.video);
+                last = Some(now);
             }
-            thread::sleep(Duration::from_millis(250));
+            thread::sleep(Duration::from_millis(50));
         }
     });
 }
 
 /// Writes everything but the video band, which the camera owns.
-fn write(fb: &std::fs::File, px: &[u16]) {
+fn write(fb: &std::fs::File, px: &[u16], l: &Layout) {
     let bytes: Vec<u8> = px.iter().flat_map(|p| p.to_le_bytes()).collect();
-    // Rows beside the video get two segments; the camera owns the middle.
-    let (vx, vw, vh) = (ui::VIDEO.0 * 2, ui::VIDEO.2 * 2, ui::VIDEO.3);
-    for (y, row) in bytes.chunks(ui::W * 2).enumerate() {
-        let segs: &[(usize, usize)] = if y < vh { &[(0, vx), (vx + vw, ui::W * 2)] } else { &[(0, ui::W * 2)] };
-        for &(a, b) in segs {
-            if let Err(e) = fb.write_all_at(&row[a..b], (y * ui::W * 2 + a) as u64) {
+    let row = ui::W * 2;
+    for (y, r) in bytes.chunks(row).enumerate() {
+        // Rows that cross the video get the two segments beside it.
+        let segs = match l.video {
+            Some((vx, vy)) if (vy..vy + layout::VIDEO_H).contains(&y) => vec![(0, vx * 2), ((vx + layout::VIDEO_W) * 2, row)],
+            _ => vec![(0, row)],
+        };
+        for (a, b) in segs.into_iter().filter(|(a, b)| a < b) {
+            if let Err(e) = fb.write_all_at(&r[a..b], (y * row + a) as u64) {
                 eprintln!("oetd: fb1: {e}");
             }
         }

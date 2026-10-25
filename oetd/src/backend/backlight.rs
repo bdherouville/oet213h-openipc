@@ -24,8 +24,16 @@ fn apply(on: bool, st: &State) -> Result<(), String> {
     Ok(())
 }
 
+/// `on`, `off`, or `off <s>`: dark for 1-60 s, then lit again (any touch wakes it sooner).
 pub fn set(value: &str, st: &Arc<State>) -> Result<(), String> {
-    apply(on_off(value).ok_or("usage: on | off")?, st)
+    match value.split_whitespace().collect::<Vec<_>>()[..] {
+        ["off", s] => off_for(Duration::from_secs(seconds(s)?), st),
+        _ => apply(on_off(value).ok_or("usage: on | off | off <1-60>")?, st),
+    }
+}
+
+fn seconds(s: &str) -> Result<u64, String> {
+    s.parse().ok().filter(|n| (1..=60).contains(n)).ok_or_else(|| format!("off {s}: expected 1-60 seconds"))
 }
 
 /// Lights the screen if it was dark; true when it was.
@@ -37,12 +45,24 @@ pub fn wake(st: &Arc<State>) -> bool {
     true
 }
 
-pub fn off_for(d: Duration, st: &Arc<State>) -> Result<(), String> {
+/// Returns at once; a timer lights the screen again unless something changed it meanwhile.
+fn off_for(d: Duration, st: &Arc<State>) -> Result<(), String> {
     apply(false, st)?;
     let (gen, st) = (GEN.load(Ordering::SeqCst), st.clone());
-    thread::sleep(d);
-    if GEN.load(Ordering::SeqCst) == gen {
-        apply(true, &st)?;
-    }
+    thread::spawn(move || {
+        thread::sleep(d);
+        if GEN.load(Ordering::SeqCst) == gen {
+            let _ = apply(true, &st);
+        }
+    });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn off_seconds() {
+        assert_eq!(super::seconds("3"), Ok(3));
+        assert!(super::seconds("0").is_err() && super::seconds("61").is_err() && super::seconds("x").is_err());
+    }
 }
