@@ -19,7 +19,7 @@ The framing is the reader's: `FF cmd len data… sum`, where sum is the sum of t
 | `FF F1 01 02 F4` | LED green |
 
 The MCU sends no reply to these frames. **The default colour is blue** (observed by the user, 2026-10-25). An earlier RE run noted that the LED goes back to blue by itself after a command; the time it takes has not been measured.
-Other `F1` values and other colours have not been tested.
+From the reader firmware spec ([cleanroom/reader-mcu.md](../cleanroom/reader-mcu.md)): `F1` data `03` = blue (inferred, not yet tested); there is no off value; `FF F0 00 F0` resets the LED lines to the default (inferred). The reader blocks reception until it has processed a frame, so wait a few ms between frames.
 
 ## Smoke test
 

@@ -27,11 +27,12 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
 - Known: stock table `ctr_lcd_backlight` GPIO67 out-high; stock ioctl `DEV_LCD_BACKLIGHT_CTL`.
 - Next: export GPIO67 as input and read its level while the panel is lit (read-only).
 
-## buzzer: can the SoC make the reader beep?
-- Known (spec [cleanroom/reader-mcu.md](cleanroom/reader-mcu.md)): stock never commands a beep over the UART. The reader MCU beeps by itself on each read.
-  `DRV_SetCardReaderWiegandBuzzer` drives the `wgcard_buzzer_out` GPIO for an external Wiegand reader, and that GPIO is not defined in the QPTSV2R2B09 profile.
-- Unknown: whether the reader firmware (`card_reader_app.bin`, 8051) accepts a beep command. Only its command parser can answer that.
-- Next (user's call): a clean-room pass over the 8051 reader firmware, or accept "beep on read only" for oetd.
+## buzzer: can the SoC make the reader beep? Answer: no beep command exists
+- The reader firmware (`card_reader_app.bin`, version 0x06, which is the image running on the unit) has no beep command, and the on-read beep is autonomous
+  (spec [cleanroom/reader-mcu.md](cleanroom/reader-mcu.md), section "Reader firmware command set").
+- The only timed output is cmd `0xF3` (a ~500 ms pulse). Whether it drives the buzzer or a relay (possibly the lock) is UNKNOWN, so it is on the do-not-send list.
+  Testing it needs the user's explicit OK, with the lock and relay outputs disconnected.
+- oetd contract for now: "beep on read" (autonomous), no `set`.
 
 ## ir-rx: is an IR receiver populated?
 - Known: DT node `hi_ir` 0x120f0000 only; stock ships `hi3516cv500_ir.ko`.

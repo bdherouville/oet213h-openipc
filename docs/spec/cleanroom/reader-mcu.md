@@ -71,3 +71,121 @@ All outputs start high (flags 2); the active level comes from a config value (`g
 - The ISP loader entry frames, and the version-query timeout.
 - MCU part (Nuvoton per the tool name `isp_nuv`; inferred N76E003-class 8051 from `card_reader_app.bin`, which starts with LJMP opcodes).
 - The firmware `card_reader_app.bin` (11593 bytes, 8051 code) was not disassembled. Its command parser would settle the items above.
+
+See the section below for the items settled by disassembling it.
+
+## Reader firmware command set (from card_reader_app.bin)
+
+Dirty-side analysis of the MCU application image the stock updater writes on UART4.
+Artifact: `card_reader_app.bin`, 11593 bytes, md5 `8b2a8736d6ef7951c33eef1b6356f0e9`, 8051 code.
+Addresses below are **file offsets**. The image carries a 1-byte prefix: code address `X`
+lives at file offset `X+1`, so an `LJMP`/`LCALL`/jump-table operand `T` is a code address and
+its body begins at file `T+1`. The serial-interrupt vector (code `0x0023`) is the `LJMP 0x246C`
+at file `0x0024`, which confirms the prefix. Evidence IDs F1..F13 are file offsets in this image.
+
+### F-evidence
+
+| ID | Offset | Fact |
+| --- | --- | --- |
+| F1 | 0x248D | serial RX ISR: each received byte is read from `SBUF` and passed to the frame parser; TX is interrupt-driven from a ring buffer (`SBUF` write at 0x24AC, index at XRAM 0x14A, buffer base code 0x0142) |
+| F2 | 0x22C9–0x2333 | frame parser (state machine, no disassembly reproduced here). Byte 0 (header) is accepted only if it is one of **0xFF, 0xD1, 0xDE, 0xFA** (four `ADD A,#imm`/`JZ` tests at 0x22DE–0x22EC); byte 1 = cmd; byte 2 = len; expected total = len + 4 (0x22FA, `len+4`); bytes buffered at XRAM 0x85+. On completion a busy flag (bit 0x20.0) is set and blocks all further RX until the main loop consumes the frame |
+| F3 | 0x2C7C | main-loop consumer: when the busy flag is set it calls the frame processor (code 0x0A9A → body 0x0A9B) with a pointer to XRAM 0x85 and the total length, then clears the flag |
+| F4 | 0x0A9B–0x0AEF | frame processor: recomputes the checksum as the sum of bytes from cmd through the last data byte (mod 256) into XRAM 0x55, then switches on the **cmd byte** (frame[1]) through a Keil jump table |
+| F5 | 0x0AF2 | the jump table (data): case→handler pairs decode to the command set in the table below; default handler = code 0x0D93 (frame ignored) |
+| F6 | 0x0B14–0x0B5C | cmd 0xA8 handler builds and sends a 5-byte reply from XRAM 0x4B; the version byte is the literal **0x06** written to XRAM 0x53 at 0x0AB1/0x0AB3 |
+| F7 | 0x0B99–0x0BC9 | cmd 0xF1 handler: requires total length 5, re-validates the checksum, reads the one data byte (frame[3]); data **0x01→index 0, 0x02→index 1, 0x03→index 2**, any other value falls through to the error path 0x0D93 (no action); then `LJMP 0x1BE8` (LED setter) |
+| F8 | 0x1BE9–0x1C90 | LED setter: switches on the colour index (0/1/2) and the previous state, driving three logical output lines **11, 12, 13 (0x0B/0x0C/0x0D)** to level 0/1 via the pin helper at code 0x2D3E→0x1DE6. The three lines behave as an R/G/B set (inferred) |
+| F9 | 0x000F–0x0023 | code 0x000E (target of the cmd 0xF0 handler) calls the LED setter three times with indices 0,1,2 at level 1 — i.e. it re-initialises all three LED lines (LED reset/default) |
+| F10 | 0x0CB4–0x0CEF | cmd 0xF3 handler: requires length 5, validates checksum, writes the data byte to an output and holds it ~500 ms (delay arg 0x01F4 at 0x2B7A) then clears it — a **timed output pulse** whose physical load (buzzer vs. relay/strike) is UNKNOWN |
+| F11 | 0x0CF2–0x0D57 | cmd 0xF4 handler: requires length 5, validates checksum, reads the data byte and sets an internal mode variable (XRAM 0x83) to 0/1/2 for data 1/2/3; produces no output |
+| F12 | 0x0939–0x095F | reader→host card report is built here: frame type **0x20**, length 4, UID copied from XRAM 0x63; a card-type/ATQA value is compared against 0x0E (0x095A) and takes a different branch (longer-UID / type handling, inferred) |
+| F13 | 0x0B2E, 0x0B33, 0x0C16, 0x0C62, 0x0D58 | handlers for cmds 0xD1, 0xDE, 0xF2, 0xF6, 0xF5: each validates length/checksum and either emits an ack-style reply (0xDE) or sets a pending-action record (XRAM 0x84/0xC5/0xDA/0x82/0x83) consumed elsewhere; their end effects were not resolved |
+
+### Host → reader command table
+
+Every command is checksum-validated by the reader (sum of cmd..last-data-byte must equal the
+trailing byte); a bad checksum or wrong length routes to the error path (code 0x0D93) and the
+frame is silently dropped (F4, F7). Unlike the SoC RX path (which does not check the sum, R3),
+the reader **does** check it on inbound commands.
+
+| Cmd | Total len | Data | Meaning | Frame | Reply | Source |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0xA8 | 4 | — | version query | `FF A8 00 A8` | `FF A8 01 06 AF` (version 0x06) | F5,F6 |
+| 0xF1 | 5 | 01/02/03 | LED set: 01 red, 02 green, 03 third colour (blue, inferred); other values ignored | `FF F1 01 0x F?` | none | F5,F7,F8 |
+| 0xF0 | 4 | — | LED reset: re-drives all three LED lines (returns LED to its default; inferred = blue) | `FF F0 00 F0` | none (inferred) | F5,F9 |
+| 0xF3 | 5 | 1 byte | timed output pulse: output = data for ~500 ms then cleared; load UNKNOWN (buzzer or relay) | `FF F3 01 dd ss` | UNKNOWN | F5,F10 |
+| 0xF4 | 5 | 01/02/03 | sets an internal mode variable to 0/1/2; no output; purpose UNKNOWN | `FF F4 01 0x ss` | none | F5,F11 |
+| 0xD1 | var | UNKNOWN | handler jumps to a routine at code 0x2927; effect UNKNOWN | — | UNKNOWN | F5,F13 |
+| 0xDE | var | UNKNOWN | builds and sends an ack/echo-style reply frame of type 0xDE | — | `FF DE ..` frame (inferred) | F5,F13 |
+| 0xF2 | 5 | 1 byte | sets a pending-action record (0x84=5, 0xC5=2) with the data; effect UNKNOWN | — | UNKNOWN | F5,F13 |
+| 0xF5 | 4 | — | sets a pending-action record (0x84=5, 0xC5=1, 0xDA=1); effect UNKNOWN | — | UNKNOWN | F5,F13 |
+| 0xF6 | 6 | 2 bytes | sets a pending-action record (0x84=5, 0xC5=2) with the data; effect UNKNOWN | — | UNKNOWN | F5,F13 |
+
+Notes:
+
+- **No command is a dedicated beep.** The only output-producing commands are 0xF1/0xF0 (LED)
+  and 0xF3 (a single ~500 ms timed pulse, F10). Whether 0xF3's pulse drives the buzzer or a
+  door/relay line is UNKNOWN; it is not a count-of-beeps or duration-of-beep command. The beep
+  the OET-213H emits on each card read is produced autonomously by the reader (consistent with
+  the measured behaviour), independent of any host command.
+- **LED values:** only data 0x01 (red), 0x02 (green) and 0x03 (third colour) are honoured by
+  0xF1; any other value is ignored (F7). 0x03 is a defined third colour — blue, inferred, since
+  the setter drives three R/G/B lines (F8) and the measured default is blue. A distinct "off"
+  value was not found on 0xF1; 0xF0 re-initialises the LED to its default (inferred blue, F9).
+  How long red/green persist before the reader reverts is still UNKNOWN (no revert timer was
+  located in the command path).
+- The header byte may also be **0xD1, 0xDE or 0xFA**, not only 0xFF (F2). Stock uses 0xFF.
+
+### Reader → host frames
+
+- `FF 20 04 UID[4] sum` on each read is generated by the card path (F12), matching the measured
+  frame and R3/R4. Replies to commands are the version reply (F6) and the 0xDE ack frame (F13);
+  all outbound frames start 0xFF and carry the trailing checksum.
+- A card-type/ATQA comparison against 0x0E exists (F12) and takes a separate branch, which may
+  correspond to a longer-UID or different-type card report — **inferred, not confirmed**.
+- 7-byte and 10-byte UID frames, tamper frames and error-status frames: no distinct generator
+  was identified. UNKNOWN whether the MCU ever emits them.
+
+### Dangerous commands and do-not-send list
+
+No flash-erase/write, key-change, config-persistence or bootloader-entry command exists **inside
+this APROM application's command set.** Flashing is a separate Nuvoton ISP (LDROM) mechanism
+driven by the `isp_nuv` tool's own protocol (R10, R11), which this image's parser does not
+implement; those ISP entry frames were not extracted and remain UNKNOWN (do not send them).
+
+Within the application, several commands set pending-action records or drive outputs whose full
+effect was not resolved. Conservative clean-room guidance — only two commands are understood and
+safe:
+
+- **Safe to send:** `0xA8` (version query) and `0xF1` with data `0x01`/`0x02`/`0x03` (LED).
+  `0xF0` (LED reset) is very likely safe (inferred).
+- **Do NOT send** (effect unresolved; may drive relays/strike outputs, change reader mode, or
+  trigger pending actions): **0xD1, 0xDE, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6**, and any command byte
+  not in the table (default path, F5). In particular 0xF3 drives a ~500 ms output pulse of an
+  unknown physical load — treat as potentially a lock/relay actuation until confirmed.
+
+### Timing
+
+- **Inter-byte timeout: none in firmware.** The parser is a pure byte-count state machine (F2);
+  a partial frame leaves the parser waiting indefinitely for the remaining bytes. A desynchronised
+  or over-long frame is only caught by the per-handler length/checksum check, which drops it.
+- **Command spacing:** on frame completion the parser sets a busy flag that blocks all further RX
+  until the main loop consumes the frame (F2, F3). The host must therefore let the reader finish
+  processing (and, for a query, send its reply) before the next frame. No minimum-spacing timer
+  was found; inferred safe practice: for `0xA8` wait for the 5-byte reply; for fire-and-forget
+  `0xF1`/`0xF0` wait at least one frame time plus the reader's loop period (a few ms, inferred).
+- Version-query reply is 5 bytes; no host-side timeout is defined by the reader.
+
+### Pin facts (inferred)
+
+- LED: logical output lines **11, 12, 13** (0x0B/0x0C/0x0D), driven through the pin helper at
+  code 0x2D3E→0x1DE6, behaving as an R/G/B set (F8). These are logical indices into the
+  firmware's pin table, not necessarily physical port.bit numbers — **inferred**.
+- Buzzer pin: not identified. If 0xF3's pulse (F10) is the buzzer, its line is the output that
+  handler drives, but that line was not resolved — **UNKNOWN**.
+
+### Version check
+
+The firmware reports **version 0x06**: the `0xA8` reply byte is the literal 0x06 written at file
+0x0AB1/0x0AB3 (F6), and the assembled reply is `FF A8 01 06 AF` — byte-identical to the frame
+measured on the board. This image is therefore the one running on the unit (version 0x06).
