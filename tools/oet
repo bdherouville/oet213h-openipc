@@ -8,7 +8,8 @@
   oet fetch NAME DEST                         board pulls NAME from the TFTP root (no sshd in the RAM image)
   oet boot FILE                               RAM-boot FILE from the TFTP server (reboots into U-Boot if needed)
 
-Settings: OET_SERIAL, OET_BAUD, OET_HOST_OPENIPC, OET_SSH_USER, OET_TFTP_SERVER (see CLAUDE.local.md).
+Settings: OET_SERIAL, OET_BAUD, OET_HOST_OPENIPC, OET_SSH_USER, OET_TFTP_SERVER, OET_CONSOLE_PASSWORD
+(stock firmware console login; see CLAUDE.local.md).
 """
 import argparse
 import os
@@ -22,13 +23,14 @@ BAUD = int(os.environ.get("OET_BAUD", "115200"))
 HOST = os.environ.get("OET_HOST_OPENIPC")  # the board IP once OpenIPC runs; U-Boot uses another one
 USER = os.environ.get("OET_SSH_USER", "root")
 TFTP_SERVER = os.environ.get("OET_TFTP_SERVER", "192.168.0.116")
+CONSOLE_PASSWORD = os.environ.get("OET_CONSOLE_PASSWORD")
 
 # Shared with .claude/hooks/flash_guard.py: one list of what may write flash.
 FLASH = re.compile(
     r"\bsf\s+(erase|write|update)\b|\bmmc\s+(write|erase)\b|\bsysupgrade\b|\bfw_setenv\b"
     r"|\bsaveenv\b|\bflash_erase\b|\bflashcp\b|\bnandwrite\b|\bdd\b[^|;&]*\bof=/dev/(mmcblk|mtd)"
 )
-PROMPT = re.compile(rb"(uboot # |[#$] )$")
+PROMPT = re.compile(rb"(uboot # |[#$] |login: |@\S*>)$")  # last: stock "User@/root>"
 UBOOT = re.compile(rb"uboot # $")
 LINUX = re.compile(rb"(^|\n)[~/] # $")
 
@@ -47,9 +49,24 @@ def linux_prompt(port):
     # Ctrl-C, never a bare Enter: at U-Boot an empty line repeats the last command.
     port.reset_input_buffer()
     port.write(b"\x03")
-    seen = read_until(port, PROMPT, 3)
+    try:
+        seen = read_until(port, PROMPT, 3)
+    except TimeoutError:
+        # The stock shell prints nothing on Ctrl-C. U-Boot always answers Ctrl-C, so an Enter is safe here.
+        port.write(b"\n")
+        seen = read_until(port, PROMPT, 3)
+    if seen.endswith(b"login: "):  # stock firmware console
+        if not CONSOLE_PASSWORD:
+            raise RuntimeError("console asks for a login; set OET_CONSOLE_PASSWORD")
+        port.write(USER.encode() + b"\n")
+        read_until(port, re.compile(rb"assword: $"), 5)
+        port.write(CONSOLE_PASSWORD.encode() + b"\n")
+        seen = read_until(port, PROMPT, 10)
+        if seen.endswith(b"login: "):
+            raise RuntimeError("console login refused")
     if seen.endswith(b"uboot # "):
         raise RuntimeError("board is at the U-Boot prompt; ask the user before doing anything there")
+    return seen
 
 
 def uboot(port, cmd, timeout=15):
@@ -61,9 +78,15 @@ def boot(port, filename, timeout=120):
     """RAM-boot only: tftpboot + bootm. Never touches the U-Boot environment or flash."""
     port.reset_input_buffer()
     port.write(b"\x03")
-    if not read_until(port, PROMPT, 3).endswith(b"uboot # "):
+    try:
+        at_uboot = read_until(port, PROMPT, 3).endswith(b"uboot # ")
+    except TimeoutError:
+        at_uboot = False
+    if not at_uboot:
+        stock = linux_prompt(port).endswith(b">")  # logs in on the stock console
         # Ctrl-C stops the autoboot countdown; an Enter could repeat a stale command.
-        port.write(b"reboot -f\n")  # PID 1 is a plain script in the RAM image; only -f reboots
+        # PID 1 is a plain script in the RAM image, so only -f reboots; the stock CLI rejects -f.
+        port.write(b"reboot\n" if stock else b"reboot -f\n")
         buf, end = b"", time.monotonic() + 60
         while not UBOOT.search(buf):
             if time.monotonic() > end:

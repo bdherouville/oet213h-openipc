@@ -48,6 +48,30 @@ with console(b"~ # ") as port:
         cmd += " "
     assert oet.run(port, cmd) == ("hello\nworld", 3)
 
+def fake_login(fd):
+    """Stock console: login: -> user -> Password: -> shell; then behaves like fake_console."""
+    line = b""
+    while True:
+        c = os.read(fd, 1)
+        if c == b"\x03":
+            os.write(fd, b"^C\r\nroot login: ")
+        elif c == b"\n":
+            if line == b"root":
+                os.write(fd, b"root\r\nPassword: ")
+            elif line == b"secret":
+                os.write(fd, b"\r\n# ")
+                return fake_console(fd, b"# ")
+            line = b""
+        else:
+            line += c
+
+
+oet.CONSOLE_PASSWORD = "secret"
+master, slave = pty.openpty()
+threading.Thread(target=fake_login, args=(master,), daemon=True).start()
+with serial.Serial(os.ttyname(slave), 115200, timeout=0.2) as port:
+    assert oet.run(port, "uname -a") == ("hello\nworld", 3)
+
 with console(b"uboot # ") as port:
     try:
         oet.run(port, "ls")
