@@ -53,7 +53,7 @@ same test on manually loaded modules was also confirmed: "je vois la mire".)
 
 - Kind: output (owns the screen)
 - `get`: `{ "width": 600, "height": 1024, "format": "argb1555" }`
-- `set`: none. oetd draws its tiles on `/dev/fb1`; the camera stream belongs on the VO video layer underneath it
+- `set`: `test` (also a tap on the tile): the tile area goes white for 1.5 s, then the tiles are redrawn; `get` counts `tests`. oetd draws the tiles on `/dev/fb1` around the camera band
 - Screen tile: none; this *is* the screen
 
 ## Known limits

@@ -68,6 +68,7 @@ pub fn set(id: &str, value: &str, st: &Arc<State>) -> Result<(), String> {
         lights::ID => lights::set(value, st),
         backlight::ID => backlight::set(value, st),
         rtc::ID => rtc::set(value, st),
+        display::ID => display::set(value, st),
         _ if has(id) => Err(format!("{id} is read-only")),
         _ => Err(format!("no backend for {id}")),
     }
@@ -89,6 +90,7 @@ pub fn on_touch(x: i32, y: i32, st: &Arc<State>) {
             speaker::ID => speaker::set("tone 1000 500", &st),
             lights::ID => lights::cycle(&st),
             backlight::ID => backlight::off_for(Duration::from_secs(3), &st),
+            display::ID => display::set("test", &st),
             _ => Ok(()),
         };
         if let Err(e) = r {
