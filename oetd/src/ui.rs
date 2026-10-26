@@ -89,6 +89,14 @@ fn block(fb: &mut [u16], (x, y, w, h): (usize, usize, usize, usize), t: &Text, s
     }
 }
 
+/// A red line across the bottom of the screen, over everything: a rejected layout file.
+pub fn banner(fb: &mut [u16], msg: &str) {
+    for y in H - 20..H {
+        fb[y * W..(y + 1) * W].fill(rgb555(200, 30, 30));
+    }
+    text(fb, 4, H - 14, msg, 1, VALUE, W - 4);
+}
+
 /// Fills everything but the video with the background, then draws the widgets in file order.
 pub fn render(fb: &mut [u16], l: &Layout, live: &Live) {
     assert!(fb.len() >= W * H);

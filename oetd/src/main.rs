@@ -5,6 +5,7 @@
 
 mod api;
 mod backend;
+mod data;
 mod ffi;
 mod font;
 mod layout;
@@ -93,6 +94,8 @@ fn main() {
         backend::camera::shutdown();
         exit(0);
     });
+    data::mount();
+    layout::install(layout::load(data::DIR));
     backend::spawn_all(&st);
     println!("OETD ready");
     api::serve(l, st);

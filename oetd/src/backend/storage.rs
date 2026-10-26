@@ -1,7 +1,7 @@
-// The eMMC data partition, size and mount state only. oetd never writes it (emmc.md).
+// The eMMC data partition: size, mount mode, and whether oetd may write its oetd/ directory (emmc.md).
 use super::{every, human, publish, read};
-use crate::state::State;
-use std::sync::Arc;
+use crate::{api::esc, data, state::State};
+use std::{path::Path, sync::Arc};
 
 pub const ID: &str = "storage";
 const PART: &str = "mmcblk0p1";
@@ -18,9 +18,21 @@ pub fn spawn(st: &Arc<State>) {
     let st = st.clone();
     every(10.0, move || {
         let bytes = size(&read("/proc/partitions").unwrap_or_default(), PART);
-        let mounted = read("/proc/mounts").is_some_and(|m| m.lines().any(|l| l.starts_with(&format!("/dev/{PART} "))));
-        let tile = bytes.map_or("n/a".into(), |b| format!("{}\n{}", human(b), if mounted { "mounted" } else { "unmounted" }));
-        publish(&st, ID, &format!("{{\"mounted\":{mounted},\"size_bytes\":{}}}", bytes.map_or("null".into(), |b| b.to_string())), &tile);
+        // The mount options of oet-data: `ro`, `rw` (during a write) or absent.
+        let mode = read("/proc/mounts").and_then(|m| {
+            m.lines().find(|l| l.starts_with(&format!("/dev/{PART} "))).and_then(|l| l.split(' ').nth(3)?.split(',').next().map(String::from))
+        });
+        let oetd_dir = Path::new(data::DIR).is_dir();
+        let reason = data::blocked();
+        let tile = bytes.map_or("n/a".into(), |b| format!("{}\n{}", human(b), mode.as_deref().unwrap_or("unmounted")));
+        let json = format!(
+            "{{\"mounted\":{},\"size_bytes\":{},\"oetd_dir\":{oetd_dir},\"writable\":{},\"reason\":{}}}",
+            mode.is_some(),
+            bytes.map_or("null".into(), |b| b.to_string()),
+            reason.is_none(),
+            reason.as_deref().map_or("null".into(), esc)
+        );
+        publish(&st, ID, &json, &tile);
     });
 }
 

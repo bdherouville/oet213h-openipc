@@ -26,14 +26,14 @@ pub fn flash(i: usize) {
 }
 
 /// Everything a redraw depends on, so the loop redraws only on change.
-fn inputs(st: &State, l: &Layout) -> (Vec<(String, bool)>, Option<usize>) {
+fn inputs(st: &State, l: &Layout) -> (Vec<(String, bool)>, Option<usize>, Option<String>) {
     let vals = l.widgets.iter().filter_map(|w| match &w.kind {
         Kind::Tile { id, .. } => Some((st.tile(id), st.changed_at(id).is_some_and(|t| t.elapsed() < RECENT))),
         Kind::Value { id, .. } => Some((st.get(id).unwrap_or_default(), false)),
         _ => None,
     });
     let flash = TAPPED.lock().unwrap().filter(|t| t.1.elapsed() < FLASH).map(|t| t.0);
-    (vals.collect(), flash)
+    (vals.collect(), flash, layout::notice())
 }
 
 fn show(st: &State, tests: u32) {
@@ -76,6 +76,9 @@ pub fn spawn(st: &Arc<State>) {
                 let tile = |id: &str| (st.tile(id), st.changed_at(id).is_some_and(|t| t.elapsed() < RECENT));
                 let get = |id: &str| st.get(id);
                 ui::render(&mut px, &l, &ui::Live { tile: &tile, get: &get, flash: now.1 .1 });
+                if let Some(n) = &now.1 .2 {
+                    ui::banner(&mut px, n);
+                }
                 write(&fb, &px, &l);
                 crate::ffi::video_place(l.video);
                 last = Some(now);

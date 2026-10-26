@@ -1,6 +1,6 @@
 # oetd UI v1: custom screen layouts and an on-device editor
 
-Layer L2. Status: **spec v1**, 2026-10-25. Step 1 is implemented (see "Evidence"). This page is the contract for the implementation and its tests.
+Layer L2. Status: **spec v1**, 2026-10-25. Steps 1 and 2 are implemented (see "Evidence"). This page is the contract for the implementation and its tests.
 
 ## Scope of v1
 
@@ -47,7 +47,7 @@ oetd owns exactly one directory on `oet-data`, `oetd/`, which is the device conf
    - offset 1024 + 0x38: `s_magic` = 0xEF53;
    - + 0x3A: `s_state` (bit 1 = clean, bit 2 = errors);
    - + 0x60: `s_feature_incompat` (0x4 = `RECOVER`, the journal needs replay).
-   - **Clean** (magic OK, clean, not RECOVER, no errors): `mount -t ext4 -o ro /dev/mmcblk0p1 /run/data`. A read-only mount of a clean ext4 replays nothing and writes nothing. **To verify on the board:** the md5 of the partition is the same before and after the mount.
+   - **Clean** (magic OK, clean, not RECOVER, no errors): `mount -t ext4 -o ro /dev/mmcblk0p1 /run/data`. A read-only mount of a clean ext4 replays nothing and writes nothing. **To verify on the board:** the md5 of the *unmounted* partition is the same before and after a mount/umount cycle. While it is mounted, a read of the block device sees the free-block and free-inode counts that ext4 recomputes in memory (superblock offsets 0x0C and 0x10), so its md5 differs without anything being written.
    - **Otherwise**: `mount -o ro,noload`. Loading still works, but every write is refused with `"oet-data needs journal recovery"` (or `"…has errors"`). oetd never replays the stock journal on its own.
 2. **Each write** (save, image, password) runs under one mutex. In order:
    1. `mount -o remount,rw /run/data`;
@@ -272,3 +272,47 @@ OETD touch {"down":true,"x":204,"y":966}         <- temp row, no tap: nothing
 ```
 
 Not covered on the board: the `display` tile (no touch landed in its zone). Its zone is covered by the host tap-zone test.
+
+### Step 2: oet-data mounting and loading, 2026-10-26
+
+Host: `cargo test --manifest-path oetd/Cargo.toml` passes 30 of 30, including `data::tests::superblock_verdicts` (test 4) and `layout::tests::load_falls_back`.
+
+Board: RAM image `oet213h-ram-ui.uImage`, cold boots through `tools/oet boot`.
+
+1. Cold boot, no `oetd/` directory. The stock partition had an unreplayed journal (`RECOVER`):
+
+```text
+OETD ui source builtin
+OETD storage {"mounted":true,"size_bytes":3199729664,"oetd_dir":false,"writable":false,"reason":"oet-data needs journal recovery"}
+/dev/mmcblk0p1 /run/data ext4 ro,relatime,block_validity,delalloc,norecovery,barrier,user_xattr 0 0
+```
+
+2. The `ro,noload` mount writes nothing. These are `md5sum /dev/mmcblk0p1` values:
+   - mounted: `e3bf4935aa20996ad0d747cdecadf02d`;
+   - unmounted: `3a24f3a0b314ac5964d92a34153b9c6b`;
+   - unmounted again, after one more mount/umount cycle: `3a24f3a0b314ac5964d92a34153b9c6b`.
+
+   While it is mounted, the superblock differs only at offsets 0x0C and 0x10, the free-block and free-inode counts that ext4 recomputes in memory (`cmp -l`: `13 256 264`, `17 213 221`).
+
+3. The fallback with `oetd/` on a tmpfs over `/run/data`, after an oetd restart (not a fresh boot):
+
+```text
+OETD data already mounted at /run/data
+OETD ui error /run/data/oetd/ui.conf line 2: unknown widget circle
+OETD ui source /run/data/oetd/ui.conf.prev
+```
+
+   The bottom framebuffer row (`dd if=/dev/fb1 bs=1200 skip=1020 count=1`) reads `63 e4…` (`rgb555(200,30,30)`, the red line) 4 s after the start, then `21 84…` (the background) 14 s after it.
+
+4. First write to oet-data. The user said the stock partition is no longer needed. The journal was replayed once (`mount -t ext4` rw, then `umount`), and the md5 lists of the 16,508 stock files before and after it are identical (`diff` empty). `oetd/ui.conf` (broken) and `oetd/ui.conf.prev` were written from the shell (`remount,rw`, `printf`, `sync`, `remount,ro`).
+
+5. Cold boot with `oetd/`:
+
+```text
+OETD ui error /run/data/oetd/ui.conf line 2: unknown widget circle
+OETD ui source /run/data/oetd/ui.conf.prev
+OETD storage {"mounted":true,"size_bytes":3199729664,"oetd_dir":true,"writable":true,"reason":null}
+/dev/mmcblk0p1 /run/data ext4 ro,relatime,data=ordered 0 0
+```
+
+   The user saw the camera band and the `ui.conf.prev` label.

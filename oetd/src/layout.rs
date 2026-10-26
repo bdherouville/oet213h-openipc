@@ -3,7 +3,9 @@
 use crate::ui::{rgb555, H, W};
 use std::{
     collections::BTreeMap,
+    fs, io,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 pub const VIDEO_W: usize = 338;
@@ -222,6 +224,9 @@ pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
             }
             _ => {}
         }
+        if !["tile", "value", "label", "button", "rect", "image"].contains(&name.as_str()) {
+            return Err(e(format!("unknown widget {name}")));
+        }
         if l.widgets.len() == MAX_WIDGETS {
             return Err(e(format!("more than {MAX_WIDGETS} widgets")));
         }
@@ -344,6 +349,42 @@ pub fn builtin() -> Layout {
     parse(BUILTIN, &ids(), &|_| None).expect("default.ui")
 }
 
+/// A layout problem shown in red at the bottom of the screen for NOTICE_FOR.
+static NOTICE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+const NOTICE_FOR: Duration = Duration::from_secs(10);
+
+pub fn notice() -> Option<String> {
+    NOTICE.lock().unwrap().as_ref().filter(|n| n.1.elapsed() < NOTICE_FOR).map(|n| n.0.clone())
+}
+
+fn image_in(dir: &str, name: &str) -> Option<(usize, usize, Vec<u16>)> {
+    decode_image(&fs::read(format!("{dir}/images/{name}.img")).ok()?)
+}
+
+/// The boot layout from `dir` (oet-data/oetd): ui.conf, else ui.conf.prev, else the built-in one.
+/// A file that exists but does not parse is reported on the console and on the screen.
+pub fn load(dir: &str) -> Layout {
+    let ids = ids();
+    for name in ["ui.conf", "ui.conf.prev"] {
+        let path = format!("{dir}/{name}");
+        let err = match fs::read_to_string(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => e.to_string(),
+            Ok(src) => match parse(&src, &ids, &|n| image_in(dir, n)) {
+                Ok(l) => {
+                    println!("OETD ui source {path}");
+                    return l;
+                }
+                Err(e) => e.to_string(),
+            },
+        };
+        println!("OETD ui error {path} {err}");
+        *NOTICE.lock().unwrap() = Some((format!("{name} {err}"), Instant::now()));
+    }
+    println!("OETD ui source builtin");
+    builtin()
+}
+
 /// One top-level scalar field of a flat JSON object written by oetd: strings unquoted.
 pub fn json_field(json: &str, field: &str) -> Option<String> {
     let (mut depth, mut in_str, mut esc) = (0, false, false);
@@ -463,6 +504,24 @@ mod tests {
         assert_eq!(decode_image(&b), Some((2, 1, vec![0x8000, 0x001f])));
         assert_eq!(decode_image(&b[..10]), None);
         assert_eq!(decode_image(&[0; 8]), None);
+    }
+
+    #[test]
+    fn load_falls_back() {
+        let d = std::env::temp_dir().join(format!("oetd-load-{}", std::process::id()));
+        let dir = d.to_str().unwrap();
+        fs::create_dir_all(format!("{dir}/images")).unwrap();
+        assert_eq!(load(dir), builtin()); // nothing there: no notice
+        assert_eq!(notice(), None);
+        fs::write(format!("{dir}/ui.conf.prev"), "oetd-ui 1\nvideo none\nimage x=0 y=0 name=dot\n").unwrap();
+        fs::write(format!("{dir}/images/dot.img"), [1, 0, 0, 0, 1, 0, 0, 0, 0, 0x80]).unwrap();
+        fs::write(format!("{dir}/ui.conf"), "oetd-ui 1\ncircle\n").unwrap();
+        let l = load(dir);
+        assert_eq!(l.video, None, "ui.conf.prev was used");
+        assert_eq!(notice().as_deref(), Some("ui.conf line 2: unknown widget circle"));
+        fs::write(format!("{dir}/ui.conf"), "oetd-ui 1\nvideo x=0 y=0\n").unwrap();
+        assert_eq!(load(dir).video, Some((0, 0)));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
