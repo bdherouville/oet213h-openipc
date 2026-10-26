@@ -24,6 +24,8 @@ TARGETS = ('linux', 'oet-s543-platform', 'oet-s543-media', 'oet-s543-isp', 'busy
 # table it reads (OETD_SPEC). Host-only tests (oetd/tests/) are not inputs. A new source file goes here.
 OETD_INPUTS = (
     'docs/spec/INDEX.md',
+    'docs/spec/oetd-apps.md',
+    'docs/spec/oetd-ui.md',
     'oetd/Cargo.lock',
     'oetd/Cargo.toml',
     'oetd/build.rs',
@@ -53,6 +55,7 @@ OETD_INPUTS = (
     'oetd/src/ffi.rs',
     'oetd/src/font.rs',
     'oetd/src/layout.rs',
+    'oetd/src/mcp.rs',
     'oetd/src/main.rs',
     'oetd/src/service.rs',
     'oetd/src/ssh.rs',

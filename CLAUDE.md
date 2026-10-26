@@ -33,6 +33,11 @@ New work here is maintenance, or a generic L2 API requested by an app.
   `docs/spec/ui/INDEX.md`.
 - Services (2026-10-26, issues #1–#3): service binaries on oet-data (`service …`), raw PCM and
   H.264 on the socket (`stream pcm|h264`, client `oetd stream`); go2rtc verified. `docs/spec/oetd-services.md`.
+- Apps (2026-10-26): installed on oet-data, supervised, own the screen, web app at `/apps/<name>/`
+  (`app …`, `docs/spec/oetd-apps.md`).
+- MCP server (2026-10-26): `oetd mcp` on `:8080/mcp`, off until `mcp token` on the console; every tool is one
+  socket request (`docs/spec/oetd-mcp.md`). It embeds `oetd-ui.md` and `oetd-apps.md`, so those two specs
+  are pinned build inputs: refresh their sha256 in the lock when you edit them.
 
 ## Device facts (verified on hardware: do not re-verify unless something contradicts them)
 

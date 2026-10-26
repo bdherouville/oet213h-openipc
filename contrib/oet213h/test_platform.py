@@ -130,7 +130,9 @@ class ConfigurationTests(unittest.TestCase):
         tracked = subprocess.run(['git', 'ls-files', 'oetd', 'tools/oet-probe/csrc'], cwd=configure.ROOT,
                                  capture_output=True, text=True, check=True).stdout.split()
         inputs = {f for f in tracked if not f.startswith('oetd/tests/') and f != 'oetd/.gitignore'}
-        self.assertEqual(inputs | {'docs/spec/INDEX.md'}, set(configure.OETD_INPUTS))
+        # INDEX.md feeds build.rs; the two specs are embedded by mcp.rs (include_str!).
+        self.assertEqual(inputs | {'docs/spec/INDEX.md', 'docs/spec/oetd-apps.md', 'docs/spec/oetd-ui.md'},
+                         set(configure.OETD_INPUTS))
         lock = json.loads(source.LOCK.read_text())
         self.assertTrue(set(configure.OWN) <= set(lock['files']))
 

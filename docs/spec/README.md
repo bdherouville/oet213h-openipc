@@ -63,3 +63,4 @@ The local socket `/run/oetd.sock` carries JSON lines. Commands: `describe`, `get
 `set <id> <value>`, `subscribe`. Peripheral ids are the `oetd id` column of INDEX.md. Custom screen layouts and the web editor (spec, not implemented): [oetd-ui.md](oetd-ui.md).
 Binary streams (`stream pcm …`, `stream h264`) and service binaries (`service …`): [oetd-services.md](oetd-services.md).
 - [oetd-apps.md](oetd-apps.md): installed apps (program, screen, web app), supervised by oetd.
+- [oetd-mcp.md](oetd-mcp.md): the MCP server (`oetd mcp`, :8080/mcp, bearer token), every tool one socket request.

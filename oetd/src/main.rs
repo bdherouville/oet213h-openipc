@@ -1,5 +1,5 @@
 // oetd: device state on /run/oetd.sock. `oetd ctl` is the client (stdin lines -> socket -> stdout);
-// `oetd stream …` the client of a binary stream.
+// `oetd stream …` the client of a binary stream; `oetd mcp` the MCP server oetd runs (mcp.rs).
 // Called as `nc` (the RAM image links /bin/nc here), `nc -U <path>` is the same client; any other
 // `nc` use goes to BusyBox, whose nc has no -U.
 #![allow(dead_code)] // backends and the painter are wired in as they land
@@ -12,6 +12,7 @@ mod editor;
 mod ffi;
 mod font;
 mod layout;
+mod mcp;
 mod service;
 mod ssh;
 mod state;
@@ -111,6 +112,13 @@ fn main() {
             }
         }
     }
+    if args.get(1).map(String::as_str) == Some("mcp") {
+        if let Err(e) = mcp::serve() {
+            eprintln!("oetd mcp: {e}");
+            exit(1);
+        }
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("ctl") {
         if let Err(e) = ctl(&sock()) {
             eprintln!("oetd ctl: {}: {e}", sock());
@@ -147,6 +155,7 @@ fn main() {
     layout::show(ui, src, true);
     ssh::boot(&st);
     editor::boot(&st);
+    mcp::boot(&st);
     backend::spawn_all(&st);
     service::boot();
     apps::boot(&st);

@@ -70,7 +70,7 @@ Layer L2, 2026-10-26. Every spec needed for a complete device UI, with where it 
 | Apps: install, supervision, screen ownership, web app, `app msg` | engine + socket + service (httpd) | exists ([../oetd-apps.md](../oetd-apps.md)) | both apps | v2-P1 |
 | App settings (event name, theme, timeouts) stored by oetd for an app | socket + settings | to write | P2, P3, P19 | v2-P2 |
 | Camera streaming to several clients (editor, apps, Home Assistant) with **go2rtc** | service (oetd `stream h264` + go2rtc as a `service`) | platform done and verified, 2026-10-26 ([../oetd-services.md](../oetd-services.md)): two RTSP viewers at once through go2rtc. To write: the editor's player in place of the `ui video` 1 fps still | editor, D4, P4 | v2-P2 |
-| MCP server over the socket API | service | **future, not to implement** (user, 2026-10-26) | agents | — |
+| MCP server over the socket API | service | **done** (2026-10-26) | agents | [oetd-mcp.md](../oetd-mcp.md) |
 
 ## App-owned (out of scope)
 
