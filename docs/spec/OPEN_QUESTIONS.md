@@ -3,6 +3,11 @@
 Unknowns, blocked bring-ups (after 3 attempts), and application needs rephrased as generic L2 API
 requests. Resolved items are deleted, and their answer moves into the spec.
 
+Missing platform elements are GitHub issues (label `missing-element`, CLAUDE.md "Anti-loop rules"):
+- [#1](https://github.com/bdherouville/oet213h-openipc/issues/1) PCM audio stream for services (no ALSA on the device);
+- [#2](https://github.com/bdherouville/oet213h-openipc/issues/2) H.264 stream from the hardware encoder for go2rtc;
+- [#3](https://github.com/bdherouville/oet213h-openipc/issues/3) a place for large service binaries (go2rtc) outside the 16 MB RAM image.
+
 Format:
 
 ```
@@ -197,12 +202,12 @@ that are not screen components. Each is to become a generic oetd API.
 - Next idea / who can answer: check the vendor ISP API for a metering window (`HI_MPI_ISP_SetExposureAttr`
   weights).
 
-## speaker: play an audio file
+## speaker: play an audio file ([#1](https://github.com/bdherouville/oet213h-openipc/issues/1))
 - Symptom / need: photobooth video replay plays the clip's audio. oetd only plays tones today.
   The generic form would be `set speaker play <path>` (PCM/WAV).
 - Next idea / who can answer: the user, if an app needs it on the device.
 
-## camera: streaming with go2rtc
+## camera: streaming with go2rtc ([#2](https://github.com/bdherouville/oet213h-openipc/issues/2), [#3](https://github.com/bdherouville/oet213h-openipc/issues/3))
 - Symptom / need: the user's choice (2026-10-26) for live video to several destinations: the web
   editor, apps, Home Assistant. Today the editor only gets a 1 fps still from `/dev/fb1` (`ui video`).
 - Open points:
