@@ -31,6 +31,8 @@ New work here is maintenance, or a generic L2 API requested by an app.
   writes only `oetd/`, through `data::with_rw`.
 - UI gaps for apps (events, pages, variables, …) and future services (go2rtc, MCP):
   `docs/spec/ui/INDEX.md`.
+- Services (2026-10-26, issues #1–#3): service binaries on oet-data (`service …`), raw PCM and
+  H.264 on the socket (`stream pcm|h264`, client `oetd stream`); go2rtc verified. `docs/spec/oetd-services.md`.
 
 ## Device facts (verified on hardware: do not re-verify unless something contradicts them)
 

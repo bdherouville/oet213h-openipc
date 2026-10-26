@@ -1,6 +1,8 @@
 /* Camera band of the oetd screen: VI (cam.c) -> VPSS channel 338x600 (VI rotated) -> TDE NV21 to ARGB1555 into an
  * MMZ buffer -> memcpy into the top rows of /dev/fb1 (TDE rejects fb1's DMA memory: it is not MMZ). No VO layer exists on this board. The patterns are the board-proven
  * ones in br-ext-oet213h/imported/reference/package/oet-hwd/{vpss_native_preview.h,tde_nv21.h}.
+ * H.264 for services: VPSS chn 0 (1920x1080, the sensor's landscape frame) bound to VENC chn 0, read by oetd's
+ * `stream h264` (oet_h264_*). The encoder settings are the board-proven ones of oet-hwd/venc_native_capture.h.
  * Returns 0 on success; failures print the MPI rc. */
 #include <fcntl.h>
 #include <linux/fb.h>
@@ -15,7 +17,9 @@
 #include "hi_comm_vpss.h"
 #include "hi_tde_api.h"
 #include "mpi_sys.h"
+#include "mpi_venc.h"
 #include "mpi_vpss.h"
+#include <sys/select.h>
 
 #define BAND_W 338 /* the portrait video, centred at the top of the 600 wide screen */
 #define BAND_H 600
@@ -138,9 +142,103 @@ static void *loop(void *unused)
 
 unsigned oet_video_frames(void) { return frames; }
 
+/* One H.264 reader at a time; the lock also keeps video_stop from tearing VPSS down under a read. */
+static pthread_mutex_t venc_lock = PTHREAD_MUTEX_INITIALIZER;
+static int venc; /* 1 = created, 2 = receiving, 3 = bound to VPSS chn 0 */
+static const MPP_CHN_S vpss_full = {HI_ID_VPSS, 0, 0}, venc_dst = {HI_ID_VENC, 0, 0};
+
+static void h264_down(void)
+{
+    if (venc > 2) mpi("VENC_UnBind", HI_MPI_SYS_UnBind(&vpss_full, &venc_dst));
+    if (venc > 1) mpi("VENC_StopRecvFrame", HI_MPI_VENC_StopRecvFrame(0));
+    if (venc) mpi("VENC_DestroyChn", HI_MPI_VENC_DestroyChn(0));
+    venc = 0;
+}
+
+void oet_h264_stop(void)
+{
+    pthread_mutex_lock(&venc_lock);
+    h264_down();
+    pthread_mutex_unlock(&venc_lock);
+}
+
+/* CBR baseline at `kbps`, 30 fps (the SC2310 rate measured on the board), GOP 30: one IDR a second. 0 on success, 2 when the camera is off or the encoder busy. */
+int oet_h264_start(unsigned kbps)
+{
+    VENC_CHN_ATTR_S a = {0};
+    VENC_RECV_PIC_PARAM_S receive = {.s32RecvPicNum = -1};
+    int bad = 2;
+    pthread_mutex_lock(&venc_lock);
+    if (!vpss_run || venc) goto out;
+    a.stVencAttr.enType = PT_H264;
+    a.stVencAttr.u32MaxPicWidth = a.stVencAttr.u32PicWidth = 1920;
+    a.stVencAttr.u32MaxPicHeight = a.stVencAttr.u32PicHeight = 1080;
+    a.stVencAttr.u32BufSize = 1920 * 1080 * 2;
+    a.stVencAttr.u32Profile = 0;
+    a.stVencAttr.bByFrame = HI_TRUE;
+    a.stRcAttr.enRcMode = VENC_RC_MODE_H264CBR;
+    a.stRcAttr.stH264Cbr = (VENC_H264_CBR_S){.u32Gop = 30, .u32StatTime = 1, .u32SrcFrameRate = 30, .fr32DstFrameRate = 30, .u32BitRate = kbps};
+    a.stGopAttr.enGopMode = VENC_GOPMODE_NORMALP;
+    a.stGopAttr.stNormalP.s32IPQpDelta = 2;
+    bad = 1;
+    if (mpi("VENC_CreateChn", HI_MPI_VENC_CreateChn(0, &a))) goto out;
+    venc = 1;
+    if (mpi("VENC_StartRecvFrame", HI_MPI_VENC_StartRecvFrame(0, &receive))) goto out;
+    venc = 2;
+    if (mpi("VENC_Bind", HI_MPI_SYS_Bind(&vpss_full, &venc_dst))) goto out;
+    venc = 3;
+    bad = 0;
+out:
+    if (bad == 1) h264_down();
+    pthread_mutex_unlock(&venc_lock);
+    return bad;
+}
+
+/* The next encoded frame (Annex B, all its NAL units) into buf: its size, 0 when none came in 2 s,
+ * -1 when the encoder is gone or the frame is larger than cap. */
+int oet_h264_read(unsigned char *buf, unsigned cap)
+{
+    VENC_PACK_S packs[16];
+    VENC_STREAM_S stream = {.pstPack = packs};
+    VENC_CHN_STATUS_S status = {0};
+    struct timeval wait = {.tv_sec = 2};
+    fd_set set;
+    int n = -1, fd;
+    pthread_mutex_lock(&venc_lock);
+    if (venc < 3 || (fd = HI_MPI_VENC_GetFd(0)) < 0 || fd >= FD_SETSIZE) goto out;
+    FD_ZERO(&set);
+    FD_SET(fd, &set);
+    n = select(fd + 1, &set, NULL, NULL, &wait);
+    if (n <= 0) {
+        n = 0; /* timeout or EINTR: the caller asks again */
+        goto out;
+    }
+    n = -1;
+    if (mpi("VENC_QueryStatus", HI_MPI_VENC_QueryStatus(0, &status)) || !status.u32CurPacks || status.u32CurPacks > 16) goto out;
+    stream.u32PackCount = status.u32CurPacks;
+    if (mpi("VENC_GetStream", HI_MPI_VENC_GetStream(0, &stream, HI_FALSE))) goto out;
+    unsigned len = 0, over = 0;
+    for (unsigned i = 0; i < stream.u32PackCount; i++) {
+        VENC_PACK_S *p = &packs[i];
+        unsigned k = p->u32Len - p->u32Offset;
+        if (p->u32Offset > p->u32Len || len + k > cap) {
+            over = 1;
+            break;
+        }
+        memcpy(buf + len, p->pu8Addr + p->u32Offset, k);
+        len += k;
+    }
+    mpi("VENC_ReleaseStream", HI_MPI_VENC_ReleaseStream(0, &stream));
+    if (!over) n = len;
+out:
+    pthread_mutex_unlock(&venc_lock);
+    return n;
+}
+
 int oet_video_stop(void)
 {
     int bad = 0;
+    oet_h264_stop(); /* VENC is bound to VPSS chn 0: it goes first */
     if (running) {
         running = 0;
         pthread_join(thread, NULL);

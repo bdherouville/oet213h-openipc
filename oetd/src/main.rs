@@ -1,4 +1,5 @@
-// oetd: device state on /run/oetd.sock. `oetd ctl` is the client (stdin lines -> socket -> stdout).
+// oetd: device state on /run/oetd.sock. `oetd ctl` is the client (stdin lines -> socket -> stdout);
+// `oetd stream …` the client of a binary stream.
 // Called as `nc` (the RAM image links /bin/nc here), `nc -U <path>` is the same client; any other
 // `nc` use goes to BusyBox, whose nc has no -U.
 #![allow(dead_code)] // backends and the painter are wired in as they land
@@ -10,8 +11,10 @@ mod editor;
 mod ffi;
 mod font;
 mod layout;
+mod service;
 mod ssh;
 mod state;
+mod stream;
 mod ui;
 
 mod spec {
@@ -50,6 +53,35 @@ fn ctl(path: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// `oetd stream <request>`: like ctl, but the `{"ok":true}` line is dropped so stdout carries only
+/// the stream (go2rtc `exec:`, a SIP client's audio pipe). A refusal goes to stderr, exit 1.
+fn stream(path: &str, req: &str) -> io::Result<bool> {
+    use std::io::{BufRead, Read, Write};
+    let s = UnixStream::connect(path)?;
+    writeln!(&s, "stream {req}")?;
+    let mut r = io::BufReader::new(s.try_clone()?);
+    let mut head = String::new();
+    r.read_line(&mut head)?;
+    if head.trim() != "{\"ok\":true}" {
+        eprint!("{head}");
+        return Ok(false);
+    }
+    let mut w = s.try_clone()?;
+    thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin(), &mut w);
+        let _ = w.shutdown(std::net::Shutdown::Write);
+    });
+    let (mut out, mut buf) = (io::stdout().lock(), vec![0u8; 64 << 10]);
+    loop {
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        out.write_all(&buf[..n])?;
+        out.flush()?; // stdout is line-buffered; a stream has no lines
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args[0].rsplit('/').next() == Some("nc") {
@@ -64,6 +96,16 @@ fn main() {
             rest => {
                 let e = std::process::Command::new("/bin/busybox").arg("nc").args(rest).exec();
                 eprintln!("nc: /bin/busybox: {e}");
+                exit(1);
+            }
+        }
+    }
+    if args.get(1).map(String::as_str) == Some("stream") {
+        match stream(&sock(), &args[2..].join(" ")) {
+            Ok(true) => return,
+            Ok(false) => exit(1),
+            Err(e) => {
+                eprintln!("oetd stream: {}: {e}", sock());
                 exit(1);
             }
         }
@@ -93,6 +135,8 @@ fn main() {
         while !STOP.load(Ordering::SeqCst) {
             thread::sleep(std::time::Duration::from_millis(100));
         }
+        service::shutdown();
+        stream::shutdown(); // a PCM stream holds MPP, which the camera needs to stop
         backend::camera::shutdown();
         exit(0);
     });
@@ -102,6 +146,7 @@ fn main() {
     ssh::boot(&st);
     editor::boot(&st);
     backend::spawn_all(&st);
+    service::boot();
     println!("OETD ready");
     api::serve(l, st);
 }

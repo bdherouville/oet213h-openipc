@@ -72,8 +72,10 @@ pub fn mount() {
     }
 }
 
-/// Everything under oetd/ together; a write that would go past it is refused.
+/// Everything under oetd/ together, services/ apart; a write that would go past it is refused.
 const CAP: u64 = 8 << 20;
+/// Everything under oetd/services/ (binaries such as go2rtc, about 10 MB each).
+const SERVICES_CAP: u64 = 64 << 20;
 static WRITE: Mutex<()> = Mutex::new(());
 
 fn remount(mode: &str) -> bool {
@@ -114,9 +116,14 @@ pub fn save_in(dir: &str, name: &str, bytes: &[u8], prev: bool, mode: u32) -> Re
     let (tmp, old) = (with("tmp"), with("prev"));
     let parent = path.parent().unwrap();
     let freed = size(&tmp) + size(&path) + if prev { size(&old) } else { 0 };
-    let after = used(Path::new(dir)) - freed + bytes.len() as u64 + if prev { size(&path) } else { 0 };
-    if after > CAP {
-        return Err(format!("oetd/ would hold {after} bytes, over {} MiB", CAP >> 20));
+    let services = Path::new(dir).join("services");
+    let (area, held, cap) = match name.starts_with("services/") {
+        true => ("oetd/services/", used(&services), SERVICES_CAP),
+        false => ("oetd/", used(Path::new(dir)) - used(&services), CAP),
+    };
+    let after = held - freed + bytes.len() as u64 + if prev { size(&path) } else { 0 };
+    if after > cap {
+        return Err(format!("{area} would hold {after} bytes, over {} MiB", cap >> 20));
     }
     for d in [Path::new(dir), parent] {
         fs::create_dir_all(d).map_err(e)?;
@@ -156,6 +163,10 @@ mod tests {
         let e = save_in(dir, "images/more.img", &[0; 1], false, 0o644).unwrap_err();
         assert!(e.contains("over 8 MiB"), "{e}");
         assert!(!d.join("images/more.img").exists() && !d.join("images/more.img.tmp").exists());
+        // services/ has its own cap: a 10 MiB binary fits while oetd/ is full.
+        save_in(dir, "services/go2rtc/go2rtc", &vec![0; 10 << 20], false, 0o755).unwrap();
+        let e = save_in(dir, "services/big/big", &vec![0; 55 << 20], false, 0o755).unwrap_err();
+        assert!(e.contains("oetd/services/ would hold") && e.contains("over 64 MiB"), "{e}");
         fs::remove_dir_all(dir).unwrap();
     }
 

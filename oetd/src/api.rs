@@ -145,6 +145,8 @@ pub fn reply(line: &str, st: &Arc<State>) -> String {
         ("ui", Some(sub), arg) => ui(sub, arg, st),
         ("ssh", Some(sub), arg) => crate::ssh::request(sub, arg, st),
         ("editor", Some(sub), arg) => crate::editor::request(sub, arg, st),
+        ("service", Some(sub), arg) => crate::service::request(sub, arg),
+        ("stream", ..) => err(&crate::stream::usage()),
         ("get" | "set", Some(id), _) if !known(id) => err(&format!("unknown id {id}")),
         ("get" | "set", ..) => err("usage: get <id> | set <id> <value>"),
         ("", ..) => err("empty request"),
@@ -270,7 +272,21 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
 
 fn conn(s: UnixStream, st: Arc<State>) {
     let mut out = s.try_clone().unwrap();
-    for line in BufReader::new(s).lines().map_while(Result::ok) {
+    let mut r = BufReader::new(s);
+    let mut line = String::new();
+    while matches!(r.read_line(&mut line), Ok(n) if n > 0) {
+        if let Some(arg) = line.trim().strip_prefix("stream ") {
+            match crate::stream::open(arg, &st) {
+                Ok(s) => {
+                    let _ = writeln!(out, "{{\"ok\":true}}"); // if the client is gone, run() ends at once
+                    crate::stream::run(s, r, out, &st)
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "{}", err(&e));
+                }
+            }
+            return;
+        }
         if line.trim() == "subscribe" {
             let rx = st.subscribe();
             if writeln!(out, "{{\"ok\":true}}").is_err() {
@@ -286,6 +302,7 @@ fn conn(s: UnixStream, st: Arc<State>) {
         if writeln!(out, "{}", reply(&line, &st)).is_err() {
             return;
         }
+        line.clear();
     }
 }
 
@@ -391,6 +408,15 @@ mod tests {
         assert_eq!(ask("get rtc"), "{\"ok\":true,\"id\":\"rtc\",\"value\":{\"valid\":true}}");
         assert_eq!(ask("get nope"), "{\"ok\":false,\"error\":\"unknown id nope\"}");
         assert!(ask("bogus").contains("\"ok\":false"));
+        assert!(ask("stream").contains("usage: stream pcm"));
+        assert!(ask("service list").starts_with("{\"ok\":true,\"services\":"));
+
+        // A refused stream answers in JSON, then closes the connection.
+        let c2 = UnixStream::connect(&path).unwrap();
+        writeln!(&c2, "stream pcm duplex 8000").unwrap();
+        let mut rest = String::new();
+        std::io::Read::read_to_string(&mut &c2, &mut rest).unwrap();
+        assert_eq!(rest, "{\"ok\":false,\"error\":\"audio open failed\"}\n");
 
         let s = UnixStream::connect(&path).unwrap();
         let mut sw = s.try_clone().unwrap();

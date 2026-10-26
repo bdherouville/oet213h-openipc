@@ -16,6 +16,14 @@ mod c {
         fn oet_cam_antiflicker(hz: i32) -> i32;
         fn oet_ao_play(pcm: *const i16, samples: u32, volume_db: i32) -> i32;
         fn oet_ai_record(pcm: *mut i16, samples: u32, input_db: u32) -> i32;
+        fn oet_audio_open(rate: u32, out: i32, inp: i32, volume_db: i32, input_db: u32) -> u32;
+        fn oet_audio_send(pcm: *const i16) -> i32;
+        fn oet_audio_read(pcm: *mut i16) -> i32;
+        fn oet_audio_drain();
+        fn oet_audio_close() -> i32;
+        fn oet_h264_start(kbps: u32) -> i32;
+        fn oet_h264_read(buf: *mut u8, cap: u32) -> i32;
+        fn oet_h264_stop();
         fn oet_mem_access(addr: u32, value: *mut u32, write: i32) -> i32;
         fn oet_ipv4(name: *const c_char, out: *mut c_char, len: u32) -> i32;
     }
@@ -42,6 +50,40 @@ mod c {
     }
     pub fn ai_record(pcm: &mut [i16], input_db: u32) -> bool {
         unsafe { oet_ai_record(pcm.as_mut_ptr(), pcm.len() as u32, input_db) == 0 }
+    }
+    /// The 20 ms frame size in samples, or None.
+    pub fn audio_open(rate: u32, out: bool, inp: bool, volume_db: i32, input_db: u32) -> Option<usize> {
+        let n = unsafe { oet_audio_open(rate, out as i32, inp as i32, volume_db, input_db) };
+        (n > 0).then_some(n as usize)
+    }
+    /// One frame of the size audio_open gave.
+    pub fn audio_send(pcm: &[i16]) -> bool {
+        unsafe { oet_audio_send(pcm.as_ptr()) == 0 }
+    }
+    pub fn audio_read(pcm: &mut [i16]) -> Option<usize> {
+        let n = unsafe { oet_audio_read(pcm.as_mut_ptr()) };
+        (n >= 0).then_some(n as usize)
+    }
+    pub fn audio_drain() {
+        unsafe { oet_audio_drain() }
+    }
+    pub fn audio_close() {
+        unsafe { oet_audio_close() };
+    }
+    /// Ok, or Err(true) when the camera is off or the encoder taken.
+    pub fn h264_start(kbps: u32) -> Result<(), bool> {
+        match unsafe { oet_h264_start(kbps) } {
+            0 => Ok(()),
+            rc => Err(rc == 2),
+        }
+    }
+    /// One frame into buf: Some(len), Some(0) when none came in 2 s, None when the encoder is gone.
+    pub fn h264_read(buf: &mut [u8]) -> Option<usize> {
+        let n = unsafe { oet_h264_read(buf.as_mut_ptr(), buf.len() as u32) };
+        (n >= 0).then_some(n as usize)
+    }
+    pub fn h264_stop() {
+        unsafe { oet_h264_stop() }
     }
     pub fn mem_read(addr: u32) -> Option<u32> {
         let mut v = 0;
@@ -78,6 +120,24 @@ mod c {
     pub fn ai_record(_: &mut [i16], _: u32) -> bool {
         false
     }
+    pub fn audio_open(_: u32, _: bool, _: bool, _: i32, _: u32) -> Option<usize> {
+        None
+    }
+    pub fn audio_send(_: &[i16]) -> bool {
+        false
+    }
+    pub fn audio_read(_: &mut [i16]) -> Option<usize> {
+        None
+    }
+    pub fn audio_drain() {}
+    pub fn audio_close() {}
+    pub fn h264_start(_: u32) -> Result<(), bool> {
+        Err(false)
+    }
+    pub fn h264_read(_: &mut [u8]) -> Option<usize> {
+        None
+    }
+    pub fn h264_stop() {}
     pub fn mem_read(_: u32) -> Option<u32> {
         None
     }

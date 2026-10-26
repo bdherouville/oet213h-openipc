@@ -45,6 +45,10 @@ pub fn spawn(st: &Arc<State>) {
     });
 }
 
+pub fn gain_db() -> u32 {
+    GAIN_DB.load(Ordering::Relaxed)
+}
+
 /// `gain <db>`: the codec input gain, 0..=30.
 pub fn set(value: &str, _: &Arc<State>) -> Result<(), String> {
     let g = value.strip_prefix("gain ").and_then(|v| v.trim().parse::<u32>().ok()).filter(|g| *g <= 30);

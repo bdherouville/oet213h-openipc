@@ -26,7 +26,7 @@ pub fn spawn(st: &Arc<State>) {
     show(st, false, 0);
 }
 
-/// `tone <hz> <ms>` or `volume <db>`. `play <pcm>` waits for a binary channel in the API.
+/// `tone <hz> <ms>` or `volume <db>`. PCM playback is `stream pcm` on the socket.
 pub fn set(value: &str, st: &Arc<State>) -> Result<(), String> {
     let mut w = value.split_whitespace();
     let mut num = || w.next().and_then(|s| s.parse::<i64>().ok());
@@ -49,17 +49,27 @@ pub fn set(value: &str, st: &Arc<State>) -> Result<(), String> {
     }
 }
 
+pub fn volume_db() -> i32 {
+    VOLUME.load(Ordering::Relaxed)
+}
+
+/// The amplifier around a playback, with MPP held by the caller: low first, then high after 30 ms.
+pub fn amp(on: bool, st: &State, level: u32) -> Result<(), String> {
+    super::gpio(50, false)?;
+    if on {
+        thread::sleep(Duration::from_millis(30));
+        super::gpio(50, true)?;
+    }
+    show(st, on, level);
+    Ok(())
+}
+
 fn tone(hz: f64, ms: usize, st: &State) -> Result<(), String> {
     let pcm = sine(hz, RATE * ms / 1000);
     let _mpp = ffi::MPP.lock().unwrap();
-    super::gpio(50, false)?;
-    thread::sleep(Duration::from_millis(30));
-    super::gpio(50, true)?;
-    show(st, true, (AMPLITUDE / 2f64.sqrt()) as u32);
-    let ok = ffi::ao_play(&pcm, VOLUME.load(Ordering::Relaxed));
-    let off = super::gpio(50, false);
-    show(st, false, 0);
-    off?;
+    amp(true, st, (AMPLITUDE / 2f64.sqrt()) as u32)?;
+    let ok = ffi::ao_play(&pcm, volume_db());
+    amp(false, st, 0)?;
     if ok { Ok(()) } else { Err("AO playback failed".into()) }
 }
 
