@@ -202,3 +202,14 @@ that are not screen components. Each is to become a generic oetd API.
   The generic form would be `set speaker play <path>` (PCM/WAV).
 - Next idea / who can answer: the user, if an app needs it on the device.
 
+## camera: streaming with go2rtc
+- Symptom / need: the user's choice (2026-10-26) for live video to several destinations: the web
+  editor, apps, Home Assistant. Today the editor only gets a 1 fps still from `/dev/fb1` (`ui video`).
+- Open points:
+  - H.264 from the MPP encoder (VENC is not in the oetd video path today);
+  - how go2rtc takes it (an RTSP source, or an exec/pipe source);
+  - where the go2rtc binary lives: about 10 MB of Go for ARMv7, and the RAM image is 13.9 MB of
+    U-Boot's 16 MB limit, so it has to go on oet-data or USB, not in the image;
+  - its interaction with oetd's camera ownership.
+- Next idea / who can answer: spec it as a separate service, with VENC proven on the board first.
+

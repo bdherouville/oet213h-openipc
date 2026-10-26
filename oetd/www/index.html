@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OET-213H screen editor</title>
+<style>
+:root { --bg:#14161b; --panel:#1d2027; --line:#343a48; --text:#e8e6e1; --muted:#9aa3b2; --accent:#e8b54b; --err:#e5534b; --warn:#d4a72c; --ok:#57ab5a; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui, sans-serif; }
+main { display:flex; gap:16px; padding:12px; align-items:flex-start; }
+#stage { position:relative; flex:none; }
+#cv { display:block; height:calc(100vh - 64px); max-width:calc(100vw - 420px); aspect-ratio:600/1024; image-rendering:pixelated; border:1px solid var(--line); cursor:default; touch-action:none; }
+aside { flex:1; min-width:340px; max-width:440px; display:flex; flex-direction:column; gap:10px; max-height:calc(100vh - 40px); overflow:auto; }
+section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px; }
+h2 { font-size:13px; margin:0 0 8px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+button, select, input, textarea { font:inherit; color:var(--text); background:#262a33; border:1px solid var(--line); border-radius:6px; padding:4px 8px; }
+button { cursor:pointer; } button:hover { border-color:var(--accent); } button:disabled { opacity:.4; cursor:not-allowed; }
+button.primary { background:var(--accent); color:#1a1408; border-color:var(--accent); }
+.row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:6px; }
+.props label { display:grid; grid-template-columns:70px 1fr; gap:6px; align-items:center; margin-bottom:4px; }
+.props input, .props select, .props textarea { width:100%; }
+#status { min-height:20px; font-size:13px; } .err { color:var(--err); } .warn { color:var(--warn); } .ok { color:var(--ok); }
+ul { list-style:none; margin:0; padding:0; } li { display:flex; gap:6px; align-items:center; padding:2px 0; font-size:13px; }
+li span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+footer { color:var(--muted); font-size:12px; padding:0 12px 8px; }
+textarea { resize:vertical; }
+</style>
+</head>
+<body>
+<main>
+  <div id="stage"><canvas id="cv" width="600" height="1024"></canvas></div>
+  <aside>
+    <section>
+      <div class="row">
+        <button class="primary" id="preview">Preview</button>
+        <button id="save">Save</button>
+        <button id="revert" title="ui reset: back to the layout loaded at boot">Revert</button>
+        <button id="prev" title="Load ui.conf.prev into the editor">Restore previous</button>
+      </div>
+      <div class="row">
+        <button id="undo">Undo</button><button id="redo">Redo</button>
+        <button id="export">Export</button>
+        <label><button id="importBtn">Import</button><input type="file" id="import" accept=".conf,.ui,text/plain" hidden></label>
+      </div>
+      <div id="status"></div>
+    </section>
+    <section>
+      <h2>Widgets</h2>
+      <div class="row">
+        <select id="kind"><option>tile</option><option>value</option><option>label</option><option>button</option><option>rect</option><option>image</option></select>
+        <button id="add">Add</button>
+        <span style="flex:1"></span>
+        <label>Background <input id="bg" size="8" placeholder="#080a0e"></label>
+      </div>
+      <div class="row">
+        <button id="back" title="Draw earlier (z-order)">Back</button><button id="fwd" title="Draw later (z-order)">Forward</button>
+        <button id="dup">Duplicate</button><button id="del">Delete</button>
+      </div>
+      <div class="props" id="props"><span class="muted">Click a widget on the screen.</span></div>
+    </section>
+    <section>
+      <h2>Images</h2>
+      <div class="row"><input id="imgName" placeholder="name (a-z0-9_-)" size="14"><input id="imgMax" type="number" placeholder="max width" style="width:90px"><input id="imgFile" type="file" accept="image/png,image/*"></div>
+      <ul id="images"></ul>
+    </section>
+    <section>
+      <h2>SSH</h2>
+      <div class="row"><span id="sshState">…</span><span style="flex:1"></span><button id="sshOn">Turn on</button><button id="sshOff">Turn off</button></div>
+      <ul id="keys"></ul>
+      <textarea id="key" rows="3" style="width:100%" placeholder="ssh-ed25519 AAAA… user@host"></textarea>
+      <div class="row"><button id="keyAdd">Add key</button><button id="keyClear">Remove all keys</button></div>
+    </section>
+  </aside>
+</main>
+<footer>Plain HTTP on the LAN: the password travels in Basic auth. Spec: docs/spec/oetd-ui.md §5.</footer>
+<script>
+"use strict";
+const W = 600, H = 1024, VW = 338, VH = 600;
+const SCHEMA = {
+  screen: ["bg"], video: ["x", "y"],
+  tile: ["id", "x", "y", "w", "h", "title", "tap"],
+  value: ["id", "field", "x", "y", "w", "h", "size", "color", "align"],
+  label: ["text", "x", "y", "w", "h", "size", "color", "align"],
+  button: ["text", "tap", "x", "y", "w", "h", "size", "color", "bg", "border"],
+  rect: ["x", "y", "w", "h", "color"], image: ["name", "x", "y"],
+};
+const DEFAULTS = {
+  tile: () => [["id", ids[0] || "temp"], ["x", "0"], ["y", "600"], ["w", "131"], ["h", "120"]],
+  value: () => [["id", ids[0] || "temp"], ["field", "celsius"], ["x", "0"], ["y", "600"], ["w", "200"], ["h", "40"]],
+  label: () => [["text", "Text"], ["x", "0"], ["y", "600"], ["w", "200"], ["h", "40"]],
+  button: () => [["text", "Button"], ["tap", "set buzzer beep"], ["x", "0"], ["y", "600"], ["w", "200"], ["h", "64"]],
+  rect: () => [["x", "0"], ["y", "600"], ["w", "200"], ["h", "4"], ["color", "#343a48"]],
+  image: () => [["name", Object.keys(images)[0] || "logo"], ["x", "0"], ["y", "600"]],
+};
+const $ = id => document.getElementById(id);
+const cv = $("cv"), cx = cv.getContext("2d");
+let video = null; // the camera band from the device, halved: a canvas
+let lines = [], sel = -1, undo = [], redo = [], ids = [], images = {}, frame = null, error = null;
+
+// --- the device API: one line in, one JSON reply out (cgi-bin/oetd) ---
+async function q(line) {
+  const r = await fetch("cgi-bin/oetd", { method: "POST", body: line });
+  return r.json();
+}
+// The escapes of oetd's JSON strings, without quotes: how a layout travels on one request line.
+const esc = s => s.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t")
+  .replace(/[\x00-\x1f]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+function say(msg, cls = "") { $("status").className = cls; $("status").textContent = msg; }
+
+// --- layout text <-> lines, with the parser's tokenizer rules (layout.rs::tokens) ---
+function tokens(line) {
+  const words = []; let i = 0;
+  for (;;) {
+    while (i < line.length && /\s/.test(line[i])) i++;
+    if (i >= line.length || line[i] === "#") break;
+    let w = "";
+    while (i < line.length && !/\s/.test(line[i])) {
+      const ch = line[i++];
+      if (ch !== '"') { w += ch; continue; }
+      for (;;) {
+        if (i >= line.length) throw new Error("unterminated string");
+        const c = line[i++];
+        if (c === '"') break;
+        if (c === "\\") { const e = line[i++]; w += e === "n" ? "\n" : e; } else w += c;
+      }
+    }
+    words.push(w);
+  }
+  return words;
+}
+function parse(text) {
+  let header = false;
+  return text.replace(/\n$/, "").split("\n").map(raw => {
+    if (!header) { if (raw.split("#")[0].trim() === "oetd-ui 1") header = true; return { raw }; }
+    let words; try { words = tokens(raw); } catch { return { raw }; }
+    if (!words.length || !(words[0] in SCHEMA)) return { raw };
+    const l = { name: words[0], keys: [], none: false };
+    for (const t of words.slice(1)) {
+      if (l.name === "video" && t === "none") { l.none = true; continue; }
+      const k = t.indexOf("=");
+      if (k < 0) return { raw };
+      l.keys.push([t.slice(0, k), t.slice(k + 1)]);
+    }
+    return l;
+  });
+}
+const quote = v => /^[^\s"\\]+$/.test(v) ? v : '"' + v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n") + '"';
+function serialize() {
+  return lines.map(l => l.raw !== undefined ? l.raw
+    : l.none ? "video none" : [l.name, ...l.keys.map(([k, v]) => k + "=" + quote(v))].join(" ")).join("\n") + "\n";
+}
+const get = (l, k) => (l.keys.find(p => p[0] === k) || [])[1];
+function set(l, k, v) {
+  const p = l.keys.find(p => p[0] === k);
+  if (v === "" || v === undefined) { l.keys = l.keys.filter(p => p[0] !== k); return; }
+  if (p) p[1] = v; else l.keys.push([k, v]);
+}
+function rect(l) {
+  if (!l || l.raw !== undefined || l.name === "screen" || l.none) return null;
+  const n = k => parseInt(get(l, k), 10) || 0;
+  if (l.name === "video") return [n("x"), n("y"), VW, VH];
+  if (l.name === "image") { const i = images[get(l, "name")]; return [n("x"), n("y"), i ? i.w : 16, i ? i.h : 16]; }
+  return [n("x"), n("y"), n("w"), n("h")];
+}
+
+// --- history ---
+function checkpoint() { undo.push(serialize()); if (undo.length > 50) undo.shift(); redo = []; }
+function load(text, keepSel) { lines = parse(text); if (!keepSel) sel = -1; changed(); }
+$("undo").onclick = () => { if (undo.length) { redo.push(serialize()); load(undo.pop(), true); } };
+$("redo").onclick = () => { if (redo.length) { undo.push(serialize()); load(redo.pop(), true); } };
+
+// --- drawing: the device's own painter renders the frame (ui render), the editor adds the overlay ---
+const hatch = (() => {
+  const c = document.createElement("canvas"); c.width = c.height = 16;
+  const g = c.getContext("2d"); g.fillStyle = "#222"; g.fillRect(0, 0, 16, 16);
+  g.strokeStyle = "#444"; g.lineWidth = 3; g.beginPath(); g.moveTo(0, 16); g.lineTo(16, 0); g.stroke();
+  return cx.createPattern(c, "repeat");
+})();
+function decode(b64) {
+  const s = atob(b64), img = cx.createImageData(W, H), d = img.data;
+  let o = 0;
+  for (let i = 0; i + 3 < s.length; i += 4) {
+    const n = s.charCodeAt(i) | s.charCodeAt(i + 1) << 8, p = s.charCodeAt(i + 2) | s.charCodeAt(i + 3) << 8;
+    const r = p >> 10 & 31, g = p >> 5 & 31, b = p & 31, a = p & 0x8000 ? 255 : 0;
+    for (let k = 0; k < n; k++, o += 4) { d[o] = r << 3 | r >> 2; d[o + 1] = g << 3 | g >> 2; d[o + 2] = b << 3 | b >> 2; d[o + 3] = a; }
+  }
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  c.getContext("2d").putImageData(img, 0, 0);
+  return c;
+}
+function draw() {
+  cx.fillStyle = hatch; cx.fillRect(0, 0, W, H); // the camera band shows through (bit 15 = 0)
+  const v = lines.find(l => l.name === "video"), vr = rect(v);
+  if (video && vr) { cx.imageSmoothingEnabled = false; cx.drawImage(video, vr[0], vr[1], VW, VH); }
+  if (frame) cx.drawImage(frame, 0, 0); // transparent where the camera band is
+  const r = rect(lines[sel]);
+  if (r) {
+    cx.strokeStyle = "#e8b54b"; cx.lineWidth = 2; cx.strokeRect(r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2);
+    if (resizable(lines[sel])) { cx.fillStyle = "#e8b54b"; cx.fillRect(r[0] + r[2] - 12, r[1] + r[3] - 12, 12, 12); }
+  }
+}
+const resizable = l => l && !["video", "image", "screen"].includes(l.name);
+let pending = null, busy = false;
+function render() {
+  clearTimeout(pending);
+  pending = setTimeout(async () => {
+    if (busy) return render();
+    busy = true;
+    try {
+      const r = await q("ui render " + esc(serialize()));
+      error = r.ok ? null : r;
+      if (r.ok) frame = decode(r.rle);
+      status();
+    } catch (e) { say("Device unreachable: " + e.message, "err"); }
+    busy = false; draw();
+  }, 120);
+}
+function status() {
+  $("preview").disabled = $("save").disabled = !!error;
+  if (error) return say((error.line ? "line " + error.line + ": " : "") + error.error, "err");
+  const small = lines.filter(l => (l.name === "button" || (l.name === "tile" && get(l, "tap"))) && rect(l).slice(2).some(v => v < 48));
+  say(small.length ? "Warning: " + small.length + " tap target(s) smaller than 48×48 px" : "Layout OK", small.length ? "warn" : "ok");
+}
+function changed() { renderProps(); render(); draw(); }
+setInterval(() => { if (!drag && !document.hidden && !error) render(); }, 1000); // live tile and value data
+async function grab() { // the camera band, once a second
+  if (document.hidden) return;
+  try {
+    const r = await q("ui video");
+    if (!r.ok || !r.px) { video = null; return; }
+    const s = atob(r.px), img = new ImageData(r.w, r.h), d = img.data;
+    for (let i = 0, o = 0; i + 1 < s.length; i += 2, o += 4) {
+      const p = s.charCodeAt(i) | s.charCodeAt(i + 1) << 8, R = p >> 10 & 31, G = p >> 5 & 31, B = p & 31;
+      d[o] = R << 3 | R >> 2; d[o + 1] = G << 3 | G >> 2; d[o + 2] = B << 3 | B >> 2; d[o + 3] = 255;
+    }
+    const c = video || document.createElement("canvas"); c.width = r.w; c.height = r.h;
+    c.getContext("2d").putImageData(img, 0, 0); video = c; if (!drag) draw();
+  } catch { /* the next tick retries */ }
+}
+setInterval(grab, 1000);
+
+// --- selection, drag, resize ---
+let drag = null;
+function at(e) { const b = cv.getBoundingClientRect(); return [(e.clientX - b.left) * W / b.width, (e.clientY - b.top) * H / b.height]; }
+cv.onpointerdown = e => {
+  const [x, y] = at(e);
+  const cur = rect(lines[sel]);
+  if (cur && resizable(lines[sel]) && x >= cur[0] + cur[2] - 14 && x <= cur[0] + cur[2] && y >= cur[1] + cur[3] - 14 && y <= cur[1] + cur[3]) {
+    drag = { mode: "size", x, y, r: cur, before: serialize() };
+  } else {
+    sel = -1;
+    for (let i = lines.length - 1; i >= 0; i--) { const r = rect(lines[i]); if (r && x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]) { sel = i; break; } }
+    if (sel >= 0) drag = { mode: "move", x, y, r: rect(lines[sel]), before: serialize() };
+    renderProps(); draw();
+  }
+  if (drag) cv.setPointerCapture(e.pointerId);
+};
+cv.onpointermove = e => {
+  if (!drag) return;
+  const [x, y] = at(e), snap = v => e.shiftKey ? Math.round(v) : Math.round(v / 8) * 8, l = lines[sel], r = drag.r;
+  if (drag.mode === "move") {
+    set(l, "x", String(Math.max(0, Math.min(W - r[2], snap(r[0] + x - drag.x)))));
+    set(l, "y", String(Math.max(0, Math.min(H - r[3], snap(r[1] + y - drag.y)))));
+  } else {
+    set(l, "w", String(Math.max(8, Math.min(W - r[0], snap(r[2] + x - drag.x)))));
+    set(l, "h", String(Math.max(8, Math.min(H - r[1], snap(r[3] + y - drag.y)))));
+  }
+  draw(); render();
+};
+cv.onpointerup = () => {
+  if (drag && drag.before !== serialize()) { undo.push(drag.before); if (undo.length > 50) undo.shift(); redo = []; renderProps(); }
+  drag = null;
+};
+document.onkeydown = e => {
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+  if ((e.ctrlKey || e.metaKey) && e.key === "z") { e.preventDefault(); return $(e.shiftKey ? "redo" : "undo").onclick(); }
+  if ((e.ctrlKey || e.metaKey) && e.key === "y") { e.preventDefault(); return $("redo").onclick(); }
+  const l = lines[sel]; if (!rect(l)) return;
+  const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  if (d) { e.preventDefault(); checkpoint(); set(l, "x", String(Math.max(0, +get(l, "x") + d[0]))); set(l, "y", String(Math.max(0, +get(l, "y") + d[1]))); changed(); }
+  if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); $("del").onclick(); }
+};
+
+// --- property panel ---
+function renderProps() {
+  const p = $("props"), l = lines[sel];
+  const screen = lines.find(l => l.name === "screen");
+  $("bg").value = screen ? get(screen, "bg") || "" : "";
+  if (!l || l.raw !== undefined) { p.innerHTML = '<span class="muted">Click a widget on the screen.</span>'; return; }
+  p.innerHTML = "<b>" + l.name + "</b>";
+  if (l.name === "video") {
+    const c = document.createElement("label"); c.innerHTML = "<span>hidden</span>";
+    const i = document.createElement("input"); i.type = "checkbox"; i.checked = l.none; i.style.width = "auto";
+    i.onchange = () => { checkpoint(); l.none = i.checked; if (!l.none && !get(l, "x")) l.keys = [["x", "131"], ["y", "0"]]; changed(); };
+    c.append(i); p.append(c);
+    if (l.none) return;
+  }
+  for (const k of SCHEMA[l.name]) {
+    const lab = document.createElement("label"); lab.innerHTML = "<span>" + k + "</span>";
+    let f;
+    if (k === "id") { f = document.createElement("select"); for (const id of ids) f.add(new Option(id, id)); }
+    else if (k === "align") { f = document.createElement("select"); for (const a of ["", "left", "center", "right"]) f.add(new Option(a || "(left)", a)); }
+    else if (k === "size") { f = document.createElement("select"); for (const s of ["", "1", "2", "3", "4"]) f.add(new Option(s || "(2)", s)); }
+    else if (k === "name") { f = document.createElement("select"); for (const n of Object.keys(images)) f.add(new Option(n, n)); }
+    else if (k === "text") { f = document.createElement("textarea"); f.rows = 2; }
+    else { f = document.createElement("input"); if (k === "tap") f.setAttribute("list", "taps"); if (k === "field") f.setAttribute("list", "fields"); }
+    f.value = get(l, k) || "";
+    f.onchange = () => { checkpoint(); set(l, k, f.value); changed(); };
+    lab.append(f); p.append(lab);
+  }
+  if (l.name === "value" && get(l, "id")) fields(get(l, "id"));
+}
+async function fields(id) {
+  const r = await q("get " + id);
+  $("fields").innerHTML = r.ok && r.value && typeof r.value === "object" ? Object.keys(r.value).map(k => "<option>" + k + "</option>").join("") : "";
+}
+$("bg").onchange = () => {
+  checkpoint();
+  let s = lines.find(l => l.name === "screen");
+  if (!s) { s = { name: "screen", keys: [], none: false }; lines.splice(lines.findIndex(l => l.raw !== undefined && l.raw.trim() === "oetd-ui 1") + 1, 0, s); }
+  set(s, "bg", $("bg").value.trim()); changed();
+};
+$("add").onclick = () => { checkpoint(); const k = $("kind").value; lines.push({ name: k, keys: DEFAULTS[k](), none: false }); sel = lines.length - 1; changed(); };
+$("del").onclick = () => { if (!rect(lines[sel]) || lines[sel].name === "video") return; checkpoint(); lines.splice(sel, 1); sel = -1; changed(); };
+$("dup").onclick = () => {
+  const l = lines[sel]; if (!rect(l) || l.name === "video") return;
+  checkpoint(); const c = { name: l.name, keys: l.keys.map(p => [...p]), none: false };
+  set(c, "x", String(Math.min(W - rect(l)[2], +get(l, "x") + 8))); set(c, "y", String(Math.min(H - rect(l)[3], +get(l, "y") + 8)));
+  lines.splice(sel + 1, 0, c); sel++; changed();
+};
+function move(d) {
+  const j = sel + d; if (!rect(lines[sel]) || !rect(lines[j])) return;
+  checkpoint(); [lines[sel], lines[j]] = [lines[j], lines[sel]]; sel = j; changed();
+}
+$("fwd").onclick = () => move(1); $("back").onclick = () => move(-1);
+
+// --- device actions ---
+async function act(label, req, then) {
+  say(label + "…");
+  const r = await q(req);
+  if (!r.ok) return say(label + ": " + (r.line ? "line " + r.line + ": " : "") + r.error, "err"), r;
+  say(label + ": done", "ok"); if (then) await then(r); return r;
+}
+$("preview").onclick = () => act("Preview", "ui preview " + esc(serialize()));
+$("save").onclick = async () => { const r = await act("Preview", "ui preview " + esc(serialize())); if (r.ok) await act("Save", "ui save"); };
+$("revert").onclick = () => act("Revert", "ui reset", async () => { checkpoint(); load((await q("ui get")).text); });
+$("prev").onclick = async () => {
+  const r = await q("ui get prev");
+  if (!r.ok || r.text === null) return say("No ui.conf.prev on the device", "warn");
+  checkpoint(); load(r.text); say("ui.conf.prev loaded in the editor: Preview, then Save to use it", "ok");
+};
+$("export").onclick = () => {
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([serialize()], { type: "text/plain" }));
+  a.download = "ui.conf"; a.click(); URL.revokeObjectURL(a.href);
+};
+$("importBtn").onclick = () => $("import").click();
+$("import").onchange = async e => { const f = e.target.files[0]; if (f) { checkpoint(); load(await f.text()); } e.target.value = ""; };
+
+// --- images: PNG -> .img (u32 w, u32 h, ARGB1555 LE; alpha < 50 % = transparent) ---
+async function refreshImages() {
+  const r = await q("ui images"); images = {};
+  if (r.ok) for (const i of r.images) images[i.name] = i;
+  $("images").innerHTML = "";
+  for (const n of Object.keys(images)) {
+    const li = document.createElement("li"), b = document.createElement("button");
+    li.innerHTML = "<span>" + n + " — " + images[n].w + "×" + images[n].h + "</span>";
+    b.textContent = "Delete"; b.onclick = () => act("Delete " + n, "ui image-delete " + n, refreshImages);
+    li.append(b); $("images").append(li);
+  }
+  renderProps(); draw();
+}
+$("imgFile").onchange = async e => {
+  const f = e.target.files[0], name = $("imgName").value.trim(); e.target.value = "";
+  if (!f) return;
+  if (!/^[a-z0-9_-]{1,32}$/.test(name)) return say("Image name: [a-z0-9_-]{1,32}", "err");
+  const bmp = await createImageBitmap(f);
+  const k = Math.min(1, W / bmp.width, H / bmp.height, +$("imgMax").value ? +$("imgMax").value / bmp.width : 1);
+  const w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  const g = c.getContext("2d"); g.drawImage(bmp, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data, out = new Uint8Array(8 + w * h * 2), v = new DataView(out.buffer);
+  v.setUint32(0, w, true); v.setUint32(4, h, true);
+  for (let i = 0; i < w * h; i++) {
+    const p = d[i * 4 + 3] < 128 ? 0 : 0x8000 | d[i * 4] >> 3 << 10 | d[i * 4 + 1] >> 3 << 5 | d[i * 4 + 2] >> 3;
+    v.setUint16(8 + i * 2, p, true);
+  }
+  let bin = ""; for (let i = 0; i < out.length; i += 0x8000) bin += String.fromCharCode.apply(null, out.subarray(i, i + 0x8000));
+  await act("Upload " + name, "ui image " + name + " " + btoa(bin), refreshImages);
+};
+
+// --- SSH (docs/spec/oetd-settings.md) ---
+async function refreshSsh() {
+  const s = await q("ssh get"), k = await q("ssh keys");
+  if (s.ok) $("sshState").textContent = (s.value.enabled ? "On" : "Off") + (s.value.running ? ", running" : "") + " · " + s.value.keys + " key(s)";
+  $("keys").innerHTML = "";
+  for (const line of k.ok ? k.keys : []) {
+    const p = line.split(" "), li = document.createElement("li");
+    li.innerHTML = "<span></span>"; li.firstChild.textContent = p[0] + " …" + p[1].slice(-12) + " " + (p.slice(2).join(" ") || "");
+    $("keys").append(li);
+  }
+}
+$("keyAdd").onclick = async () => {
+  const lines = $("key").value.split("\n").map(s => s.trim()).filter(Boolean);
+  for (const l of lines) { const r = await act("Add key", "ssh key " + l); if (!r.ok) break; }
+  $("key").value = ""; refreshSsh();
+};
+$("keyClear").onclick = () => confirm("Remove every SSH key?") && act("Remove keys", "ssh key-clear", refreshSsh);
+$("sshOn").onclick = () => act("SSH on", "ssh on", refreshSsh);
+$("sshOff").onclick = () => act("SSH off", "ssh off", refreshSsh);
+
+// --- start from what the device shows ---
+(async () => {
+  document.body.insertAdjacentHTML("beforeend", '<datalist id="taps"></datalist><datalist id="fields"></datalist>');
+  const d = await q("describe");
+  ids = d.ok ? d.peripherals.map(p => p.id) : [];
+  $("taps").innerHTML = ["set camera antiflicker cycle", "set display test", "set status-led cycle", "set buzzer beep",
+    "set speaker tone 1000 500", "set lights cycle", "set backlight off 3"].map(t => "<option>" + t + "</option>").join("");
+  await refreshImages();
+  const r = await q("ui get");
+  load(r.text);
+  say("Loaded from the device (" + r.source + (r.saved ? ", saved" : ", not saved") + ")", "ok");
+  refreshSsh(); grab();
+})();
+</script>
+</body>
+</html>

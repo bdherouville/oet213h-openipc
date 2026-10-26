@@ -32,14 +32,14 @@ Layer L2, 2026-10-26. Every spec needed for a complete device UI, with where it 
 | E13 `subscribe` | socket | exists | both | v1 |
 | oet-data write path, `.prev`, 8 MiB cap | engine | exists ([../oetd-ui.md](../oetd-ui.md) §1) | all settings | v1 |
 | SSH on/off (off by default), public keys | service (dropbear, started by oetd) + socket | exists ([../oetd-settings.md](../oetd-settings.md)) | maintenance | v1 |
-| SSH key field and on/off switch in the HTTP console | service (editor CGI) | spec ([../oetd-settings.md](../oetd-settings.md)) | maintenance | v1 |
+| SSH key field and on/off switch in the HTTP console | service (editor CGI) | exists ([../oetd-settings.md](../oetd-settings.md)) | maintenance | v1 |
 
 ## Remaining for v1
 
 | Spec | Home | Status | Needed by | Priority |
 | --- | --- | --- | --- | --- |
-| Web editor: httpd, CGI, `index.html`, `editor password/off` | service | spec ([../oetd-ui.md](../oetd-ui.md) §5, step 4) | users, apps' designers | v1 |
-| Editor/engine pixel agreement (`#selftest`) | service + engine | spec (§6 test 6) | editor | v1 |
+| Web editor: httpd, CGI, `index.html`, `editor password/off` | service | exists ([../oetd-ui.md](../oetd-ui.md) §5) | users, apps' designers | v1 |
+| Editor/engine pixel agreement | service + engine | exists (the editor shows `ui render`) | editor | v1 |
 
 ## Gaps (v2)
 
@@ -68,6 +68,7 @@ Layer L2, 2026-10-26. Every spec needed for a complete device UI, with where it 
 | --- | --- | --- | --- | --- |
 | Device settings directory (one file per topic) | service (oetd) | spec ([../oetd-settings.md](../oetd-settings.md)) | all | v1 |
 | App settings (event name, theme, timeouts) stored by oetd for an app | socket + settings | to write | P2, P3, P19 | v2-P2 |
+| Camera streaming to several clients (editor, apps, Home Assistant) with **go2rtc** | service (+ L1: VENC H.264 from MPP) | to write; user's choice, 2026-10-26. The editor's `ui video` 1 fps still is a stopgap | editor, D4, P4 | v2-P2 |
 | MCP server over the socket API | service | **future, not to implement** (user, 2026-10-26) | agents | — |
 
 ## App-owned (out of scope)

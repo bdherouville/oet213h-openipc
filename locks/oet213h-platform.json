@@ -61,7 +61,7 @@
     "oetd/csrc/oetd_shim.c": "09734c175ef400753e9c0f606845f7c472279e1dbcd7c83823a7e0e5e78faebf",
     "oetd/csrc/video.c": "a0bf096efef942353706451f6af6160c73d1adcf52a430cbbf8fe0f4c7f9548a",
     "oetd/default.ui": "d2c869bbfc13229efa62aa60aaf3aa8a9173e6a9eb947ca5dd48c0f27409dee4",
-    "oetd/src/api.rs": "9e5e66104ea5df29b0f4a61ff075306a4a6b4fc992fca88c04716d486dee1c85",
+    "oetd/src/api.rs": "5a5a22633727a854958976ba97b8b0c60531ccfcba050e76acdbc56675ebece6",
     "oetd/src/backend/backlight.rs": "b2b276e4f18549fecb0f1c3a0071eed80e82deb3336ac8cd13949788dd8680b8",
     "oetd/src/backend/buzzer.rs": "422a9d7f8a69767deffe00bd35d28bc7582a950b13510f3d93e41009a06841e8",
     "oetd/src/backend/camera.rs": "0b60e040b3ad129eb6396841267b67cbab0f7b63c69fb666d66cf7786bba5d95",
@@ -82,7 +82,7 @@
     "oetd/src/ffi.rs": "1059a085300fbf023444c0765729cd21f77fce35ed8ce4472ebe3a109972367e",
     "oetd/src/font.rs": "7dc77f6a947a16964dde54909178e8c97ef825bf971dfc6cbe41ec8d4e0901d3",
     "oetd/src/layout.rs": "0cb67fd20049a436f705e86c7729b6889cfdb31a2256a593c10bbf06392ece6b",
-    "oetd/src/main.rs": "8b2fec6f1f2c9b520e6b77ccfb9764e4adb0530ebe0d593c28d05df2684593c0",
+    "oetd/src/main.rs": "83352b7afa277186d9434d22a9675db0e745e840cbecc900a16694e9a51e591a",
     "oetd/src/ssh.rs": "00af04e14574c260e602b80522e5f8dacc445da0d6c37b2c728f7cb58de0555e",
     "oetd/src/state.rs": "8bdde9c1bfd8ee439e3f4a7e50ba124f6e552007bbd204feffa58e78159f6db1",
     "oetd/src/ui.rs": "caeb8a0814cc9285112587aea8155f4e5188c72f6019583a19b8e9ea4642714c",
@@ -91,7 +91,10 @@
     "tools/oet-probe/csrc/mpp_shim.c": "ec02e3bde78d2e76a616a50956722797bebdf0d7e3425da4a3f1f19100a3577d",
     "tools/oet-probe/csrc/sc2232_mode.h": "5911c2040b88bcf6ccf79cd968f5cfc47416246b6ea672122545cc9b3985ed2c",
     "tools/oet-probe/csrc/sc2310_3a.h": "10bf9ae6aa99fe655ef13eeb3b5dceb35e5da47a7b3216c689d1efc1777049de",
-    "tools/oet-probe/csrc/sc2310_public_mode.h": "02a5bef75ecddefb50a467094dca64de89fb20d632e6d1207fa3707a7e4e14a3"
+    "tools/oet-probe/csrc/sc2310_public_mode.h": "02a5bef75ecddefb50a467094dca64de89fb20d632e6d1207fa3707a7e4e14a3",
+    "oetd/src/editor.rs": "c9159ae0338ddd03ae1506d339fcf0d226267e0e1f1e28d4ea7e7b013c746cb4",
+    "oetd/www/index.html": "88969206116abaef536f45b0cb6ecb6916c2a09a75fe9ca9b63a1c957587c28e",
+    "oetd/www/oetd.cgi": "e5e1ff1454ff660697f5c928e26684640ba323c204c20e3b1a9d69a54683515b"
   },
   "archives": {
     "buildroot": {

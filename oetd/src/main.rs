@@ -6,6 +6,7 @@
 mod api;
 mod backend;
 mod data;
+mod editor;
 mod ffi;
 mod font;
 mod layout;
@@ -99,6 +100,7 @@ fn main() {
     let (ui, src) = layout::load(data::DIR);
     layout::show(ui, src, true);
     ssh::boot(&st);
+    editor::boot(&st);
     backend::spawn_all(&st);
     println!("OETD ready");
     api::serve(l, st);

@@ -89,6 +89,31 @@ pub fn unbase64(s: &str) -> Option<Vec<u8>> {
     Some(o)
 }
 
+pub fn base64(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut o = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = c.iter().enumerate().fold(0u32, |n, (i, &v)| n | (v as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            o.push(if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    o
+}
+
+/// Runs of equal pixels as (count, pixel) u16 LE pairs: a layout frame is mostly flat colour.
+pub fn rle(px: &[u16]) -> Vec<u8> {
+    let mut o = vec![];
+    let mut i = 0;
+    while i < px.len() {
+        let n = px[i..].iter().take(u16::MAX as usize).take_while(|&&p| p == px[i]).count();
+        o.extend_from_slice(&(n as u16).to_le_bytes());
+        o.extend_from_slice(&px[i].to_le_bytes());
+        i += n;
+    }
+    o
+}
+
 fn err(m: &str) -> String {
     format!("{{\"ok\":false,\"error\":{}}}", esc(m))
 }
@@ -119,11 +144,24 @@ pub fn reply(line: &str, st: &Arc<State>) -> String {
         },
         ("ui", Some(sub), arg) => ui(sub, arg, st),
         ("ssh", Some(sub), arg) => crate::ssh::request(sub, arg, st),
+        ("editor", Some(sub), arg) => crate::editor::request(sub, arg, st),
         ("get" | "set", Some(id), _) if !known(id) => err(&format!("unknown id {id}")),
         ("get" | "set", ..) => err("usage: get <id> | set <id> <value>"),
         ("", ..) => err("empty request"),
         (c, ..) => err(&format!("unknown request {c}")),
     }
+}
+
+/// The band at (vx, vy) read from the framebuffer, halved: u16 LE ARGB1555 pixels.
+fn video_band(fb: &fs::File, vx: usize, vy: usize) -> std::io::Result<Vec<u8>> {
+    use std::os::unix::fs::FileExt;
+    let mut row = vec![0u8; layout::VIDEO_W * 2];
+    let mut o = Vec::with_capacity(layout::VIDEO_W * layout::VIDEO_H / 2);
+    for y in (0..layout::VIDEO_H).step_by(2) {
+        fb.read_exact_at(&mut row, (((vy + y) * crate::ui::W + vx) * 2) as u64)?;
+        o.extend(row.chunks(4).flat_map(|p| [p[0], p[1]]));
+    }
+    Ok(o)
 }
 
 fn ui_json(s: &Source, saved: bool) -> String {
@@ -149,6 +187,30 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
             let path = format!("{dir}/ui.conf.prev");
             let text = fs::read_to_string(&path).ok();
             return format!("{{\"ok\":true,\"source\":{},\"saved\":true,\"text\":{}}}", esc(&path), text.as_deref().map_or("null".into(), esc));
+        }
+        // The editor's checks and its pixel-exact preview, through the real parser and painter.
+        ("check" | "render", Some(t)) => {
+            return match unesc(t).map(|text| layout::parse_in(dir, &text)) {
+                Err(e) => err(&e),
+                Ok(Err(e)) => format!("{{\"ok\":false,\"line\":{},\"error\":{}}}", e.0, esc(&e.1)),
+                Ok(Ok(_)) if sub == "check" => "{\"ok\":true}".into(),
+                Ok(Ok(l)) => {
+                    let mut px = vec![0u16; crate::ui::W * crate::ui::H]; // video band left at 0
+                    let recent = std::time::Duration::from_millis(1500);
+                    let tile = |id: &str| (st.tile(id), st.changed_at(id).is_some_and(|t| t.elapsed() < recent));
+                    let get = |id: &str| st.get(id);
+                    crate::ui::render(&mut px, &l, &crate::ui::Live { tile: &tile, get: &get, flash: None });
+                    format!("{{\"ok\":true,\"rle\":\"{}\"}}", base64(&rle(&px)))
+                }
+            };
+        }
+        // The camera band as it is on /dev/fb1 (video.c writes it there), every 2nd pixel and row.
+        ("video", None) => {
+            let Some((vx, vy)) = layout::current().1.video else { return "{\"ok\":true,\"px\":null}".into() };
+            return match fs::File::open("/dev/fb1").and_then(|f| video_band(&f, vx, vy)) {
+                Ok(b) => format!("{{\"ok\":true,\"w\":{},\"h\":{},\"px\":\"{}\"}}", layout::VIDEO_W / 2, layout::VIDEO_H / 2, base64(&b)),
+                Err(e) => err(&format!("/dev/fb1: {e}")),
+            };
         }
         ("preview", Some(t)) => match unesc(t).map(|text| (layout::parse_in(dir, &text), text)) {
             Err(e) => Err(e),
@@ -194,7 +256,7 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
                 data::with_rw(|d| fs::remove_file(format!("{d}/{}", img(n))).map_err(|e| format!("{}: {e}", img(n))))
             }
         }
-        _ => Err("usage: ui get [prev] | preview <text> | reset | save | images | image <name> <base64> | image-delete <name>".into()),
+        _ => Err("usage: ui get [prev] | check <text> | render <text> | video | preview <text> | reset | save | images | image <name> <base64> | image-delete <name>".into()),
     };
     match r {
         Ok(()) => {
@@ -258,6 +320,14 @@ mod tests {
         assert_eq!(unbase64(""), Some(vec![]));
         assert_eq!(unbase64("aGV"), None);
         assert_eq!(unbase64("a=GU"), None);
+        for b in [&b""[..], b"h", b"he", b"hel", b"hello!", &[0xff, 0, 0x80, 7]] {
+            assert_eq!(unbase64(&base64(b)).as_deref(), Some(b), "{b:?}");
+        }
+        assert_eq!(base64(b"hello"), "aGVsbG8=");
+        let px = [5u16, 5, 5, 0x8000];
+        assert_eq!(rle(&px), [3, 0, 5, 0, 1, 0, 0, 0x80]);
+        let long = vec![7u16; 70000];
+        assert_eq!(rle(&long), [0xff, 0xff, 7, 0, 0x71, 0x11, 7, 0]); // 65535 + 4465
         assert_eq!(unbase64("aG=U"), None);
     }
 
@@ -269,6 +339,15 @@ mod tests {
             assert!(ui("image", Some(&format!("{n} AAAA")), &st).contains("expected [a-z0-9_-]"), "{n}");
             assert!(ui("image-delete", Some(n), &st).contains("\"ok\":false"), "{n}");
         }
+        assert_eq!(ui("check", Some(r"oetd-ui 1\ncircle"), &st), "{\"ok\":false,\"line\":2,\"error\":\"unknown widget circle\"}");
+        assert_eq!(ui("check", Some(r"oetd-ui 1\nvideo none"), &st), "{\"ok\":true}");
+        let r = ui("render", Some(r"oetd-ui 1\nvideo none\nscreen bg=#ff0000"), &st);
+        assert!(r.contains("\"ok\":false"), "screen after video is refused: {r}");
+        let r = ui("render", Some(r"oetd-ui 1\nscreen bg=#ff0000\nvideo none"), &st);
+        let b = unbase64(r.strip_prefix("{\"ok\":true,\"rle\":\"").unwrap().strip_suffix("\"}").unwrap()).unwrap();
+        let red = crate::ui::rgb555(255, 0, 0).to_le_bytes();
+        assert_eq!(b.len(), 40, "600*1024 red pixels = 10 runs");
+        assert!(b.chunks(4).all(|r| r[2..] == red));
         assert_eq!(ui("preview", Some(r"oetd-ui 1\ncircle"), &st), "{\"ok\":false,\"line\":2,\"error\":\"unknown widget circle\"}");
         assert_eq!(ui("preview", Some(r"oetd-ui 1\nvideo none"), &st), "{\"ok\":true}");
         let g = ui("get", None, &st);

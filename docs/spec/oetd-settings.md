@@ -45,10 +45,10 @@ How a key is checked (`ssh.rs::key_ok`):
 Every change is published as `OETD ssh {…}`. The screen has no SSH tile. Writes are refused while
 oet-data is blocked.
 
-**HTTP console** (UI v1 step 4, [oetd-ui.md](oetd-ui.md) §5): it gets a field to paste a public
-key and an on/off switch. The CGI forwards `ssh key`, `ssh on`, `ssh off`, `ssh keys` and `ssh get`.
-Unlike `editor password`, these requests are allowed from the CGI, because the console is already
-password-protected. Until step 4, the key is sent over the serial console:
+**HTTP console** (the web editor, [oetd-ui.md](oetd-ui.md) §5) has an SSH section: the state, the
+stored keys, a field to paste keys, Turn on / Turn off and Remove all keys. The CGI forwards every
+`ssh …` request. Unlike `editor password`, these are allowed from the CGI, because the console is
+already password-protected. Without the editor, a key can still be sent over the serial console:
 `printf 'ssh key %s\n' "<key>" | nc -U /run/oetd.sock`.
 
 ## Evidence
@@ -109,3 +109,16 @@ Board:
    ssh: connect to host <board> port 22: Connection refused
    ssh on     {"ok":true}     # then the key logs in again
    ```
+
+### 2026-10-26, through the web editor (RAM image `build/oet213h-1793018066-ram`, fresh boot)
+
+From the browser (headless Chromium through Playwright, logged in to the editor):
+
+```text
+Turn off        SSH state "Off · 1 key(s)"     $ ssh root@<board> → Connection refused
+key field       the host's ssh-rsa public key (no comment), Add key → "Add key: done"
+Turn on         SSH state "On, running · 2 key(s)"
+$ ssh -i ~/.ssh/id_rsa root@<board>  → logged in; authorized_keys has 2 lines; ssh.conf enabled=1
+```
+
+After a fresh reboot: `OETD ssh {"enabled":true,"running":true,"keys":2}`.

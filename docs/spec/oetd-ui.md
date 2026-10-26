@@ -1,6 +1,6 @@
 # oetd UI v1: custom screen layouts and an on-device editor
 
-Layer L2. Status: **spec v1**, 2026-10-25. Steps 1 to 3 are implemented (see "Evidence"). This page is the contract for the implementation and its tests.
+Layer L2. Status: **spec v1**, 2026-10-25. Steps 1 to 4 are implemented (see "Evidence"). This page is the contract for the implementation and its tests.
 
 ## Scope of v1
 
@@ -11,7 +11,7 @@ Layer L2. Status: **spec v1**, 2026-10-25. Steps 1 to 3 are implemented (see "Ev
 
 Out of v1: resizing the video, multiple pages, animations, scripting, TLS, fonts other than the 8×8 one.
 
-Left in v1 (2026-10-26): step 4 only (httpd, CGI, editor, test 6, board test 7).
+UI v1 is complete (2026-10-26).
 
 v2 scope: the gaps in [ui/INDEX.md](ui/INDEX.md), from the doorbell and photobooth screens. These come
 first (v2-P1): tap events to apps (G1), pages (G2), text variables (G3), visibility/enabled (G5),
@@ -170,46 +170,74 @@ Every `ui` change is published like a state change (`OETD ui {"source":…,"save
 
 ## 5. Web editor
 
+Implemented in step 4. The text below is the contract as built. Two changes from the first draft:
+- the preview is rendered **on the device** by oetd's own painter, instead of a JS port of the font;
+- the files are written by oetd into RAM, instead of being shipped in the image.
+
 ### Server
 
-- oetd starts `httpd -f -p 80 -h /usr/share/oetd/www -c /run/data/oetd/httpd.conf` as a child process. It does so only while `httpd.conf` exists, and restarts httpd if it exits.
-  The image ships no password, so out of the box no server is running.
-- The first password is set from the serial console or over SSH: `echo "editor password admin <pw>" | nc -U /run/oetd.sock`.
-- `httpd.conf` content:
-  - `A:` lines for 10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16, then `D:*`;
-  - `/:<user>:<md5-crypt>`, hashed by oetd through `mkpasswd -m md5`.
-- It is plain HTTP on the LAN: no TLS server is in the image, so the password travels in Basic auth. This is acceptable for a bench device and is stated in the editor's footer.
-- Files in the image (`/usr/share/oetd/www/`): `index.html.gz` (the editor; httpd serves the `.gz`) and `cgi-bin/oetd`. Budget: ≤ 60 KiB, against the 2.8 MiB of free image space.
+- oetd starts BusyBox `httpd -f -p 80 -r oetd -h /run/oetd/www -c /run/data/oetd/httpd.conf` and
+  supervises it: if httpd exits, it is restarted 1 s later. This happens only while `httpd.conf`
+  exists, so with no password there is no server. That is the default.
+- The two web files (`index.html`, about 25 KiB; `cgi-bin/oetd`) are part of the oetd binary
+  (`oetd/www/`, `include_bytes!`). oetd writes them to `/run/oetd/www`, in the RAM rootfs, when the
+  editor starts. They are pinned in the platform lock with the rest of oetd's sources.
+- The password is set from the serial console or over SSH, never from the CGI:
+  `echo "editor password admin <pw>" | nc -U /run/oetd.sock`. The user is `[a-z0-9_]{1,32}`; the
+  password is at least 8 characters.
+  - `editor off` stops httpd and deletes `httpd.conf`.
+  - `editor get` → `{"enabled":…,"running":…,"user":…}`. Changes are published as `OETD editor {…}`.
+  - The `running` value published at boot is read just before httpd starts, so it says `false`.
+- `httpd.conf` (0600) holds `A:` lines for 10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16, then
+  `D:*`, then `/:<user>:<md5-crypt>` (BusyBox `mkpasswd -m md5`, password on stdin).
+- It is plain HTTP on the LAN: no TLS server is in the image, so the password travels in Basic auth.
+  The editor's footer says so.
 
-### CGI `cgi-bin/oetd` (a shell script, ≤ 20 lines)
+### CGI `cgi-bin/oetd` (`oetd/www/oetd.cgi`, a shell script)
 
-- `GET ?q=<url-encoded request>` and `POST` (body = the request, at most 3 MiB, read with `head -c $CONTENT_LENGTH`) both write one line to `nc -U /run/oetd.sock` and return its reply as `application/json`.
-- Allow-list on the first word(s): `describe`, `get`, `set`, `ui`. Anything else, including `editor`, gets `{"ok":false,"error":"not allowed"}`. Newlines in the request are refused, so one HTTP request is exactly one socket request.
+- POST only. The body is one request line, at most 3 MiB, read with `head -c $CONTENT_LENGTH`. It is
+  sent to `/bin/nc -U /run/oetd.sock`, and the reply comes back as `application/json`.
+- A body with a newline is refused, so one HTTP request is exactly one socket request.
+- Allow-list on the first word: `describe`, `get`, `set`, `ui`, `ssh`. Anything else, including
+  `editor`, gets `{"ok":false,"error":"not allowed"}`. A host test checks the allow-list line.
 
-### Editor (`index.html`, vanilla JS, no framework, no CDN: it works without internet)
+### Requests added for the editor (socket and CGI)
 
-- **Canvas:** a 600×1024 canvas, scaled to the browser window. The camera band is a hatched placeholder showing its position.
-- **Pixel-exact preview:**
-  - the same 8×8 + Latin-1 font is embedded as a JS array, and the editor draws with the same rules (scale, wrap, clipping, tile look);
-  - colours are rounded to RGB555;
-  - images are drawn from the `.img` data.
-- **Palette:** the widgets of §2. For `tile`, `value` and taps, the ids come from `describe`. Field names come from a live `get`. Taps are picked from the `set` values known for that id.
+| Request | Reply |
+| --- | --- |
+| `ui check <text>` | the parser's verdict without applying: `{"ok":true}`, or `{"ok":false,"line":N,"error":…}` |
+| `ui render <text>` | the layout drawn by oetd's painter with live data: `{"ok":true,"rle":"<base64>"}`. RLE = (count, pixel) u16 LE pairs over 600×1024 ARGB1555; the video band is 0 (transparent) |
+| `ui video` | the camera band as it is on `/dev/fb1`, every 2nd pixel and row: `{"ok":true,"w":169,"h":300,"px":"<base64 u16 LE>"}`, or `"px":null` with `video none` |
+
+### Editor (`oetd/www/index.html`, vanilla JS, no framework, no CDN: it works without internet)
+
+- **Canvas:** 600×1024, scaled to the window.
+  - The frame comes from `ui render`, so the preview is pixel-exact by construction: same font, same
+    wrapping and clipping, same tile look. It is refreshed after each edit and every 1 s, for live
+    tile and value data.
+  - The camera band shows the `ui video` still, refreshed every 1 s.
+  - This is a stopgap: live video for several clients is go2rtc's job ([ui/INDEX.md](ui/INDEX.md)).
+- **Checks:** `ui render` carries the parser's verdict, so errors (line N) are exactly the parser's.
+  An error disables Preview and Save. A tap target smaller than 48×48 px is a warning only.
 - **Editing:**
-  - drag and resize on an 8 px snap grid (Shift to move freely), and arrow keys for 1 px nudges;
-  - a property panel, z-order (forward/back), duplicate, delete;
-  - undo/redo, 50 steps.
-- **Live data:** `value` and `tile` widgets show their real values, from `get` every 1 s.
-- **Checks, shown as you edit, with the same rules as the parser:**
-  - errors (overlap with the video, off-screen, unknown id) block Preview and Save;
-  - a warning (a tap target smaller than 48×48 px) does not.
+  - the file is kept line by line; comments and unknown lines are kept as they are;
+  - click selects the topmost widget;
+  - drag moves on an 8 px grid (Shift: 1 px); the corner handle resizes; arrow keys nudge 1 px;
+    Delete removes;
+  - property panel: ids from `describe`, fields from a live `get`, taps from a list of known `set`
+    values;
+  - background, add, duplicate, z-order (Back/Forward), undo/redo (50 steps, Ctrl+Z / Ctrl+Y).
 - **Buttons:**
-  - Preview: `ui preview`, the real screen updates;
-  - Save: `ui save`;
-  - Revert: `ui reset`;
-  - Restore previous: `ui get prev`, then load that text into the editor;
-  - Export/Import: download or upload the `.conf` text.
-- **Images:** a PNG upload is converted in the browser (resize, RGB555 rounding, alpha < 50 % → transparent), then sent with `ui image`.
-- **On open**, the editor loads `ui get`, so it always starts from what the device shows.
+  - Preview: `ui preview`;
+  - Save: `ui preview`, then `ui save`;
+  - Revert: `ui reset`, then reload;
+  - Restore previous: `ui get prev` into the editor;
+  - Export/Import: the `.conf` text.
+- **Images:** a PNG is converted in the browser (scaled to fit the screen or a max width, RGB555,
+  alpha < 50 % → transparent) and sent with `ui image`. The list has a Delete per image.
+- **SSH** ([oetd-settings.md](oetd-settings.md)): the state, the stored keys (type, end of the blob,
+  comment), a field to paste keys (`ssh key`, one per line), Turn on / Turn off, Remove all keys.
+- **On open**, it loads `ui get`, so it always starts from what the device shows.
 
 ## 6. Tests (all on the host, with `cargo test`, unless marked board)
 
@@ -218,7 +246,7 @@ Every `ui` change is published like a state change (`OETD ui {"source":…,"save
 3. Hit-testing: topmost wins, the video does not react, the dark screen only wakes.
 4. The superblock check on fixture images: clean, RECOVER, errors, bad magic.
 5. The save sequence against a temporary directory: `.tmp` → rename `.prev` → rename, the 8 MiB cap, and image names rejected for path traversal.
-6. Editor/engine agreement: `index.html` has a test mode (`#selftest`) that draws `tests/ui/ok/*.conf` and downloads the RGB555 buffers, and the host test compares them with the Rust drawing. This runs by hand in a browser, not in CI.
+6. Editor/engine agreement: by construction, since the editor shows oetd's own render (`ui render`). `api::tests::ui_requests` decodes a `ui render` reply.
 7. Board, after a cold boot, with evidence pasted into this page:
    - the built-in layout shows with all taps working;
    - `editor password` starts httpd;
@@ -362,3 +390,61 @@ OETD ready
 OETD storage {"mounted":true,"size_bytes":3199729664,"oetd_dir":true,"writable":true,"reason":null}
 ui get  {"ok":true,"source":"/run/data/oetd/ui.conf","saved":true,…}
 ```
+
+### Step 4: web editor, 2026-10-26
+
+Host: `cargo test --manifest-path oetd/Cargo.toml` passes 39 of 39, including:
+- `editor::tests::cgi_allow_list` (`editor` is not in the CGI allow-list);
+- `editor::tests::conf_and_user`;
+- `api::tests::decoding` (base64 and RLE);
+- `api::tests::ui_requests` (`ui check`, and a `ui render` decoded back to 600×1024 red pixels).
+
+`contrib/oet213h` unittest passes 47, and `tools/test_oet.py` prints `ok`. The image was built through
+`configure_platform.py`, which checks the 92 pins of `locks/oet213h-platform.json`.
+
+Board: RAM image `build/oet213h-1793018066-ram`, fresh boot through `tools/oet boot`.
+
+1. httpd starts with the password, and only then (serial console):
+
+   ```text
+   editor off                              {"ok":true}     ps | grep -c [h]ttpd → 0
+   editor password admin <password>        OETD editor {"enabled":true,"running":true,"user":"admin"}
+     httpd -f -p 80 -r oetd -h /run/oetd/www -c /run/data/oetd/httpd.conf
+   httpd.conf (0600): A:10.0.0.0/8 A:172.16.0.0/12 A:192.168.0.0/16 D:* /:admin:<md5-crypt>
+   /dev/mmcblk0p1 /run/data ext4 ro,relatime,data=ordered 0 0
+   ```
+
+2. HTTP from the host (curl), and a browser (headless Chromium through Playwright):
+
+   ```text
+   GET /  no auth: 401 · wrong password: 401 · POST /cgi-bin/oetd no auth: 401
+   GET /  with auth: 200, 22357 B (first build) · browser: 401 without, 200 with
+   POST get temp            {"ok":true,"id":"temp","value":{"celsius":46.7}}
+   POST editor off          {"ok":false,"error":"not allowed"}
+   POST "get temp\nui save" {"ok":false,"error":"one line only"}
+   GET  /cgi-bin/oetd       {"ok":false,"error":"POST only"}
+   ```
+
+   The editor opened on the device's layout ("Layout OK"), with live tile values and the camera
+   still in the band.
+
+3. Preview, from the browser: the bottom label was selected on the canvas, its text set to
+   "Editor OK", then Preview.
+   - status "Preview: done";
+   - `ui get` → `"source":"preview","saved":false`;
+   - the framebuffer rows under the label (`dd if=/dev/fb1 bs=1200 skip=936 count=84 | md5sum`)
+     went from `f4ba7214…` to `7cd6c380…`.
+
+4. Save, from the browser:
+   - status "Save: done";
+   - `ui get` → `"source":"/run/data/oetd/ui.conf","saved":true`;
+   - `ui.conf` (815 B, `-rw-r--r--`) contains "Editor OK", and `ui.conf.prev` holds the previous
+     layout;
+   - the mount is back to `ro`;
+   - the md5 list of the stock files (`find /run/data -path ./oetd -prune -o -type f`) is
+     identical before and after: 16,508 files, empty `diff`.
+
+5. Fresh reboot: `OETD ui source /run/data/oetd/ui.conf`; `ui get` has `text="Editor OK"`, `saved`
+   is true, and the label rows hash to `7cd6c380…` again.
+
+The SSH controls of the editor are in [oetd-settings.md](oetd-settings.md).
