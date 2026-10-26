@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import types
 import unittest
 from unittest.mock import patch
@@ -301,7 +302,8 @@ class CxxSupport(unittest.TestCase):
                     'if child==0:\n time.sleep(30)\nelse:\n'
                     ' open('+repr(str(marker))+',"w").write(str(os.getpid())+" "+str(child))\n'
                     ' print("fixture ready",flush=True)\n '+('os._exit(0)' if leader_exits else 'time.sleep(30)')+'\n')
-                command = {'argv': [sys.executable, '-c', script], 'cwd': str(self.base), 'timeout_seconds': 0.3}
+                # The timeout must outlast a Python start-up on a loaded host (right after a build).
+                command = {'argv': [sys.executable, '-c', script], 'cwd': str(self.base), 'timeout_seconds': 3}
                 with patch.object(c.os, 'killpg', wraps=killpg) as signals:
                     with self.assertRaises(subprocess.TimeoutExpired) as failure:
                         self.real_command(command, {'PATH':'/usr/bin:/bin'})
@@ -309,10 +311,15 @@ class CxxSupport(unittest.TestCase):
                 leader, child = map(int, marker.read_text().split())
                 signals.assert_called_once_with(leader, c.signal.SIGKILL)
                 self.assertFalse(Path('/proc/'+str(leader)).exists())
+                # SIGKILL is delivered asynchronously: the child may still show R for a moment.
                 stat_path = Path('/proc/'+str(child)+'/stat')
-                try: state = stat_path.read_text().split(') ', 1)[1].split()[0]
-                except FileNotFoundError: pass
-                else: self.assertIn(state, ('Z', 'X', 'x'))
+                deadline = time.monotonic() + 5
+                while True:
+                    try: state = stat_path.read_text().split(') ', 1)[1].split()[0]
+                    except FileNotFoundError: break
+                    if state in ('Z', 'X', 'x') or time.monotonic() > deadline: break
+                    time.sleep(0.02)
+                if stat_path.exists(): self.assertIn(state, ('Z', 'X', 'x'))
 
     def test_smoke_metadata_refuses_host_hard_float_and_wrong_elf(self):
         self.prepare()
