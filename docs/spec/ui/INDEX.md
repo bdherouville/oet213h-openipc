@@ -45,12 +45,12 @@ Layer L2, 2026-10-26. Every spec needed for a complete device UI, with where it 
 
 | Spec | Home | Status | Needed by | Priority |
 | --- | --- | --- | --- | --- |
-| G1 tap events to apps (`tap="event <name>"`) | engine + socket | to write | doorbell D7, photobooth P20 | v2-P1 |
-| G2 pages, navigation, modals | engine + socket | to write | D1, P1, P18, P19 | v2-P1 |
-| G3 run-time text variables (`ui var`, `{name}`) | engine + socket | to write | D2, D3, D8, P3, P9, P17 | v2-P1 |
-| G5 visibility, enabled, checked bound to variables | engine | to write | D5, P2, P7, P13, P18 | v2-P1 |
-| G16 tap on release | engine | to write | D7, P16 | v2-P1 |
-| G17 "first frame drawn" signal | engine + socket | to write | D8 | v2-P1 |
+| G1 tap events to apps (`tap="event <name>"`) | engine + socket | exists ([../oetd-ui.md](../oetd-ui.md) §2, pages/events) | doorbell D7, photobooth P20 | v2-P1 |
+| G2 pages, navigation, modals | engine + socket | exists ([../oetd-ui.md](../oetd-ui.md) §2, pages/events) | D1, P1, P18, P19 | v2-P1 |
+| G3 run-time text variables (`ui var`, `{name}`) | engine + socket | exists ([../oetd-ui.md](../oetd-ui.md) §2, pages/events) | D2, D3, D8, P3, P9, P17 | v2-P1 |
+| G5 visibility, enabled, checked bound to variables | engine | exists ([../oetd-ui.md](../oetd-ui.md) §2, pages/events) | D5, P2, P7, P13, P18 | v2-P1 |
+| G16 tap on release | engine | exists ([../oetd-ui.md](../oetd-ui.md) §2, pages/events) | D7, P16 | v2-P1 |
+| G17 "first frame drawn" signal | engine + socket | exists ([../oetd-ui.md](../oetd-ui.md) §2, pages/events) | D8 | v2-P1 |
 | G4 run-time images (slot, fit) + JPEG decision | engine + socket | to write | D4, P5, P6, P7, P10 | v2-P2 |
 | G6 proportional anti-aliased fonts, UTF-8 subset beyond Latin-1 | engine | to write | D6, P12, P14 | v2-P2 |
 | G7 rounded rects with border, gradients, circles | engine | to write | D4, D5, P2 | v2-P2 |

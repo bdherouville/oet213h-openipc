@@ -1,6 +1,6 @@
 // Painter on a 600x1024 ARGB1555 buffer (bit 15 = opaque). It draws a `Layout` everywhere but the
 // camera band, which video.c writes 30 times per second.
-use crate::layout::{Align, Kind, Layout, Text, VIDEO_H, VIDEO_W};
+use crate::layout::{Align, Ctx, Kind, Layout, Text, VIDEO_H, VIDEO_W};
 
 pub const W: usize = 600;
 pub const H: usize = 1024;
@@ -25,6 +25,14 @@ pub struct Live<'a> {
     pub get: &'a dyn Fn(&str) -> Option<String>,
     /// Index of a button tapped in the last 150 ms.
     pub flash: Option<usize>,
+    /// The page shown and the apps' variables.
+    pub ctx: &'a Ctx,
+}
+
+/// Halfway between `c` and `bg`: how a disabled widget is drawn.
+fn dim(c: u16, bg: u16) -> u16 {
+    let ch = |v: u16, s: u16| ((v >> s & 31) + (bg >> s & 31)) / 2 << s;
+    0x8000 | ch(c, 10) | ch(c, 5) | ch(c, 0)
 }
 
 /// True inside the camera band of `l`.
@@ -107,8 +115,13 @@ pub fn render(fb: &mut [u16], l: &Layout, live: &Live) {
             }
         }
     }
+    let c = live.ctx;
     for (i, wd) in l.widgets.iter().enumerate() {
+        if !l.visible(i, c) {
+            continue;
+        }
         let r = (wd.x, wd.y, wd.w, wd.h);
+        let off = !c.truth(&wd.enabled, true);
         match &wd.kind {
             Kind::Tile { id, title } => {
                 let (value, recent) = (live.tile)(id);
@@ -130,11 +143,16 @@ pub fn render(fb: &mut [u16], l: &Layout, live: &Live) {
                 let v = (live.get)(id).and_then(|j| crate::layout::json_field(&j, field)).unwrap_or_else(|| "-".into());
                 block(fb, r, t, &v, false);
             }
-            Kind::Label(t) => block(fb, r, t, &t.text, false),
+            Kind::Label(t) => block(fb, r, t, &c.subst(&t.text), false),
             Kind::Button { text: t, bg, border } => {
-                let (bg, border) = if live.flash == Some(i) { (RECENT, BORDER_RECENT) } else { (*bg, *border) };
+                let lit = live.flash == Some(i) || c.truth(&wd.checked, false);
+                let (mut bg, mut border, mut col) = if lit { (RECENT, BORDER_RECENT, t.color) } else { (*bg, *border, t.color) };
+                if off {
+                    (bg, border, col) = (dim(bg, l.bg), dim(border, l.bg), dim(col, l.bg));
+                }
                 boxed(fb, wd.x, wd.y, wd.w, wd.h, bg, border);
-                block(fb, (wd.x + 4, wd.y + 2, wd.w - 8, wd.h - 4), t, &t.text, true);
+                let t = Text { text: c.subst(&t.text), color: col, ..*t };
+                block(fb, (wd.x + 4, wd.y + 2, wd.w - 8, wd.h - 4), &t, &t.text, true);
             }
             Kind::Rect(c) => {
                 for y in wd.y..wd.y + wd.h {
@@ -273,7 +291,7 @@ mod tests {
             let tiles: Vec<legacy::Tile> = IDS.iter().zip(&t).map(|(id, (v, r))| legacy::Tile { title: id, value: v, recent: *r }).collect();
             legacy::draw(&mut old, &tiles);
             let tile = |id: &str| t[IDS.iter().position(|i| *i == id).unwrap()].clone();
-            render(&mut new, &l, &Live { tile: &tile, get: &|_| None, flash: None });
+            render(&mut new, &l, &Live { tile: &tile, get: &|_| None, flash: None, ctx: &Ctx::default() });
             assert!(old == new, "pixels differ for sample {n}");
         }
     }
@@ -291,6 +309,32 @@ mod tests {
     }
 
     #[test]
+    fn pages_variables_and_states() {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ui/ok/pages.conf")).unwrap();
+        let l = crate::layout::parse(&src, &crate::layout::ids(), &|_| None).unwrap();
+        let draw = |c: &Ctx| {
+            let mut fb = vec![0u16; W * H];
+            render(&mut fb, &l, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: c });
+            fb
+        };
+        let mut c = l.first();
+        let bg = rgb555(26, 30, 40); // the default button bg, #1a1e28
+        let at = |fb: &[u16]| fb[850 * W + 70]; // inside the ring button, left of its text
+        assert_eq!(at(&draw(&c)), dim(bg, l.bg), "ring_ok unset: disabled, drawn dimmed");
+        c.vars.insert("ring_ok".into(), "1".into());
+        assert_eq!(at(&draw(&c)), bg);
+        c.vars.insert("ringing".into(), "1".into());
+        assert_eq!(at(&draw(&c)), RECENT, "checked");
+        let more = Ctx { page: Some(1), ..c.clone() };
+        assert_eq!(at(&draw(&more)), l.bg, "the ring button is not on page more");
+        // {name} reaches the screen: two names draw two different labels.
+        c.vars.insert("name".into(), "Ana".into());
+        let a = draw(&c);
+        c.vars.insert("name".into(), "Bob".into());
+        assert_ne!(a[100 * W..160 * W], draw(&c)[100 * W..160 * W]);
+    }
+
+    #[test]
     fn widgets() {
         let ids = ["temp", "lights"];
         let mut img = vec![2, 0, 0, 0, 1, 0, 0, 0];
@@ -303,7 +347,7 @@ mod tests {
         let l = parse(src, &ids, &|n| (n == "dot").then(|| crate::layout::decode_image(&img).unwrap())).unwrap();
         let mut fb = vec![0x1234u16; W * H];
         let get = |id: &str| (id == "temp").then(|| "{\"celsius\":47}".to_string());
-        render(&mut fb, &l, &Live { tile: &|_| (String::new(), false), get: &get, flash: Some(2) });
+        render(&mut fb, &l, &Live { tile: &|_| (String::new(), false), get: &get, flash: Some(2), ctx: &Ctx::default() });
         assert!(!fb.contains(&0x1234), "video none: every pixel is drawn");
         assert!(fb[..40 * W].iter().enumerate().any(|(i, p)| *p == VALUE && i % W >= 584), "right-aligned label");
         assert!(fb[100 * W..108 * W].iter().filter(|p| **p == VALUE).count() > 10, "value 47");

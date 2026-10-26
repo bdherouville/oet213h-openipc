@@ -54,10 +54,18 @@ textarea { resize:vertical; }
         <label>Background <input id="bg" size="8" placeholder="#080a0e"></label>
       </div>
       <div class="row">
+        <label>Page <select id="page"></select></label><button id="addPage">Add page</button>
+      </div>
+      <div class="row">
         <button id="back" title="Draw earlier (z-order)">Back</button><button id="fwd" title="Draw later (z-order)">Forward</button>
         <button id="dup">Duplicate</button><button id="del">Delete</button>
       </div>
       <div class="props" id="props"><span class="muted">Click a widget on the screen.</span></div>
+    </section>
+    <section>
+      <h2>Variables</h2>
+      <div class="row"><input id="varName" placeholder="name" size="10"><input id="varValue" placeholder="value" style="flex:1"><button id="varSet">Set</button></div>
+      <ul id="vars"></ul>
     </section>
     <section>
       <h2>Images</h2>
@@ -79,11 +87,11 @@ textarea { resize:vertical; }
 const W = 600, H = 1024, VW = 338, VH = 600;
 const SCHEMA = {
   screen: ["bg"], video: ["x", "y"],
-  tile: ["id", "x", "y", "w", "h", "title", "tap"],
-  value: ["id", "field", "x", "y", "w", "h", "size", "color", "align"],
-  label: ["text", "x", "y", "w", "h", "size", "color", "align"],
-  button: ["text", "tap", "x", "y", "w", "h", "size", "color", "bg", "border"],
-  rect: ["x", "y", "w", "h", "color"], image: ["name", "x", "y"],
+  tile: ["id", "x", "y", "w", "h", "title", "tap", "show", "enabled", "checked"],
+  value: ["id", "field", "x", "y", "w", "h", "size", "color", "align", "show"],
+  label: ["text", "x", "y", "w", "h", "size", "color", "align", "show"],
+  button: ["text", "tap", "x", "y", "w", "h", "size", "color", "bg", "border", "show", "enabled", "checked"],
+  rect: ["x", "y", "w", "h", "color", "show"], image: ["name", "x", "y", "show"], page: [],
 };
 const DEFAULTS = {
   tile: () => [["id", ids[0] || "temp"], ["x", "0"], ["y", "600"], ["w", "131"], ["h", "120"]],
@@ -96,6 +104,7 @@ const DEFAULTS = {
 const $ = id => document.getElementById(id);
 const cv = $("cv"), cx = cv.getContext("2d");
 let video = null; // the camera band from the device, halved: a canvas
+let page = ""; // the page being edited; "" = no pages in the file
 let lines = [], sel = -1, undo = [], redo = [], ids = [], images = {}, frame = null, error = null;
 
 // --- the device API: one line in, one JSON reply out (cgi-bin/oetd) ---
@@ -135,6 +144,7 @@ function parse(text) {
     if (!header) { if (raw.split("#")[0].trim() === "oetd-ui 1") header = true; return { raw }; }
     let words; try { words = tokens(raw); } catch { return { raw }; }
     if (!words.length || !(words[0] in SCHEMA)) return { raw };
+    if (words[0] === "page") return words.length === 2 && !words[1].includes("=") ? { name: "page", keys: [["name", words[1]]], none: false } : { raw };
     const l = { name: words[0], keys: [], none: false };
     for (const t of words.slice(1)) {
       if (l.name === "video" && t === "none") { l.none = true; continue; }
@@ -148,7 +158,7 @@ function parse(text) {
 const quote = v => /^[^\s"\\]+$/.test(v) ? v : '"' + v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n") + '"';
 function serialize() {
   return lines.map(l => l.raw !== undefined ? l.raw
-    : l.none ? "video none" : [l.name, ...l.keys.map(([k, v]) => k + "=" + quote(v))].join(" ")).join("\n") + "\n";
+    : l.none ? "video none" : l.name === "page" ? "page " + get(l, "name") : [l.name, ...l.keys.map(([k, v]) => k + "=" + quote(v))].join(" ")).join("\n") + "\n";
 }
 const get = (l, k) => (l.keys.find(p => p[0] === k) || [])[1];
 function set(l, k, v) {
@@ -157,11 +167,34 @@ function set(l, k, v) {
   if (p) p[1] = v; else l.keys.push([k, v]);
 }
 function rect(l) {
-  if (!l || l.raw !== undefined || l.name === "screen" || l.none) return null;
+  if (!l || l.raw !== undefined || l.name === "screen" || l.name === "page" || l.none) return null;
   const n = k => parseInt(get(l, k), 10) || 0;
   if (l.name === "video") return [n("x"), n("y"), VW, VH];
   if (l.name === "image") { const i = images[get(l, "name")]; return [n("x"), n("y"), i ? i.w : 16, i ? i.h : 16]; }
   return [n("x"), n("y"), n("w"), n("h")];
+}
+
+// --- pages: a widget belongs to the last `page` line above it, or to every page ---
+const pages = () => lines.filter(l => l.name === "page").map(l => get(l, "name"));
+function pageOf(i) { for (let j = i; j >= 0; j--) if (lines[j].name === "page") return get(lines[j], "name"); return null; }
+const onPage = i => { const p = pageOf(i); return p === null || p === page; };
+function refreshPages() {
+  const ps = pages();
+  if (!ps.includes(page)) page = ps[0] || "";
+  $("page").innerHTML = ps.length ? ps.map(p => "<option>" + p + "</option>").join("") : "<option value=''>(no pages)</option>";
+  $("page").value = page;
+}
+$("page").onchange = () => { page = $("page").value; sel = -1; changed(); }; // the editor only; `ui page` switches the device
+$("addPage").onclick = () => {
+  const ps = pages(); let n = 1; while (ps.includes("page" + n)) n++;
+  checkpoint(); lines.push({ name: "page", keys: [["name", "page" + n]], none: false }); page = "page" + n; sel = -1; changed();
+};
+/// Where a new widget goes: at the end of the page being edited.
+function endOfPage() {
+  if (!page) return lines.length;
+  let i = lines.findIndex(l => l.name === "page" && get(l, "name") === page);
+  for (i++; i < lines.length && lines[i].name !== "page"; i++);
+  return i;
 }
 
 // --- history ---
@@ -194,7 +227,7 @@ function draw() {
   const v = lines.find(l => l.name === "video"), vr = rect(v);
   if (video && vr) { cx.imageSmoothingEnabled = false; cx.drawImage(video, vr[0], vr[1], VW, VH); }
   if (frame) cx.drawImage(frame, 0, 0); // transparent where the camera band is
-  const r = rect(lines[sel]);
+  const r = onPage(sel) && rect(lines[sel]);
   if (r) {
     cx.strokeStyle = "#e8b54b"; cx.lineWidth = 2; cx.strokeRect(r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2);
     if (resizable(lines[sel])) { cx.fillStyle = "#e8b54b"; cx.fillRect(r[0] + r[2] - 12, r[1] + r[3] - 12, 12, 12); }
@@ -208,7 +241,7 @@ function render() {
     if (busy) return render();
     busy = true;
     try {
-      const r = await q("ui render " + esc(serialize()));
+      const r = await q("ui render " + (page ? "page=" + page + " " : "") + esc(serialize()));
       error = r.ok ? null : r;
       if (r.ok) frame = decode(r.rle);
       status();
@@ -222,7 +255,7 @@ function status() {
   const small = lines.filter(l => (l.name === "button" || (l.name === "tile" && get(l, "tap"))) && rect(l).slice(2).some(v => v < 48));
   say(small.length ? "Warning: " + small.length + " tap target(s) smaller than 48×48 px" : "Layout OK", small.length ? "warn" : "ok");
 }
-function changed() { renderProps(); render(); draw(); }
+function changed() { refreshPages(); renderProps(); render(); draw(); }
 setInterval(() => { if (!drag && !document.hidden && !error) render(); }, 1000); // live tile and value data
 async function grab() { // the camera band, once a second
   if (document.hidden) return;
@@ -250,7 +283,7 @@ cv.onpointerdown = e => {
     drag = { mode: "size", x, y, r: cur, before: serialize() };
   } else {
     sel = -1;
-    for (let i = lines.length - 1; i >= 0; i--) { const r = rect(lines[i]); if (r && x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]) { sel = i; break; } }
+    for (let i = lines.length - 1; i >= 0; i--) { const r = onPage(i) && rect(lines[i]); if (r && x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]) { sel = i; break; } }
     if (sel >= 0) drag = { mode: "move", x, y, r: rect(lines[sel]), before: serialize() };
     renderProps(); draw();
   }
@@ -321,7 +354,7 @@ $("bg").onchange = () => {
   if (!s) { s = { name: "screen", keys: [], none: false }; lines.splice(lines.findIndex(l => l.raw !== undefined && l.raw.trim() === "oetd-ui 1") + 1, 0, s); }
   set(s, "bg", $("bg").value.trim()); changed();
 };
-$("add").onclick = () => { checkpoint(); const k = $("kind").value; lines.push({ name: k, keys: DEFAULTS[k](), none: false }); sel = lines.length - 1; changed(); };
+$("add").onclick = () => { checkpoint(); const k = $("kind").value, i = endOfPage(); lines.splice(i, 0, { name: k, keys: DEFAULTS[k](), none: false }); sel = i; changed(); };
 $("del").onclick = () => { if (!rect(lines[sel]) || lines[sel].name === "video") return; checkpoint(); lines.splice(sel, 1); sel = -1; changed(); };
 $("dup").onclick = () => {
   const l = lines[sel]; if (!rect(l) || l.name === "video") return;
@@ -389,6 +422,22 @@ $("imgFile").onchange = async e => {
   await act("Upload " + name, "ui image " + name + " " + btoa(bin), refreshImages);
 };
 
+// --- variables set by apps (ui var), shown in {name} texts and show/enabled/checked ---
+async function refreshVars() {
+  const r = await q("ui vars");
+  $("vars").innerHTML = "";
+  for (const [k, v] of Object.entries(r.ok ? r.vars : {})) {
+    const li = document.createElement("li"); li.innerHTML = "<span></span>"; li.firstChild.textContent = k + " = " + v;
+    li.onclick = () => { $("varName").value = k; $("varValue").value = v; };
+    $("vars").append(li);
+  }
+}
+$("varSet").onclick = async () => {
+  const n = $("varName").value.trim();
+  await act("Set " + n, "ui var " + n + " " + esc($("varValue").value), refreshVars);
+  render();
+};
+
 // --- SSH (docs/spec/oetd-settings.md) ---
 async function refreshSsh() {
   const s = await q("ssh get"), k = await q("ssh keys");
@@ -414,13 +463,14 @@ $("sshOff").onclick = () => act("SSH off", "ssh off", refreshSsh);
   document.body.insertAdjacentHTML("beforeend", '<datalist id="taps"></datalist><datalist id="fields"></datalist>');
   const d = await q("describe");
   ids = d.ok ? d.peripherals.map(p => p.id) : [];
-  $("taps").innerHTML = ["set camera antiflicker cycle", "set display test", "set status-led cycle", "set buzzer beep",
+  $("taps").innerHTML = ["event ", "page ", "set camera antiflicker cycle", "set display test", "set status-led cycle", "set buzzer beep",
     "set speaker tone 1000 500", "set lights cycle", "set backlight off 3"].map(t => "<option>" + t + "</option>").join("");
   await refreshImages();
   const r = await q("ui get");
   load(r.text);
   say("Loaded from the device (" + r.source + (r.saved ? ", saved" : ", not saved") + ")", "ok");
-  refreshSsh(); grab();
+  refreshSsh(); refreshVars(); grab();
+  const p = await q("ui page"); if (p.ok && p.page) { page = p.page; refreshPages(); render(); }
 })();
 </script>
 </body>

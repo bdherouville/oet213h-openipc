@@ -1,9 +1,12 @@
 // One module per peripheral, keyed by the `oetd id` of INDEX.md.
-use crate::{layout, state::State};
+use crate::{api::esc, layout, state::State};
 use std::{
     fs,
     path::Path,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -74,14 +77,41 @@ pub fn set(id: &str, value: &str, st: &Arc<State>) -> Result<(), String> {
     }
 }
 
-/// A finger went down at (x, y): wake the screen, then run the tap of the widget under it.
-pub fn on_touch(x: i32, y: i32, st: &Arc<State>) {
+/// A finger went down at (x, y): wake the dark screen, or highlight the widget under it. Returns the
+/// (layout generation, widget) the release must land on.
+pub fn on_press(x: i32, y: i32, st: &Arc<State>) -> Option<(u64, usize)> {
     if backlight::wake(st) {
-        return; // the screen was dark: this touch only wakes it
+        return None; // the screen was dark: this touch only wakes it
     }
-    let l = layout::current().1;
-    let Some((i, tap)) = l.hit(x, y) else { return };
+    let (gen, l) = layout::current();
+    let (i, _) = l.hit_in(x, y, &layout::ctx(&l))?;
     display::flash(i);
+    Some((gen, i))
+}
+
+static EVENTS: AtomicU64 = AtomicU64::new(0);
+
+/// The finger went up at (x, y): run the tap if it is still on the widget it pressed, in the same
+/// layout. Sliding off cancels.
+pub fn on_release(x: i32, y: i32, pressed: Option<(u64, usize)>, st: &Arc<State>) {
+    let Some((gen, i)) = pressed else { return };
+    let (now, l) = layout::current();
+    let c = layout::ctx(&l);
+    let Some((j, tap)) = l.hit_in(x, y, &c).filter(|h| h.0 == i && now == gen) else { return };
+    if let Some(name) = tap.strip_prefix("event ") {
+        // The seq makes every tap a new value, so `subscribe` sees each one.
+        let page = c.page.map_or("", |p| l.pages[p].as_str());
+        let seq = EVENTS.fetch_add(1, Ordering::SeqCst) + 1;
+        st.set("event", &format!("{{\"name\":{},\"page\":{},\"widget\":{j},\"seq\":{seq}}}", esc(name), esc(page)));
+        return;
+    }
+    if let Some(p) = tap.strip_prefix("page ") {
+        if let Err(e) = layout::set_page(p) {
+            println!("OETD tap error {tap}: {e}");
+        }
+        st.set("page", &format!("{{\"name\":{}}}", esc(p)));
+        return;
+    }
     let (tap, st) = (tap.to_string(), st.clone());
     // Actions can take seconds (a tone); the touch thread must not wait for them.
     thread::spawn(move || {
@@ -91,7 +121,7 @@ pub fn on_touch(x: i32, y: i32, st: &Arc<State>) {
     });
 }
 
-/// A layout tap: exactly `set <id> <value>`, as checked by layout::parse.
+/// A `set <id> <value>` tap, as checked by layout::parse.
 pub fn run_tap(tap: &str, st: &Arc<State>) -> Result<(), String> {
     let mut w = tap.splitn(3, ' ');
     match (w.next(), w.next(), w.next()) {
@@ -149,6 +179,37 @@ pub fn every(secs: f64, mut f: impl FnMut() + Send + 'static) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn taps_fire_on_release_inside_the_pressed_widget() {
+        let _screen = layout::TEST_SCREEN.lock().unwrap();
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ui/ok/pages.conf")).unwrap();
+        layout::install(layout::parse(&src, &layout::ids(), &|_| None).unwrap());
+        layout::set_var("ring_ok", "1").unwrap();
+        let st = Arc::new(State::default());
+        let rx = st.subscribe();
+        // Slide off the button before releasing: nothing happens.
+        let p = on_press(300, 840, &st);
+        assert!(p.is_some());
+        on_release(300, 700, p, &st);
+        assert!(rx.try_recv().is_err());
+        // Press and release on it: one event, with its page.
+        on_release(300, 850, on_press(300, 840, &st), &st);
+        let (id, v) = rx.try_recv().unwrap();
+        assert_eq!(id, "event");
+        assert!(v.starts_with("{\"name\":\"ring\",\"page\":\"home\",\"widget\":2,\"seq\":"), "{v}");
+        // A page tap switches the page on release.
+        on_release(300, 950, on_press(300, 950, &st), &st);
+        assert_eq!(layout::page(), "more");
+        assert_eq!(rx.try_recv().unwrap(), ("page".into(), "{\"name\":\"more\"}".into()));
+        // A press in one layout and a release in another does nothing.
+        let p = on_press(300, 950, &st);
+        layout::install(layout::builtin());
+        on_release(300, 950, p, &st);
+        assert!(rx.try_recv().is_err());
+    }
+
     #[test]
     fn every_spec_id_has_a_backend() {
         for s in crate::spec::SPEC {
