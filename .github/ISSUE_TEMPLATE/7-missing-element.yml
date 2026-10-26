@@ -1,0 +1,36 @@
+name: OET-213H missing element
+description: Something the OET-213H platform (oetd, the RAM image) lacks for an app or a service.
+labels: ["missing-element"]
+body:
+  - type: input
+    id: element
+    attributes:
+      label: Missing element
+      description: One line, e.g. "ALSA / a PCM audio stream for services".
+    validations:
+      required: true
+  - type: textarea
+    id: needed_by
+    attributes:
+      label: Needed by
+      description: Which app or service needs it, for what (link the spec in docs/spec/).
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: The command run on the board (tools/oet run …) and its actual output.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: options
+    attributes:
+      label: Options
+      description: Ways to provide it, with the cost of each (image size against the 16 MB U-Boot limit, licence, effort).
+  - type: input
+    id: spec
+    attributes:
+      label: Spec link
+      description: The docs/spec page that will hold the answer.

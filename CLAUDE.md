@@ -55,7 +55,9 @@ New work here is maintenance, or a generic L2 API requested by an app.
 
 An application need is never implemented here. Write it as a request for a generic L2 API in
 `docs/spec/OPEN_QUESTIONS.md`. L3 code that used to live here is in each app repo under
-`from-openipc/`.
+`from-openipc/`. Exception (user, 2026-10-26): generic **client** services that any app can use,
+such as a SIP user agent or a Home Assistant API client, are L2 and live here. The device never runs a
+SIP or HA server: it calls them at their IP and API.
 
 ## Definition of done: one peripheral (L1)
 
@@ -79,6 +81,11 @@ hardware; only the device does.
   unless the user asks for one. The evidence is the command output pasted into the spec, nothing more.
 - Use `tools/oet` for device access. Do not write a new serial or SSH script for a task. If
   `tools/oet` lacks something, extend it and its test.
+- **A missing platform element** (a library, a driver, an API an app or service needs, e.g. ALSA)
+  gets a GitHub issue on `bdherouville/oet213h-openipc`:
+  `gh issue create --label missing-element` with the template
+  `.github/ISSUE_TEMPLATE/7-missing-element.yml`, including board evidence. Link the issue from the
+  spec, and keep a one-line pointer in `OPEN_QUESTIONS.md`.
 
 ## Device access and safety
 
