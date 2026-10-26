@@ -107,7 +107,7 @@ fn used(dir: &Path) -> u64 {
 
 /// Writes `dir/name` (§1 step 2): `.tmp` and fsync, the old file to `.prev` when `prev`,
 /// the rename, then fsync of the directory. `name` is built by the caller from fixed names.
-pub fn save_in(dir: &str, name: &str, bytes: &[u8], prev: bool) -> Result<(), String> {
+pub fn save_in(dir: &str, name: &str, bytes: &[u8], prev: bool, mode: u32) -> Result<(), String> {
     let e = |e: std::io::Error| format!("{name}: {e}");
     let path = Path::new(dir).join(name);
     let with = |ext: &str| Path::new(&format!("{}.{ext}", path.display())).to_owned();
@@ -123,7 +123,7 @@ pub fn save_in(dir: &str, name: &str, bytes: &[u8], prev: bool) -> Result<(), St
         fs::set_permissions(d, fs::Permissions::from_mode(0o755)).map_err(e)?;
     }
     let f = File::create(&tmp).map_err(e)?;
-    f.write_all_at(bytes, 0).and_then(|_| f.set_permissions(fs::Permissions::from_mode(0o644))).and_then(|_| f.sync_all()).map_err(e)?;
+    f.write_all_at(bytes, 0).and_then(|_| f.set_permissions(fs::Permissions::from_mode(mode))).and_then(|_| f.sync_all()).map_err(e)?;
     if prev && path.exists() {
         fs::rename(&path, &old).map_err(e)?;
     }
@@ -141,19 +141,19 @@ mod tests {
         let d = std::env::temp_dir().join(format!("oetd-save-{}", std::process::id()));
         let dir = d.to_str().unwrap();
         let _ = fs::remove_dir_all(dir);
-        save_in(dir, "ui.conf", b"one", true).unwrap();
+        save_in(dir, "ui.conf", b"one", true, 0o644).unwrap();
         assert!(!d.join("ui.conf.prev").exists());
-        save_in(dir, "ui.conf", b"two", true).unwrap();
-        save_in(dir, "ui.conf", b"three", true).unwrap();
+        save_in(dir, "ui.conf", b"two", true, 0o644).unwrap();
+        save_in(dir, "ui.conf", b"three", true, 0o644).unwrap();
         assert_eq!(fs::read(d.join("ui.conf")).unwrap(), b"three");
         assert_eq!(fs::read(d.join("ui.conf.prev")).unwrap(), b"two");
         assert!(!d.join("ui.conf.tmp").exists());
-        save_in(dir, "images/logo.img", &[7; 1000], false).unwrap();
+        save_in(dir, "images/logo.img", &[7; 1000], false, 0o644).unwrap();
         assert_eq!(super::used(&d), 8 + 1000);
         // The cap counts what the write frees: a 7 MiB image can be replaced by another 8 MiB - 1008 one.
-        save_in(dir, "images/big.img", &vec![0; 7 << 20], false).unwrap();
-        save_in(dir, "images/big.img", &vec![0; (8 << 20) - 1008], false).unwrap();
-        let e = save_in(dir, "images/more.img", &[0; 1], false).unwrap_err();
+        save_in(dir, "images/big.img", &vec![0; 7 << 20], false, 0o644).unwrap();
+        save_in(dir, "images/big.img", &vec![0; (8 << 20) - 1008], false, 0o644).unwrap();
+        let e = save_in(dir, "images/more.img", &[0; 1], false, 0o644).unwrap_err();
         assert!(e.contains("over 8 MiB"), "{e}");
         assert!(!d.join("images/more.img").exists() && !d.join("images/more.img.tmp").exists());
         fs::remove_dir_all(dir).unwrap();

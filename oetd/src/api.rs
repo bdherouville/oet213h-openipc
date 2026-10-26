@@ -118,6 +118,7 @@ pub fn reply(line: &str, st: &Arc<State>) -> String {
             Err(e) => err(&e),
         },
         ("ui", Some(sub), arg) => ui(sub, arg, st),
+        ("ssh", Some(sub), arg) => crate::ssh::request(sub, arg, st),
         ("get" | "set", Some(id), _) if !known(id) => err(&format!("unknown id {id}")),
         ("get" | "set", ..) => err("usage: get <id> | set <id> <value>"),
         ("", ..) => err("empty request"),
@@ -160,7 +161,7 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
         ("reset", None) => show(layout::source(true)),
         ("save", None) => {
             let text = layout::source(false).text;
-            data::with_rw(|d| data::save_in(d, "ui.conf", text.as_bytes(), true)).and_then(|_| show(Source { path: format!("{dir}/ui.conf"), text }))
+            data::with_rw(|d| data::save_in(d, "ui.conf", text.as_bytes(), true, 0o644)).and_then(|_| show(Source { path: format!("{dir}/ui.conf"), text }))
         }
         ("images", None) => {
             let list: Vec<String> = fs::read_dir(format!("{dir}/images"))
@@ -179,7 +180,7 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
         ("image", Some(a)) => match a.split_once(' ') {
             Some((n, _)) if !layout::name_ok(n) => Err(format!("name {n}: expected [a-z0-9_-]{{1,32}}")),
             Some((n, b64)) => match unbase64(b64) {
-                Some(b) if layout::decode_image(&b).is_some() => data::with_rw(|d| data::save_in(d, &img(n), &b, false)),
+                Some(b) if layout::decode_image(&b).is_some() => data::with_rw(|d| data::save_in(d, &img(n), &b, false, 0o644)),
                 _ => Err("not a base64 .img (u32 w, u32 h, w*h ARGB1555 pixels)".into()),
             },
             None => Err("usage: ui image <name> <base64>".into()),

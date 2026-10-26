@@ -73,4 +73,4 @@ has a reservation and got 192.168.0.4 (OPEN_QUESTIONS, network).
 
 - `udhcpc -b` runs at boot with busybox's default script and stays in the background. Behaviour when
   the cable is unplugged and plugged back has not been tested.
-- No sshd in the RAM image, so `tools/oet push` cannot reach the board yet.
+- SSH (dropbear) is off by default and takes public keys only; oetd turns it on (`ssh on`, [../oetd-settings.md](../oetd-settings.md)). `tools/oet push` needs it on.

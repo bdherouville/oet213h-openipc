@@ -9,6 +9,7 @@ mod data;
 mod ffi;
 mod font;
 mod layout;
+mod ssh;
 mod state;
 mod ui;
 
@@ -97,6 +98,7 @@ fn main() {
     data::mount();
     let (ui, src) = layout::load(data::DIR);
     layout::show(ui, src, true);
+    ssh::boot(&st);
     backend::spawn_all(&st);
     println!("OETD ready");
     api::serve(l, st);
