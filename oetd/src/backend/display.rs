@@ -26,14 +26,14 @@ pub fn flash(i: usize) {
 }
 
 /// Everything a redraw depends on, so the loop redraws only on change.
-fn inputs(st: &State, l: &Layout) -> (Vec<(String, bool)>, Option<usize>, Option<String>) {
+fn inputs(st: &State, l: &Layout) -> (Vec<(String, bool)>, Option<usize>, Option<String>, layout::Ctx) {
     let vals = l.widgets.iter().filter_map(|w| match &w.kind {
         Kind::Tile { id, .. } => Some((st.tile(id), st.changed_at(id).is_some_and(|t| t.elapsed() < RECENT))),
         Kind::Value { id, .. } => Some((st.get(id).unwrap_or_default(), false)),
         _ => None,
     });
     let flash = TAPPED.lock().unwrap().filter(|t| t.1.elapsed() < FLASH).map(|t| t.0);
-    (vals.collect(), flash, layout::notice())
+    (vals.collect(), flash, layout::notice(), layout::ctx(l))
 }
 
 fn show(st: &State, tests: u32) {
@@ -61,6 +61,7 @@ pub fn spawn(st: &Arc<State>) {
         let mut px = vec![0x8000u16; ui::W * ui::H];
         let mut last = None;
         let mut done = 0;
+        let mut drawn = None; // (layout gen, page) last announced
 
         loop {
             let (gen, l) = layout::current();
@@ -75,12 +76,18 @@ pub fn spawn(st: &Arc<State>) {
             if last.as_ref() != Some(&now) {
                 let tile = |id: &str| (st.tile(id), st.changed_at(id).is_some_and(|t| t.elapsed() < RECENT));
                 let get = |id: &str| st.get(id);
-                ui::render(&mut px, &l, &ui::Live { tile: &tile, get: &get, flash: now.1 .1 });
+                ui::render(&mut px, &l, &ui::Live { tile: &tile, get: &get, flash: now.1 .1, ctx: &now.1 .3 });
                 if let Some(n) = &now.1 .2 {
                     ui::banner(&mut px, n);
                 }
                 write(&fb, &px, &l);
                 crate::ffi::video_place(l.video);
+                // Apps wait for this before they rely on what the screen shows.
+                let page = now.1 .3.page.map_or("", |p| l.pages[p].as_str()).to_string();
+                if drawn.as_ref() != Some(&(gen, page.clone())) {
+                    st.set("drawn", &format!("{{\"gen\":{gen},\"page\":{}}}", crate::api::esc(&page)));
+                    drawn = Some((gen, page));
+                }
                 last = Some(now);
             }
             thread::sleep(Duration::from_millis(50));

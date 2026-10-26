@@ -10,7 +10,7 @@ use std::{
 
 pub const VIDEO_W: usize = 338;
 pub const VIDEO_H: usize = 600;
-const MAX_WIDGETS: usize = 64;
+const MAX_WIDGETS: usize = 256;
 const MAX_FILE: usize = 64 << 10;
 const MAX_IMAGES: usize = 2 << 20;
 pub const BUILTIN: &str = include_str!("../default.ui");
@@ -40,8 +40,21 @@ pub enum Kind {
     Image { w: usize, h: usize, px: Vec<u16> },
 }
 
+/// `show=`, `enabled=` or `checked=`: true when the variable is set, not empty, not `0`/`false`
+/// (`!var` inverts it).
+#[derive(Debug, PartialEq)]
+pub struct Cond {
+    pub var: String,
+    pub neg: bool,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Widget {
+    /// Index in `Layout::pages`; None = drawn on every page.
+    pub page: Option<usize>,
+    pub show: Option<Cond>,
+    pub enabled: Option<Cond>,
+    pub checked: Option<Cond>,
     pub kind: Kind,
     pub x: usize,
     pub y: usize,
@@ -55,6 +68,8 @@ pub struct Layout {
     pub bg: u16,
     /// Top-left corner of the 338x600 camera band; None = `video none`.
     pub video: Option<(usize, usize)>,
+    /// `page <name>` lines in file order; empty = one implicit page.
+    pub pages: Vec<String>,
     pub widgets: Vec<Widget>,
 }
 
@@ -110,6 +125,10 @@ fn tokens(line: &str) -> Result<(String, BTreeMap<String, String>), String> {
             keys.insert("none".into(), String::new());
             continue;
         }
+        if name == "page" && keys.is_empty() && !t.contains('=') {
+            keys.insert("name".into(), t);
+            continue;
+        }
         let (k, v) = t.split_once('=').ok_or(format!("expected key=value, got {t}"))?;
         if keys.insert(k.to_string(), v.to_string()).is_some() {
             return Err(format!("duplicate key {k}"));
@@ -160,12 +179,34 @@ fn id_ok(id: &str, ids: &[&str]) -> Result<String, String> {
     ids.contains(&id).then(|| id.to_string()).ok_or(format!("unknown id {id}"))
 }
 
+/// `set <id> <value>`, `event <name>` (to the apps) or `page <name>` (checked once the file is read).
 fn tap_ok(t: &str, ids: &[&str]) -> Result<String, String> {
     let mut w = t.splitn(3, ' ');
     match (w.next(), w.next(), w.next()) {
         (Some("set"), Some(id), Some(v)) if !v.trim().is_empty() => id_ok(id, ids).map(|_| t.to_string()),
-        _ => Err(format!("tap \"{t}\": expected \"set <id> <value>\"")),
+        (Some("event"), Some(n), None) if event_ok(n) => Ok(t.to_string()),
+        (Some("page"), Some(n), None) if name_ok(n) => Ok(t.to_string()),
+        _ => Err(format!("tap \"{t}\": expected \"set <id> <value>\", \"event <name>\" or \"page <name>\"")),
     }
+}
+
+/// An event name: `[a-z0-9_.:-]{1,64}`.
+pub fn event_ok(n: &str) -> bool {
+    (1..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.:-".contains(&b))
+}
+
+/// A variable name: `[a-z0-9_]{1,32}`.
+pub fn var_ok(n: &str) -> bool {
+    (1..=32).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn cond(k: &mut Keys, key: &str) -> Result<Option<Cond>, String> {
+    let Some(v) = k.0.remove(key) else { return Ok(None) };
+    let (neg, var) = v.strip_prefix('!').map_or((false, v.as_str()), |r| (true, r));
+    if !var_ok(var) {
+        return Err(format!("{key}={v}: expected a variable name, [!][a-z0-9_]{{1,32}}"));
+    }
+    Ok(Some(Cond { var: var.into(), neg }))
 }
 
 pub fn name_ok(n: &str) -> bool {
@@ -177,7 +218,8 @@ pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
     if src.len() > MAX_FILE {
         return Err(Error(0, format!("file is over {} KiB", MAX_FILE >> 10)));
     }
-    let mut l = Layout { bg: rgb555(8, 10, 14), video: Some((131, 0)), widgets: vec![] };
+    let mut l = Layout { bg: rgb555(8, 10, 14), video: Some((131, 0)), pages: vec![], widgets: vec![] };
+    let mut page_taps = vec![]; // (line, page name) of every `tap="page …"`, checked at the end
     let (mut header, mut seen_screen, mut seen_video, mut image_bytes) = (false, false, false, 0);
     let mut lines = vec![]; // line number of each widget
     for (n, raw) in src.lines().enumerate().map(|(n, s)| (n + 1, s)) {
@@ -197,7 +239,7 @@ pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
         let mut k = Keys(keys);
         match name.as_str() {
             "screen" => {
-                if seen_screen || !l.widgets.is_empty() || seen_video {
+                if seen_screen || !l.widgets.is_empty() || seen_video || !l.pages.is_empty() {
                     return Err(e("screen must come once, before any other widget".into()));
                 }
                 seen_screen = true;
@@ -208,6 +250,9 @@ pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
             "video" => {
                 if seen_video {
                     return Err(e("video given twice".into()));
+                }
+                if !l.pages.is_empty() {
+                    return Err(e("video must come before the first page".into()));
                 }
                 seen_video = true;
                 l.video = if k.0.remove("none").is_some() {
@@ -220,6 +265,18 @@ pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
                     Some((x, y))
                 };
                 k.done().map_err(e)?;
+                continue;
+            }
+            "page" => {
+                let p = k.take("name").map_err(e)?;
+                if !name_ok(&p) {
+                    return Err(e(format!("page {p}: expected [a-z0-9_-]{{1,32}}")));
+                }
+                if l.pages.contains(&p) {
+                    return Err(e(format!("page {p} given twice")));
+                }
+                k.done().map_err(e)?;
+                l.pages.push(p);
                 continue;
             }
             _ => {}
@@ -281,15 +338,27 @@ pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
             if w == 0 || h == 0 || x + w > W || y + h > H {
                 return Err(format!("{name} at {x},{y} size {w}x{h} does not fit on the 600x1024 screen"));
             }
-            Ok(Widget { kind, x, y, w, h, tap })
+            let show = cond(&mut k, "show")?;
+            let (enabled, checked) = (cond(&mut k, "enabled")?, cond(&mut k, "checked")?);
+            if (enabled.is_some() || checked.is_some()) && tap.is_none() {
+                return Err("enabled= and checked= need a tap".into());
+            }
+            let page = l.pages.len().checked_sub(1);
+            Ok(Widget { page, show, enabled, checked, kind, x, y, w, h, tap })
         })()
         .map_err(e)?;
         k.done().map_err(e)?;
+        if let Some(p) = w.tap.as_deref().and_then(|t| t.strip_prefix("page ")) {
+            page_taps.push((n, p.to_string()));
+        }
         l.widgets.push(w);
         lines.push(n);
     }
     if !header {
         return Err(Error(0, "empty file (the first line must be \"oetd-ui 1\")".into()));
+    }
+    if let Some((n, p)) = page_taps.into_iter().find(|(_, p)| !l.pages.contains(p)) {
+        return Err(Error(n, format!("tap to page {p}, which the file does not define")));
     }
     if let Some((vx, vy)) = l.video {
         for (w, n) in l.widgets.iter().zip(&lines) {
@@ -301,15 +370,69 @@ pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
     Ok(l)
 }
 
+/// What a draw or a touch depends on besides the layout: the page and the apps' variables.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ctx {
+    /// Index in `Layout::pages`; None when the layout has no pages.
+    pub page: Option<usize>,
+    pub vars: BTreeMap<String, String>,
+}
+
+impl Ctx {
+    pub fn truth(&self, c: &Option<Cond>, default: bool) -> bool {
+        c.as_ref().map_or(default, |c| {
+            let v = self.vars.get(&c.var).map(String::as_str).unwrap_or("");
+            (!v.is_empty() && v != "0" && v != "false") != c.neg
+        })
+    }
+
+    /// `{name}` replaced by the variable (empty when unset); other braces are kept.
+    pub fn subst(&self, s: &str) -> String {
+        let mut o = String::new();
+        let mut rest = s;
+        while let Some(a) = rest.find('{') {
+            o += &rest[..a];
+            match rest[a + 1..].find('}').map(|b| &rest[a + 1..a + 1 + b]).filter(|n| var_ok(n)) {
+                Some(n) => {
+                    o += self.vars.get(n).map(String::as_str).unwrap_or("");
+                    rest = &rest[a + n.len() + 2..];
+                }
+                None => {
+                    o.push('{');
+                    rest = &rest[a + 1..];
+                }
+            }
+        }
+        o + rest
+    }
+}
+
 impl Layout {
-    /// The topmost tappable widget under (x, y): its index and its request line.
+    /// Drawn and touchable on the page of `c`.
+    pub fn visible(&self, i: usize, c: &Ctx) -> bool {
+        let w = &self.widgets[i];
+        (w.page.is_none() || w.page == c.page) && c.truth(&w.show, true)
+    }
+
+    /// The first page, the one shown when the layout is installed.
+    pub fn first(&self) -> Ctx {
+        Ctx { page: (!self.pages.is_empty()).then_some(0), vars: BTreeMap::new() }
+    }
+
+    /// `hit_in` on the first page with no variables.
     pub fn hit(&self, x: i32, y: i32) -> Option<(usize, &str)> {
+        self.hit_in(x, y, &self.first())
+    }
+
+    /// The topmost visible tappable widget under (x, y): its index and its tap. A disabled widget,
+    /// like any opaque one, swallows the touch.
+    pub fn hit_in(&self, x: i32, y: i32, c: &Ctx) -> Option<(usize, &str)> {
         let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
-        self.widgets.iter().enumerate().rev().find_map(|(i, w)| {
+        self.widgets.iter().enumerate().rev().filter(|(i, _)| self.visible(*i, c)).find_map(|(i, w)| {
             let inside = x >= w.x && x < w.x + w.w && y >= w.y && y < w.y + w.h;
             match (&w.kind, &w.tap) {
-                (Kind::Tile { .. } | Kind::Button { .. }, Some(t)) if inside => Some((i, t.as_str())),
-                _ if inside => Some((i, "")), // an opaque widget swallows the touch
+                (Kind::Tile { .. } | Kind::Button { .. }, Some(t)) if inside && c.truth(&w.enabled, true) => Some((i, t.as_str())),
+                _ if inside => Some((i, "")),
                 _ => None,
             }
         })
@@ -327,6 +450,10 @@ pub fn decode_image(b: &[u8]) -> Option<(usize, usize, Vec<u16>)> {
     Some((w, h, b[8..].chunks(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect()))
 }
 
+/// Tests that install a layout hold this: the layout on screen is one global.
+#[cfg(test)]
+pub static TEST_SCREEN: Mutex<()> = Mutex::new(());
+
 /// The layout on screen, and a counter bumped by every change so the draw loop notices.
 static CURRENT: Mutex<Option<(u64, Arc<Layout>)>> = Mutex::new(None);
 
@@ -338,7 +465,51 @@ pub fn current() -> (u64, Arc<Layout>) {
 pub fn install(l: Layout) {
     let mut g = CURRENT.lock().unwrap();
     let gen = g.as_ref().map_or(0, |c| c.0) + 1;
+    RUNTIME.lock().unwrap().0 = l.pages.first().cloned().unwrap_or_default();
     *g = Some((gen, Arc::new(l)));
+}
+
+/// The page shown (by name, so it survives nothing but a layout change) and the apps' variables.
+static RUNTIME: Mutex<(String, BTreeMap<String, String>)> = Mutex::new((String::new(), BTreeMap::new()));
+const MAX_VARS: usize = 128;
+const MAX_VAR_LEN: usize = 1024;
+
+/// The page and variables for drawing `l`.
+pub fn ctx(l: &Layout) -> Ctx {
+    let r = RUNTIME.lock().unwrap();
+    let page = l.pages.iter().position(|p| *p == r.0).or((!l.pages.is_empty()).then_some(0));
+    Ctx { page, vars: r.1.clone() }
+}
+
+pub fn page() -> String {
+    RUNTIME.lock().unwrap().0.clone()
+}
+
+pub fn set_page(name: &str) -> Result<(), String> {
+    if !current().1.pages.iter().any(|p| p == name) {
+        return Err(format!("no page {name} in the current layout"));
+    }
+    RUNTIME.lock().unwrap().0 = name.into();
+    Ok(())
+}
+
+pub fn set_var(name: &str, text: &str) -> Result<(), String> {
+    if !var_ok(name) {
+        return Err(format!("variable {name}: expected [a-z0-9_]{{1,32}}"));
+    }
+    if text.len() > MAX_VAR_LEN {
+        return Err(format!("variable {name}: over {MAX_VAR_LEN} bytes"));
+    }
+    let mut r = RUNTIME.lock().unwrap();
+    if !r.1.contains_key(name) && r.1.len() == MAX_VARS {
+        return Err(format!("more than {MAX_VARS} variables"));
+    }
+    r.1.insert(name.into(), text.into());
+    Ok(())
+}
+
+pub fn vars() -> BTreeMap<String, String> {
+    RUNTIME.lock().unwrap().1.clone()
 }
 
 pub fn ids() -> Vec<&'static str> {
@@ -474,6 +645,41 @@ pub fn json_field(json: &str, field: &str) -> Option<String> {
 mod tests {
     use super::*;
     use std::fs;
+
+    fn sample(name: &str) -> Layout {
+        let src = fs::read_to_string(format!("{}/tests/ui/ok/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        parse(&src, &ids(), &|_| None).unwrap()
+    }
+
+    #[test]
+    fn variables_and_conditions() {
+        let mut c = Ctx::default();
+        c.vars.insert("name".into(), "Ana".into());
+        c.vars.insert("off".into(), "0".into());
+        assert_eq!(c.subst("Bonjour {name}{missing} {not a var} {Name} {"), "Bonjour Ana {not a var} {Name} {");
+        let cond = |var: &str, neg| Some(Cond { var: var.into(), neg });
+        assert!(c.truth(&cond("name", false), false) && !c.truth(&cond("name", true), false));
+        assert!(!c.truth(&cond("off", false), true) && !c.truth(&cond("unset", false), true));
+        assert!(c.truth(&None, true) && !c.truth(&None, false));
+    }
+
+    #[test]
+    fn pages_visibility_and_disabled_taps() {
+        let l = sample("pages.conf");
+        assert_eq!(l.pages, ["home", "more"]);
+        let (home, more) = (Ctx { page: Some(0), ..Ctx::default() }, Ctx { page: Some(1), ..Ctx::default() });
+        assert_eq!(l.hit_in(300, 950, &home).map(|h| h.1), Some("page more"));
+        assert_eq!(l.hit_in(300, 950, &more).map(|h| h.1), Some("page home"));
+        assert_eq!(l.hit_in(300, 840, &home), None, "ring_ok unset: disabled, the touch is swallowed");
+        let mut on = home.clone();
+        on.vars.insert("ring_ok".into(), "1".into());
+        assert_eq!(l.hit_in(300, 840, &on).map(|h| h.1), Some("event ring"));
+        assert_eq!(l.hit_in(300, 840, &more), None, "home's button is not on page more");
+        assert!(l.visible(0, &more), "a widget above the first page is on every page");
+        let mut hide = more.clone();
+        hide.vars.insert("hide".into(), "yes".into());
+        assert!(l.visible(4, &more) && !l.visible(4, &hide), "show=!hide");
+    }
 
     const IDS: &[&str] = &["camera", "temp", "lights", "speaker"];
 

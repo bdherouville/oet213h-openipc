@@ -139,6 +139,63 @@ Redraw: a change in a bound id redraws the screen, as `draw()` does today.
 | `set lights cycle` | off → white → ir → both | `lights::cycle` |
 | `set backlight off <s>` | off for `s` seconds (1–60); any touch wakes the screen | `backlight::off_for` |
 
+### Pages, events, variables and states (for apps, 2026-10-26)
+
+These are additions to `oetd-ui 1`: new keys and one new line, so every v1 file stays valid. They
+close gaps G1, G2, G3, G5, G16 and G17 of [ui/components-oetd.md](ui/components-oetd.md).
+
+**Pages**
+- `page <name>` (`[a-z0-9_-]{1,32}`, unique) starts a page; the widgets after it belong to it.
+- Widgets before the first `page` line are on every page (a header, a background).
+- `screen` and `video` come before the first page and are the same on all pages.
+- The first page is shown when a layout is installed. A file without `page` lines has one implicit
+  page, as in v1.
+
+**Taps.** `tap=` takes one of:
+- `set <id> <value>`, as in v1;
+- `event <name>` (`[a-z0-9_.:-]{1,64}`): published as
+  `OETD event {"name":…,"page":…,"widget":N,"seq":N}`. `seq` grows with every tap, so each tap is a
+  new value for `subscribe` clients. Nothing else happens: the app decides what follows;
+- `page <name>`: switches to that page on the device, without the app, and publishes
+  `OETD page {"name":…}`. The page must exist in the file (checked at load).
+
+**Variables**
+- Apps set them with `ui var <name> <text>` (`[a-z0-9_]{1,32}`, at most 1 KiB each, 128 of them).
+- `{name}` in a `label` or `button` text is replaced by the variable; an unset variable is empty.
+  A brace that does not enclose a valid name is kept as it is.
+- Variables survive layout changes, and a change redraws the screen.
+
+**States**
+- `show=[!]var` (any widget): the widget is drawn and touchable only while the variable is true.
+- `enabled=[!]var` (tile or button with a tap): while false, the widget is drawn halfway to the
+  background colour, and a touch on it does nothing (it does not reach the widgets under it).
+- `checked=[!]var` (same): while true, the button is drawn with the highlight colours.
+- A variable is true when it is set, not empty, and not `0` or `false`. `!` inverts it.
+
+**Touch**
+- A press highlights the widget (150 ms flash), and the tap fires on **release**, only if the finger
+  is still on the same widget and the layout has not changed. Sliding off cancels.
+- A press while the screen is dark only wakes it, as before.
+
+**First frame:** after the first draw of each layout and each page, oetd publishes
+`OETD drawn {"gen":N,"page":…}`. An app waits for it before relying on what the screen shows.
+
+**Limits:** 256 widgets per file (was 64).
+
+**Requests** (§4; through the CGI too):
+
+| Request | Reply / effect |
+| --- | --- |
+| `ui page` | `{"ok":true,"page":"home","pages":["home","more"]}` |
+| `ui page <name>` | switch the device to that page; publishes `OETD page` |
+| `ui var <name> <text>` | set a variable (text with the JSON escapes, without quotes) |
+| `ui vars` | `{"ok":true,"vars":{"name":"…",…}}` |
+| `ui render page=<name> <text>` | render that page instead of the first one, with the current variables |
+
+**Editor:** a page selector (the editor shows that page and adds widgets to it), Add page, the
+`show`/`enabled`/`checked` keys in the property panel, `event `/`page ` in the tap suggestions, and a
+Variables section (list, set).
+
 ## 3. Loading at boot
 
 oetd tries these in order and uses the first one that parses:
@@ -466,3 +523,40 @@ Lock: at commit `6dee788d`, all 92 pinned files in the committed tree match
 `locks/oet213h-platform.json` (0 mismatched).
 
 The SSH controls of the editor are in [oetd-settings.md](oetd-settings.md).
+
+### Pages, events, variables and states: evidence, 2026-10-26
+
+Host: `cargo test --manifest-path oetd/Cargo.toml` passes 43 of 43. New tests:
+- `layout::tests::variables_and_conditions`;
+- `layout::tests::pages_visibility_and_disabled_taps`;
+- `backend::tests::taps_fire_on_release_inside_the_pressed_widget` (slide-off cancels; event, page
+  and generation checks);
+- `ui::tests::pages_variables_and_states`;
+- `api::tests::ui_requests` (`ui page`, `ui var`, `ui vars`, `ui render page=`);
+- 7 new `bad/` samples and `ok/pages.conf`.
+
+Board: RAM image `build/oet213h-1793022190-ram`, fresh boot (`OETD drawn {"gen":1,"page":""}` after
+`OETD ready`). Through the CGI: `ui var title Test des pages`, `ui var name Ana`, `ui preview
+<tests/ui/ok/pages.conf>`, then `ui page` → `{"ok":true,"page":"home","pages":["home","more"]}`. The
+user confirmed the screen ("Test des pages", "Bonjour Ana") and did the taps; a `subscribe` client
+logged:
+
+```text
+(Sonner disabled: 3 touches at y 842-860)        no event
+ui var ring_ok 1
+tap Sonner             touch down/up 322,860     event {"name":"ring","page":"home","widget":2,"seq":1}
+slide inside, 175→476 at y≈860, release          event {… "seq":2}
+slide inside, 133→515 at y≈862, release          event {… "seq":3}
+slide out, y 870→634, release at 280,634         (nothing)
+tap Plus  223,968                                page {"name":"more"}  drawn {"gen":2,"page":"more"}
+tap Retour 265,966                               page {"name":"home"}  drawn {"gen":2,"page":"home"}
+```
+
+The pixel at (70,850), inside Sonner, read from `/dev/fb1`, matches the expected value in each state:
+
+| State | Read | Expected |
+| --- | --- | --- |
+| enabled | `8c65` | #1a1e28 → `8c65` |
+| checked (`ringing=1`) | `8568` | highlight → `8568` |
+| disabled (`ring_ok=0`) | `8844` | halfway to the background → `8844` |
+

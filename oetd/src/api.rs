@@ -192,6 +192,11 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
         }
         // The editor's checks and its pixel-exact preview, through the real parser and painter.
         ("check" | "render", Some(t)) => {
+            // `ui render page=<name> <text>` draws that page; otherwise the first one.
+            let (page, t) = match t.strip_prefix("page=").and_then(|r| r.split_once(' ')) {
+                Some((p, rest)) => (Some(p), rest),
+                None => (None, t),
+            };
             return match unesc(t).map(|text| layout::parse_in(dir, &text)) {
                 Err(e) => err(&e),
                 Ok(Err(e)) => format!("{{\"ok\":false,\"line\":{},\"error\":{}}}", e.0, esc(&e.1)),
@@ -201,7 +206,14 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
                     let recent = std::time::Duration::from_millis(1500);
                     let tile = |id: &str| (st.tile(id), st.changed_at(id).is_some_and(|t| t.elapsed() < recent));
                     let get = |id: &str| st.get(id);
-                    crate::ui::render(&mut px, &l, &crate::ui::Live { tile: &tile, get: &get, flash: None });
+                    let mut c = layout::Ctx { vars: layout::vars(), ..l.first() };
+                    if let Some(p) = page {
+                        match l.pages.iter().position(|n| n == p) {
+                            Some(i) => c.page = Some(i),
+                            None => return err(&format!("no page {p} in this layout")),
+                        }
+                    }
+                    crate::ui::render(&mut px, &l, &crate::ui::Live { tile: &tile, get: &get, flash: None, ctx: &c });
                     format!("{{\"ok\":true,\"rle\":\"{}\"}}", base64(&rle(&px)))
                 }
             };
@@ -213,6 +225,17 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
                 Ok(b) => format!("{{\"ok\":true,\"w\":{},\"h\":{},\"px\":\"{}\"}}", layout::VIDEO_W / 2, layout::VIDEO_H / 2, base64(&b)),
                 Err(e) => err(&format!("/dev/fb1: {e}")),
             };
+        }
+        ("page", None) => return format!("{{\"ok\":true,\"page\":{},\"pages\":[{}]}}", esc(&layout::page()),
+            layout::current().1.pages.iter().map(|p| esc(p)).collect::<Vec<_>>().join(",")),
+        ("page", Some(p)) => layout::set_page(p).map(|_| st.set("page", &format!("{{\"name\":{}}}", esc(p)))),
+        ("var", Some(a)) => {
+            let (n, t) = a.split_once(' ').unwrap_or((a, ""));
+            unesc(t).and_then(|t| layout::set_var(n, &t))
+        }
+        ("vars", None) => {
+            let v: Vec<String> = layout::vars().iter().map(|(k, v)| format!("{}:{}", esc(k), esc(v))).collect();
+            return format!("{{\"ok\":true,\"vars\":{{{}}}}}", v.join(","));
         }
         ("preview", Some(t)) => match unesc(t).map(|text| (layout::parse_in(dir, &text), text)) {
             Err(e) => Err(e),
@@ -258,7 +281,7 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
                 data::with_rw(|d| fs::remove_file(format!("{d}/{}", img(n))).map_err(|e| format!("{}: {e}", img(n))))
             }
         }
-        _ => Err("usage: ui get [prev] | check <text> | render <text> | video | preview <text> | reset | save | images | image <name> <base64> | image-delete <name>".into()),
+        _ => Err("usage: ui get [prev] | check <text> | render [page=<p>] <text> | video | page [<name>] | var <name> <text> | vars | preview <text> | reset | save | images | image <name> <base64> | image-delete <name>".into()),
     };
     match r {
         Ok(()) => {
@@ -350,6 +373,7 @@ mod tests {
 
     #[test]
     fn ui_requests() {
+        let _screen = layout::TEST_SCREEN.lock().unwrap();
         let st = State::default();
         // A path in an image name never reaches the disk: the name check comes first.
         for n in ["../x", "a/b", "", "UP"] {
@@ -375,6 +399,18 @@ mod tests {
         assert_eq!(ui("reset", None, &st), "{\"ok\":true}");
         assert_eq!(layout::source(false).path, "builtin");
         assert!(ui("bogus", None, &st).contains("usage: ui get"));
+        // Pages and variables.
+        assert_eq!(ui("var", Some(r"title Hello\nworld"), &st), "{\"ok\":true}");
+        assert!(ui("vars", None, &st).contains("\"title\":\"Hello\\nworld\""));
+        assert!(ui("var", Some("Bad x"), &st).contains("expected [a-z0-9_]"));
+        let pages = r"oetd-ui 1\nvideo none\npage a\npage b";
+        assert_eq!(ui("preview", Some(pages), &st), "{\"ok\":true}");
+        assert_eq!(ui("page", None, &st), "{\"ok\":true,\"page\":\"a\",\"pages\":[\"a\",\"b\"]}");
+        assert_eq!(ui("page", Some("b"), &st), "{\"ok\":true}");
+        assert!(ui("page", Some("c"), &st).contains("no page c"));
+        assert!(ui("render", Some(&format!("page=b {pages}")), &st).starts_with("{\"ok\":true,\"rle\""));
+        assert!(ui("render", Some(&format!("page=zz {pages}")), &st).contains("no page zz"));
+        assert_eq!(ui("reset", None, &st), "{\"ok\":true}");
     }
 
     #[test]
