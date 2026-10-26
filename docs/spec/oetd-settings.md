@@ -122,3 +122,16 @@ $ ssh -i ~/.ssh/id_rsa root@<board>  → logged in; authorized_keys has 2 lines;
 ```
 
 After a fresh reboot: `OETD ssh {"enabled":true,"running":true,"keys":2}`.
+
+### 2026-10-26, from the serial console (same image, `tools/oet run`, requests to `/run/oetd.sock`)
+
+```text
+ssh key-clear                    OETD ssh {"enabled":true,"running":true,"keys":0}
+ssh key <host ed25519 key>       OETD ssh {"enabled":true,"running":true,"keys":1}
+ssh off                          OETD ssh {"enabled":false,"running":false,"keys":1}
+  $ ssh root@<board>             → Connection refused
+ssh on                           OETD ssh {"enabled":true,"running":true,"keys":1}
+  $ ssh -i ~/.ssh/id_ed25519 …   → logged in, authorized_keys has 1 line
+  $ ssh -i ~/.ssh/id_rsa …       → Permission denied (publickey): the key cleared above
+```
+
