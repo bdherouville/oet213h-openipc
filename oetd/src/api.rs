@@ -146,6 +146,7 @@ pub fn reply(line: &str, st: &Arc<State>) -> String {
         ("ssh", Some(sub), arg) => crate::ssh::request(sub, arg, st),
         ("editor", Some(sub), arg) => crate::editor::request(sub, arg, st),
         ("mcp", Some(sub), arg) => crate::mcp::request(sub, arg, st),
+        ("ota", Some(sub), arg) => crate::ota::request(sub, arg),
         ("service", Some(sub), arg) => crate::service::request(sub, arg),
         ("app", Some(sub), arg) => crate::apps::request(sub, arg, st),
         ("stream", ..) => err(&crate::stream::usage()),

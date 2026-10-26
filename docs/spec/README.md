@@ -38,7 +38,7 @@ Stock layout, from `bootargs` in the U-Boot env (evidence E#emmc). Offsets are i
 | ---: | ---: | --- | --- |
 | 0 | 1 | boot | U-Boot; its env is at 0x80000 (CRC + `key=value\0`) |
 | 1 | 16 | bootlogo | |
-| 17 | 16 | kernel | **overwritten**: uImage "OET213H OpenIPC" (measured) |
+| 17 | 16 | kernel | stock uImage "Linux-4.9.37", 11,408,520 B (`ota get`, 2026-10-26); `ota install` writes the platform here ([oetd-ota.md](oetd-ota.md)) |
 | 33 | 16 | kernel_bak | stock uImage "Linux-4.9.37", 2020-04-23, sha256 `a20d2670…` |
 | 49 | 16+16 | config, config_bak | |
 | 81 | 1+1+1 | cliinfo, cliinfo_bak, mtd_runtime | |
@@ -48,7 +48,8 @@ Stock layout, from `bootargs` in the U-Boot env (evidence E#emmc). Offsets are i
 | 420.5 | 304 | cache | |
 | 724.5 | rest | data | used here as `oet-data` (`blkdevparts=mmcblk0:-@759693312`) |
 
-Stock U-Boot boots `mmc read 0 82000000 8800 8000`, i.e. the `kernel` partition, which now holds the OpenIPC image.
+Stock U-Boot boots `mmc read 0 82000000 8800 8000`, i.e. the `kernel` partition. An earlier OpenIPC image
+written there (photobooth repo) is gone: on 2026-10-26 it held the stock kernel again.
 
 ## Debug interfaces
 
@@ -63,4 +64,5 @@ The local socket `/run/oetd.sock` carries JSON lines. Commands: `describe`, `get
 `set <id> <value>`, `subscribe`. Peripheral ids are the `oetd id` column of INDEX.md. Custom screen layouts and the web editor (spec, not implemented): [oetd-ui.md](oetd-ui.md).
 Binary streams (`stream pcm …`, `stream h264`) and service binaries (`service …`): [oetd-services.md](oetd-services.md).
 - [oetd-apps.md](oetd-apps.md): installed apps (program, screen, web app), supervised by oetd.
+- [oetd-ota.md](oetd-ota.md): `ota install`, the platform image into the eMMC `kernel` partition, with rollback.
 - [oetd-mcp.md](oetd-mcp.md): the MCP server (`oetd mcp`, :8080/mcp, bearer token), every tool one socket request.

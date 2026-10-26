@@ -13,6 +13,7 @@ mod ffi;
 mod font;
 mod layout;
 mod mcp;
+mod ota;
 mod service;
 mod ssh;
 mod state;
