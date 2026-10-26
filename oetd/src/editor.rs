@@ -59,7 +59,9 @@ fn files() -> std::io::Result<()> {
     fs::write(format!("{WWW}/index.html"), INDEX)?;
     let cgi = format!("{WWW}/cgi-bin/oetd");
     fs::write(&cgi, CGI)?;
-    fs::set_permissions(cgi, fs::Permissions::from_mode(0o755))
+    fs::set_permissions(cgi, fs::Permissions::from_mode(0o755))?;
+    crate::apps::link_web();
+    Ok(())
 }
 
 /// Starts the supervisor once; it runs `httpd -f` and restarts it 1 s after any exit while ON.
@@ -169,6 +171,6 @@ mod tests {
         let cgi = std::str::from_utf8(CGI).unwrap();
         let allow: Vec<&str> = cgi.lines().filter(|l| l.ends_with(") printf '%s\\n' \"$req\" | /bin/nc -U /run/oetd.sock ;;")).collect();
         assert_eq!(allow.len(), 1, "one allow-list line");
-        assert!(allow[0].starts_with("describe|get|set|ui|ssh)"), "editor must stay socket-only: {}", allow[0]);
+        assert!(allow[0].starts_with("describe|get|set|ui|ssh|app)"), "editor must stay socket-only: {}", allow[0]);
     }
 }

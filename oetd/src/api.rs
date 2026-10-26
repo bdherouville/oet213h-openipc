@@ -146,6 +146,7 @@ pub fn reply(line: &str, st: &Arc<State>) -> String {
         ("ssh", Some(sub), arg) => crate::ssh::request(sub, arg, st),
         ("editor", Some(sub), arg) => crate::editor::request(sub, arg, st),
         ("service", Some(sub), arg) => crate::service::request(sub, arg),
+        ("app", Some(sub), arg) => crate::apps::request(sub, arg, st),
         ("stream", ..) => err(&crate::stream::usage()),
         ("get" | "set", Some(id), _) if !known(id) => err(&format!("unknown id {id}")),
         ("get" | "set", ..) => err("usage: get <id> | set <id> <value>"),

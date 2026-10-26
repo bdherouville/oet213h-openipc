@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hello app</title>
+<style>body{font:16px system-ui,sans-serif;margin:24px;background:#101820;color:#eee}input,button{font:inherit;padding:6px}</style></head>
+<body>
+<h1>Hello app</h1>
+<p>Taps on the device: <b id="taps">0</b></p>
+<p><input id="text" placeholder="Shown on the device"> <button id="send">Send</button></p>
+<p id="status"></p>
+<script>
+"use strict";
+// The web side of the hello test app (docs/spec/oetd-apps.md): `app msg` to the app, `app msgs` back.
+const q = async line => (await fetch("/cgi-bin/oetd", { method: "POST", body: line })).json();
+let seen = 0;
+document.getElementById("send").onclick = async () => {
+  const t = document.getElementById("text").value.replace(/\\/g, "\\\\").replace(/\n/g, "\\n");
+  const r = await q("app msg hello app " + t);
+  document.getElementById("status").textContent = r.ok ? "sent" : r.error;
+};
+setInterval(async () => {
+  const r = await q("app msgs hello web " + seen);
+  if (!r.ok) return;
+  for (const m of r.msgs) { try { document.getElementById("taps").textContent = JSON.parse(m.msg).taps; } catch {} }
+  seen = r.seq;
+}, 1000);
+</script>
+</body>
+</html>

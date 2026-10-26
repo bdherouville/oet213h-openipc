@@ -72,10 +72,10 @@ pub fn mount() {
     }
 }
 
-/// Everything under oetd/ together, services/ apart; a write that would go past it is refused.
+/// Everything under oetd/ together, the AREAS apart; a write that would go past it is refused.
 const CAP: u64 = 8 << 20;
-/// Everything under oetd/services/ (binaries such as go2rtc, about 10 MB each).
-const SERVICES_CAP: u64 = 64 << 20;
+/// Subdirectories with their own cap: service binaries (go2rtc is about 5 MB) and installed apps.
+const AREAS: [(&str, u64); 2] = [("services/", 64 << 20), ("apps/", 64 << 20)];
 static WRITE: Mutex<()> = Mutex::new(());
 
 fn remount(mode: &str) -> bool {
@@ -116,10 +116,10 @@ pub fn save_in(dir: &str, name: &str, bytes: &[u8], prev: bool, mode: u32) -> Re
     let (tmp, old) = (with("tmp"), with("prev"));
     let parent = path.parent().unwrap();
     let freed = size(&tmp) + size(&path) + if prev { size(&old) } else { 0 };
-    let services = Path::new(dir).join("services");
-    let (area, held, cap) = match name.starts_with("services/") {
-        true => ("oetd/services/", used(&services), SERVICES_CAP),
-        false => ("oetd/", used(Path::new(dir)) - used(&services), CAP),
+    let in_area = |a: &str| used(&Path::new(dir).join(a));
+    let (area, held, cap) = match AREAS.iter().find(|(a, _)| name.starts_with(a)) {
+        Some((a, cap)) => (format!("oetd/{a}"), in_area(a), *cap),
+        None => ("oetd/".into(), used(Path::new(dir)) - AREAS.iter().map(|(a, _)| in_area(a)).sum::<u64>(), CAP),
     };
     let after = held - freed + bytes.len() as u64 + if prev { size(&path) } else { 0 };
     if after > cap {
@@ -167,6 +167,10 @@ mod tests {
         save_in(dir, "services/go2rtc/go2rtc", &vec![0; 10 << 20], false, 0o755).unwrap();
         let e = save_in(dir, "services/big/big", &vec![0; 55 << 20], false, 0o755).unwrap_err();
         assert!(e.contains("oetd/services/ would hold") && e.contains("over 64 MiB"), "{e}");
+        // So has apps/, apart from services/ and oetd/.
+        save_in(dir, "apps/hello/www/big.bin", &vec![0; 60 << 20], false, 0o644).unwrap();
+        let e = save_in(dir, "apps/two/x", &vec![0; 5 << 20], false, 0o644).unwrap_err();
+        assert!(e.contains("oetd/apps/ would hold"), "{e}");
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -31,6 +31,7 @@ OETD_INPUTS = (
     'oetd/csrc/video.c',
     'oetd/default.ui',
     'oetd/src/api.rs',
+    'oetd/src/apps.rs',
     'oetd/src/backend/backlight.rs',
     'oetd/src/backend/buzzer.rs',
     'oetd/src/backend/camera.rs',

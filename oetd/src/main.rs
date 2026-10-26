@@ -5,6 +5,7 @@
 #![allow(dead_code)] // backends and the painter are wired in as they land
 
 mod api;
+mod apps;
 mod backend;
 mod data;
 mod editor;
@@ -136,6 +137,7 @@ fn main() {
             thread::sleep(std::time::Duration::from_millis(100));
         }
         service::shutdown();
+        apps::shutdown();
         stream::shutdown(); // a PCM stream holds MPP, which the camera needs to stop
         backend::camera::shutdown();
         exit(0);
@@ -147,6 +149,7 @@ fn main() {
     editor::boot(&st);
     backend::spawn_all(&st);
     service::boot();
+    apps::boot(&st);
     println!("OETD ready");
     api::serve(l, st);
 }

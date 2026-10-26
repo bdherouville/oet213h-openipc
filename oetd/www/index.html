@@ -63,6 +63,12 @@ textarea { resize:vertical; }
       <div class="props" id="props"><span class="muted">Click a widget on the screen.</span></div>
     </section>
     <section>
+      <h2>Apps</h2>
+      <ul id="apps"></ul>
+      <div class="row"><input id="appPath" placeholder="/tmp/hello.tar or a directory" style="flex:1"><button id="appInstall">Install</button><button id="appStop">Stop app</button></div>
+      <pre id="appLogs" style="max-height:160px;overflow:auto;font-size:12px;margin:0;white-space:pre-wrap"></pre>
+    </section>
+    <section>
       <h2>Variables</h2>
       <div class="row"><input id="varName" placeholder="name" size="10"><input id="varValue" placeholder="value" style="flex:1"><button id="varSet">Set</button></div>
       <ul id="vars"></ul>
@@ -438,6 +444,27 @@ $("varSet").onclick = async () => {
   render();
 };
 
+// --- apps (docs/spec/oetd-apps.md) ---
+async function refreshApps() {
+  const r = await q("app list");
+  $("apps").innerHTML = "";
+  for (const a of r.ok ? r.apps : []) {
+    const li = document.createElement("li"), name = document.createElement("span");
+    name.textContent = a.name + " " + a.version + (a.active ? " · running" : "");
+    li.append(name);
+    if (a.web) { const w = document.createElement("a"); w.href = a.web; w.target = "_blank"; w.textContent = "web"; li.append(w); }
+    const b = (label, req) => { const x = document.createElement("button"); x.textContent = label; x.onclick = () => act(label + " " + a.name, req, refreshApps); li.append(x); };
+    if (!a.active) b("Start", "app start " + a.name);
+    const lg = document.createElement("button"); lg.textContent = "Logs";
+    lg.onclick = async () => { const r = await q("app logs " + a.name); $("appLogs").textContent = r.ok ? r.lines.join("\n") : r.error; };
+    li.append(lg);
+    b("Remove", "app remove " + a.name);
+    $("apps").append(li);
+  }
+}
+$("appInstall").onclick = () => act("Install", "app install " + $("appPath").value.trim(), refreshApps);
+$("appStop").onclick = () => act("Stop app", "app stop", async () => { await refreshApps(); checkpoint(); load((await q("ui get")).text); });
+
 // --- SSH (docs/spec/oetd-settings.md) ---
 async function refreshSsh() {
   const s = await q("ssh get"), k = await q("ssh keys");
@@ -469,7 +496,7 @@ $("sshOff").onclick = () => act("SSH off", "ssh off", refreshSsh);
   const r = await q("ui get");
   load(r.text);
   say("Loaded from the device (" + r.source + (r.saved ? ", saved" : ", not saved") + ")", "ok");
-  refreshSsh(); refreshVars(); grab();
+  refreshSsh(); refreshVars(); refreshApps(); grab();
   const p = await q("ui page"); if (p.ok && p.page) { page = p.page; refreshPages(); render(); }
 })();
 </script>
