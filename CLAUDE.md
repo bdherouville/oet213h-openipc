@@ -115,7 +115,11 @@ links that kernel with the reference rootfs, replacing only init (`contrib/oet21
 
 Every input file is hash-pinned in `locks/oet213h-platform.json`, and `configure_platform.py`
 refuses to run if one changes. That lock is the build manifest, not ceremony: an edit to an L1
-input means updating its sha256 there in the same change. Tests:
+input means updating its sha256 there in the same change. The oetd sources, the
+`tools/oet-probe/csrc` shims it compiles and `docs/spec/INDEX.md` are pinned too
+(`OETD_INPUTS` in `configure_platform.py`). Any oetd edit, and any edit to INDEX.md, needs its
+sha256 updated in the same commit, and a new oetd source file needs adding to `OETD_INPUTS`
+(`test_platform` fails otherwise). Tests:
 `cd contrib/oet213h && python3 -m unittest test_platform test_sdk test_cxx_support test_ram_admission`.
 
 ### tools/oet-probe (L1 smoke tests: fb, tone, mic)

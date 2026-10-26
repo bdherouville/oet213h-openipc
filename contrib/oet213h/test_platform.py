@@ -125,6 +125,15 @@ class ConfigurationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             configure.kernel_config(original + original)
 
+    def test_every_oetd_build_input_is_pinned(self):
+        import subprocess
+        tracked = subprocess.run(['git', 'ls-files', 'oetd', 'tools/oet-probe/csrc'], cwd=configure.ROOT,
+                                 capture_output=True, text=True, check=True).stdout.split()
+        inputs = {f for f in tracked if not f.startswith('oetd/tests/') and f != 'oetd/.gitignore'}
+        self.assertEqual(inputs | {'docs/spec/INDEX.md'}, set(configure.OETD_INPUTS))
+        lock = json.loads(source.LOCK.read_text())
+        self.assertTrue(set(configure.OWN) <= set(lock['files']))
+
     def test_profile_excludes_startup_and_original_applications(self):
         self.assertTrue(configure.PROFILE.name.endswith('_defconfig.in'))
         self.assertFalse(configure.PROFILE.match('*_defconfig'))

@@ -20,9 +20,51 @@ ROOT = source.ROOT
 EXTERNAL = ROOT / 'br-ext-oet213h'
 PROFILE = EXTERNAL / 'configs/oet213h_s543_platform_defconfig.in'
 TARGETS = ('linux', 'oet-s543-platform', 'oet-s543-media', 'oet-s543-isp', 'busybox', 'oetd')
+# Everything the oetd binary is built from: its sources, the C shims build.rs compiles, and the spec
+# table it reads (OETD_SPEC). Host-only tests (oetd/tests/) are not inputs. A new source file goes here.
+OETD_INPUTS = (
+    'docs/spec/INDEX.md',
+    'oetd/Cargo.lock',
+    'oetd/Cargo.toml',
+    'oetd/build.rs',
+    'oetd/csrc/oetd_shim.c',
+    'oetd/csrc/video.c',
+    'oetd/default.ui',
+    'oetd/src/api.rs',
+    'oetd/src/backend/backlight.rs',
+    'oetd/src/backend/buzzer.rs',
+    'oetd/src/backend/camera.rs',
+    'oetd/src/backend/display.rs',
+    'oetd/src/backend/lights.rs',
+    'oetd/src/backend/mic.rs',
+    'oetd/src/backend/mod.rs',
+    'oetd/src/backend/network.rs',
+    'oetd/src/backend/rfid.rs',
+    'oetd/src/backend/rtc.rs',
+    'oetd/src/backend/speaker.rs',
+    'oetd/src/backend/status_led.rs',
+    'oetd/src/backend/storage.rs',
+    'oetd/src/backend/temp.rs',
+    'oetd/src/backend/touch.rs',
+    'oetd/src/backend/usb.rs',
+    'oetd/src/data.rs',
+    'oetd/src/ffi.rs',
+    'oetd/src/font.rs',
+    'oetd/src/layout.rs',
+    'oetd/src/main.rs',
+    'oetd/src/ssh.rs',
+    'oetd/src/state.rs',
+    'oetd/src/ui.rs',
+    'tools/oet-probe/csrc/cam.c',
+    'tools/oet-probe/csrc/camera.c',
+    'tools/oet-probe/csrc/mpp_shim.c',
+    'tools/oet-probe/csrc/sc2232_mode.h',
+    'tools/oet-probe/csrc/sc2310_3a.h',
+    'tools/oet-probe/csrc/sc2310_public_mode.h')
 # Repository-owned (not imported) package inputs, pinned in the lock like the imported ones.
 OWN = ('br-ext-oet213h/package/oetd/Config.in', 'br-ext-oet213h/package/oetd/oetd.mk',
-       'br-ext-oet213h/package/oet-s543-media/0001-hifb-clamp-proc-write-memset.patch')
+       'br-ext-oet213h/package/oet-s543-media/0001-hifb-clamp-proc-write-memset.patch',
+       *OETD_INPUTS)
 FORBIDDEN = ('BR2_PACKAGE_OET_S543_CAMERA', 'BR2_PACKAGE_OET_S543_UI',
     'BR2_PACKAGE_OET_S543_AV', 'BR2_PACKAGE_OET_S543_WEB', 'BR2_PACKAGE_OET_S543_STORE',
     'BR2_PACKAGE_OET_S543_RUNTIME', 'BR2_PACKAGE_MAJESTIC', 'BR2_PACKAGE_BARESIP_OPENIPC',
