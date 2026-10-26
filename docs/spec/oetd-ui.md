@@ -447,4 +447,12 @@ Board: RAM image `build/oet213h-1793018066-ram`, fresh boot through `tools/oet b
 5. Fresh reboot: `OETD ui source /run/data/oetd/ui.conf`; `ui get` has `text="Editor OK"`, `saved`
    is true, and the label rows hash to `7cd6c380…` again.
 
+6. Browser, on that fresh boot of the final image, with no password: Chromium refuses the page with
+   `net::ERR_INVALID_AUTH_CREDENTIALS` (a 401; headless Chromium has no login prompt), and a request
+   without auth gets `401`. With the password: `200`, "Loaded from the device
+   (/run/data/oetd/ui.conf, saved)", the label reads "Editor OK", and the camera still is 169×300.
+
+Lock: at commit `fca223af`, all 92 pinned files in the committed tree match
+`locks/oet213h-platform.json` (0 mismatched).
+
 The SSH controls of the editor are in [oetd-settings.md](oetd-settings.md).
