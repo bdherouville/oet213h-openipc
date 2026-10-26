@@ -1,6 +1,6 @@
 # oetd UI v1: custom screen layouts and an on-device editor
 
-Layer L2. Status: **spec v1**, 2026-10-25. Steps 1 and 2 are implemented (see "Evidence"). This page is the contract for the implementation and its tests.
+Layer L2. Status: **spec v1**, 2026-10-25. Steps 1 to 3 are implemented (see "Evidence"). This page is the contract for the implementation and its tests.
 
 ## Scope of v1
 
@@ -144,7 +144,7 @@ The console prints `OETD ui source <path|builtin>`. A missing `oetd/` directory 
 
 ## 4. Socket API additions
 
-Requests stay one line. Layout text and image data are sent escaped: the text with `\n` escapes, as in oetd's JSON replies, and the images as base64.
+Requests stay one line. Layout text and image data are sent escaped: the text with the escapes of oetd's JSON strings (`\n`, `\"`, `\\`, `\uXXXX`), without the surrounding quotes, and the images as base64.
 
 | Request | Reply / effect |
 | --- | --- |
@@ -316,3 +316,42 @@ OETD storage {"mounted":true,"size_bytes":3199729664,"oetd_dir":true,"writable":
 ```
 
    The user saw the camera band and the `ui.conf.prev` label. After an oetd restart they also saw the red line at the bottom edge, with its white text, for 10 s.
+
+### Step 3: socket API and write path, 2026-10-26
+
+Host: `cargo test --manifest-path oetd/Cargo.toml` passes 33 of 33, including:
+- `data::tests::save_sequence` (test 5): `.prev`, no `.tmp` left behind, the 8 MiB cap counting the bytes a write frees;
+- `api::tests::ui_requests`: image names `../x`, `a/b`, empty and `UP` refused before any disk access, `ui preview` errors with their line, then `ui get` and `ui reset`;
+- `api::tests::decoding`.
+
+ARM binary: 568,944 B (it was 540,160 B).
+
+Board: oetd replaced while running (`tools/oet fetch`, then started from `/run`). The requests were sent from files with `nc -U /run/oetd.sock < file`:
+
+```text
+ui get              {"ok":true,"source":"/run/data/oetd/ui.conf.prev","saved":false,"text":"oetd-ui 1\nvideo x=0 y=0\n…"}
+ui preview …square  {"ok":false,"line":2,"error":"unknown widget square"}
+ui preview <default.ui, temp row replaced by a label "ui save OK">
+                    OETD ui {"source":"preview","saved":false}
+                    {"ok":true}
+ui save             OETD ui {"source":"/run/data/oetd/ui.conf","saved":true}
+                    {"ok":true}
+                    /dev/mmcblk0p1 /run/data ext4 ro,relatime,data=ordered 0 0
+ui image dot <16 B> {"ok":true}
+ui images           {"ok":true,"images":[{"name":"dot","w":2,"h":2,"bytes":16}]}
+ui image ../x AAAA  {"ok":false,"error":"name ../x: expected [a-z0-9_-]{1,32}"}
+ui image bad AAAA   {"ok":false,"error":"not a base64 .img (u32 w, u32 h, w*h ARGB1555 pixels)"}
+ui image-delete dot {"ok":true}
+ui images           {"ok":true,"images":[]}
+```
+
+After the save, `oetd/` held `ui.conf` (896 B, `-rw-r--r--`) and the broken `ui.conf.prev` written in step 2. The md5 list of the stock files before and after `ui save` (`find /run/data -path ./oetd -prune -o -type f`, 16,508 files) is identical.
+
+Cold boot of a rebuilt image (`build/oet213h-1793011689-ram`):
+
+```text
+OETD ui source /run/data/oetd/ui.conf
+OETD ready
+OETD storage {"mounted":true,"size_bytes":3199729664,"oetd_dir":true,"writable":true,"reason":null}
+ui get  {"ok":true,"source":"/run/data/oetd/ui.conf","saved":true,…}
+```

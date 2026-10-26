@@ -168,7 +168,7 @@ fn tap_ok(t: &str, ids: &[&str]) -> Result<String, String> {
     }
 }
 
-fn name_ok(n: &str) -> bool {
+pub fn name_ok(n: &str) -> bool {
     (1..=32).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
@@ -349,6 +349,48 @@ pub fn builtin() -> Layout {
     parse(BUILTIN, &ids(), &|_| None).expect("default.ui")
 }
 
+fn image_in(dir: &str, name: &str) -> Option<(usize, usize, Vec<u16>)> {
+    decode_image(&fs::read(format!("{dir}/images/{name}.img")).ok()?)
+}
+
+/// A layout text with its images taken from `dir`/images.
+pub fn parse_in(dir: &str, src: &str) -> Result<Layout, Error> {
+    parse(src, &ids(), &|n| image_in(dir, n))
+}
+
+/// Where a layout came from (a path, `builtin` or `preview`), and its text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub path: String,
+    pub text: String,
+}
+
+/// The source of the layout on screen, and of the one loaded at boot (`ui reset`).
+static SOURCE: Mutex<Option<(Source, Source)>> = Mutex::new(None);
+
+pub fn source(boot: bool) -> Source {
+    let g = SOURCE.lock().unwrap();
+    let b = || Source { path: "builtin".into(), text: BUILTIN.into() };
+    g.as_ref().map_or_else(b, |s| if boot { s.1.clone() } else { s.0.clone() })
+}
+
+/// Puts `l` on screen and remembers where it came from; `boot` also makes it the `ui reset` target.
+pub fn show(l: Layout, s: Source, boot: bool) {
+    let mut g = SOURCE.lock().unwrap();
+    let b = match g.take() {
+        Some((_, b)) if !boot => b,
+        None if !boot => Source { path: "builtin".into(), text: BUILTIN.into() },
+        _ => s.clone(),
+    };
+    *g = Some((s, b));
+    install(l);
+}
+
+/// Whether a layout text draws images/<name>.img.
+pub fn uses_image(src: &str, name: &str) -> bool {
+    src.lines().filter_map(|l| tokens(l).ok()).any(|(w, k)| w == "image" && k.get("name").map(String::as_str) == Some(name))
+}
+
 /// A layout problem shown in red at the bottom of the screen for NOTICE_FOR.
 static NOTICE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 const NOTICE_FOR: Duration = Duration::from_secs(10);
@@ -357,23 +399,18 @@ pub fn notice() -> Option<String> {
     NOTICE.lock().unwrap().as_ref().filter(|n| n.1.elapsed() < NOTICE_FOR).map(|n| n.0.clone())
 }
 
-fn image_in(dir: &str, name: &str) -> Option<(usize, usize, Vec<u16>)> {
-    decode_image(&fs::read(format!("{dir}/images/{name}.img")).ok()?)
-}
-
 /// The boot layout from `dir` (oet-data/oetd): ui.conf, else ui.conf.prev, else the built-in one.
 /// A file that exists but does not parse is reported on the console and on the screen.
-pub fn load(dir: &str) -> Layout {
-    let ids = ids();
+pub fn load(dir: &str) -> (Layout, Source) {
     for name in ["ui.conf", "ui.conf.prev"] {
         let path = format!("{dir}/{name}");
         let err = match fs::read_to_string(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => e.to_string(),
-            Ok(src) => match parse(&src, &ids, &|n| image_in(dir, n)) {
+            Ok(text) => match parse_in(dir, &text) {
                 Ok(l) => {
                     println!("OETD ui source {path}");
-                    return l;
+                    return (l, Source { path, text });
                 }
                 Err(e) => e.to_string(),
             },
@@ -382,7 +419,7 @@ pub fn load(dir: &str) -> Layout {
         *NOTICE.lock().unwrap() = Some((format!("{name} {err}"), Instant::now()));
     }
     println!("OETD ui source builtin");
-    builtin()
+    (builtin(), source(true))
 }
 
 /// One top-level scalar field of a flat JSON object written by oetd: strings unquoted.
@@ -511,16 +548,18 @@ mod tests {
         let d = std::env::temp_dir().join(format!("oetd-load-{}", std::process::id()));
         let dir = d.to_str().unwrap();
         fs::create_dir_all(format!("{dir}/images")).unwrap();
-        assert_eq!(load(dir), builtin()); // nothing there: no notice
+        assert_eq!(load(dir).0, builtin()); // nothing there: no notice
         assert_eq!(notice(), None);
         fs::write(format!("{dir}/ui.conf.prev"), "oetd-ui 1\nvideo none\nimage x=0 y=0 name=dot\n").unwrap();
         fs::write(format!("{dir}/images/dot.img"), [1, 0, 0, 0, 1, 0, 0, 0, 0, 0x80]).unwrap();
         fs::write(format!("{dir}/ui.conf"), "oetd-ui 1\ncircle\n").unwrap();
-        let l = load(dir);
+        let (l, src) = load(dir);
         assert_eq!(l.video, None, "ui.conf.prev was used");
+        assert!(src.path.ends_with("/ui.conf.prev"));
+        assert!(uses_image(&src.text, "dot") && !uses_image(&src.text, "do"));
         assert_eq!(notice().as_deref(), Some("ui.conf line 2: unknown widget circle"));
         fs::write(format!("{dir}/ui.conf"), "oetd-ui 1\nvideo x=0 y=0\n").unwrap();
-        assert_eq!(load(dir).video, Some((0, 0)));
+        assert_eq!(load(dir).0.video, Some((0, 0)));
         fs::remove_dir_all(dir).unwrap();
     }
 

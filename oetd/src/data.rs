@@ -1,9 +1,10 @@
 // oet-data (/dev/mmcblk0p1, the stock data partition) holds oetd's device configuration in oetd/.
 // It is mounted read-only at start; the ext4 superblock decides whether a later write may happen
-// (docs/spec/oetd-ui.md §1). Nothing here writes the partition.
+// (docs/spec/oetd-ui.md §1). Writes go through with_rw(), and only under oetd/.
 use std::{
     fs::{self, File},
-    os::unix::fs::FileExt,
+    os::unix::fs::{FileExt, PermissionsExt},
+    path::Path,
     process::Command,
     sync::Mutex,
 };
@@ -12,7 +13,7 @@ pub const DEV: &str = "/dev/mmcblk0p1";
 pub const MNT: &str = "/run/data";
 pub const DIR: &str = "/run/data/oetd";
 
-/// Why oetd may not write oet-data, once mount() ran; None = it may (writes come with step 3).
+/// Why oetd may not write oet-data, once mount() ran; None = it may.
 static BLOCKED: Mutex<Option<Option<String>>> = Mutex::new(None);
 
 pub fn blocked() -> Option<String> {
@@ -71,9 +72,92 @@ pub fn mount() {
     }
 }
 
+/// Everything under oetd/ together; a write that would go past it is refused.
+const CAP: u64 = 8 << 20;
+static WRITE: Mutex<()> = Mutex::new(());
+
+fn remount(mode: &str) -> bool {
+    Command::new("mount").args(["-o", &format!("remount,{mode}"), MNT]).status().is_ok_and(|s| s.success())
+}
+
+/// Runs `f(DIR)` with oet-data remounted rw, one write at a time, then goes back to ro.
+pub fn with_rw<T>(f: impl FnOnce(&str) -> Result<T, String>) -> Result<T, String> {
+    let _one = WRITE.lock().unwrap();
+    if let Some(r) = blocked() {
+        return Err(r);
+    }
+    if !remount("rw") {
+        return Err("oet-data remount rw failed".into());
+    }
+    let r = f(DIR);
+    if !remount("ro") {
+        println!("OETD storage remount-ro failed");
+    }
+    r
+}
+
+fn size(p: &Path) -> u64 {
+    fs::metadata(p).map_or(0, |m| m.len())
+}
+
+fn used(dir: &Path) -> u64 {
+    let files = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    files.map(|p| if p.is_dir() { used(&p) } else { size(&p) }).sum()
+}
+
+/// Writes `dir/name` (§1 step 2): `.tmp` and fsync, the old file to `.prev` when `prev`,
+/// the rename, then fsync of the directory. `name` is built by the caller from fixed names.
+pub fn save_in(dir: &str, name: &str, bytes: &[u8], prev: bool) -> Result<(), String> {
+    let e = |e: std::io::Error| format!("{name}: {e}");
+    let path = Path::new(dir).join(name);
+    let with = |ext: &str| Path::new(&format!("{}.{ext}", path.display())).to_owned();
+    let (tmp, old) = (with("tmp"), with("prev"));
+    let parent = path.parent().unwrap();
+    let freed = size(&tmp) + size(&path) + if prev { size(&old) } else { 0 };
+    let after = used(Path::new(dir)) - freed + bytes.len() as u64 + if prev { size(&path) } else { 0 };
+    if after > CAP {
+        return Err(format!("oetd/ would hold {after} bytes, over {} MiB", CAP >> 20));
+    }
+    for d in [Path::new(dir), parent] {
+        fs::create_dir_all(d).map_err(e)?;
+        fs::set_permissions(d, fs::Permissions::from_mode(0o755)).map_err(e)?;
+    }
+    let f = File::create(&tmp).map_err(e)?;
+    f.write_all_at(bytes, 0).and_then(|_| f.set_permissions(fs::Permissions::from_mode(0o644))).and_then(|_| f.sync_all()).map_err(e)?;
+    if prev && path.exists() {
+        fs::rename(&path, &old).map_err(e)?;
+    }
+    fs::rename(&tmp, &path).map_err(e)?;
+    File::open(parent).and_then(|d| d.sync_all()).map_err(e)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::check;
+    use super::{check, save_in};
+    use std::fs;
+
+    #[test]
+    fn save_sequence() {
+        let d = std::env::temp_dir().join(format!("oetd-save-{}", std::process::id()));
+        let dir = d.to_str().unwrap();
+        let _ = fs::remove_dir_all(dir);
+        save_in(dir, "ui.conf", b"one", true).unwrap();
+        assert!(!d.join("ui.conf.prev").exists());
+        save_in(dir, "ui.conf", b"two", true).unwrap();
+        save_in(dir, "ui.conf", b"three", true).unwrap();
+        assert_eq!(fs::read(d.join("ui.conf")).unwrap(), b"three");
+        assert_eq!(fs::read(d.join("ui.conf.prev")).unwrap(), b"two");
+        assert!(!d.join("ui.conf.tmp").exists());
+        save_in(dir, "images/logo.img", &[7; 1000], false).unwrap();
+        assert_eq!(super::used(&d), 8 + 1000);
+        // The cap counts what the write frees: a 7 MiB image can be replaced by another 8 MiB - 1008 one.
+        save_in(dir, "images/big.img", &vec![0; 7 << 20], false).unwrap();
+        save_in(dir, "images/big.img", &vec![0; (8 << 20) - 1008], false).unwrap();
+        let e = save_in(dir, "images/more.img", &[0; 1], false).unwrap_err();
+        assert!(e.contains("over 8 MiB"), "{e}");
+        assert!(!d.join("images/more.img").exists() && !d.join("images/more.img.tmp").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     fn sb(state: u16, incompat: u32) -> Vec<u8> {
         let mut b = vec![0; 1024];

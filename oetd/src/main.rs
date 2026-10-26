@@ -95,7 +95,8 @@ fn main() {
         exit(0);
     });
     data::mount();
-    layout::install(layout::load(data::DIR));
+    let (ui, src) = layout::load(data::DIR);
+    layout::show(ui, src, true);
     backend::spawn_all(&st);
     println!("OETD ready");
     api::serve(l, st);
