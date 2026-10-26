@@ -452,7 +452,17 @@ Board: RAM image `build/oet213h-1793018066-ram`, fresh boot through `tools/oet b
    without auth gets `401`. With the password: `200`, "Loaded from the device
    (/run/data/oetd/ui.conf, saved)", the label reads "Editor OK", and the camera still is 169×300.
 
-Lock: at commit `fca223af`, all 92 pinned files in the committed tree match
+7. The same browser's request context, after another fresh boot:
+   - `GET /` without auth → `401`, `WWW-Authenticate: Basic realm="oetd"`;
+   - `POST /cgi-bin/oetd` without auth → `401`;
+   - `GET /` with the password → `200`, 23,405 B.
+
+8. Stock data across a reboot: the stock md5 list was copied to the host before a fresh reboot, then
+   taken again after it. `diff` is empty (16,508 files), and the boot loaded
+   `/run/data/oetd/ui.conf` (`saved: true`). With the check at Save (item 4), the stock files are
+   unchanged from before the first save to after the last reboot.
+
+Lock: at commit `6dee788d`, all 92 pinned files in the committed tree match
 `locks/oet213h-platform.json` (0 mismatched).
 
 The SSH controls of the editor are in [oetd-settings.md](oetd-settings.md).
