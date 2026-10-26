@@ -62,7 +62,8 @@ Lock: the SSH work changed only `oetd/src/`, which `locks/oet213h-platform.json`
 pins the oetd package's `Config.in` and `oetd.mk`). All 51 pinned files still match their sha256
 (checked with a Python loop over `files`: 0 mismatched). `git diff --stat d86fd042 HEAD --
 br-ext-oet213h contrib locks` is empty. `configure_platform.py`, which refuses a mismatch, built the
-image below.
+image below. There is nothing in the lock to update for this change. Editing it without an input
+change would only make it wrong.
 
 Board:
 
@@ -89,6 +90,16 @@ Board:
      757 root      0:00 dropbear -R -p 22 -D /run/data/oetd
    dropbear_ed25519_host_key
    $ tools/oet push push.txt /run/push.txt     # rc 0
+   ```
+
+   Host keys in RAM only (over SSH, same boot):
+
+   ```text
+   $ stat -f -c %T /etc/dropbear        ramfs
+   $ stat -f -c %T /run/data/oetd       ext2/ext3     (oet-data: authorized_keys, ssh.conf; no host key)
+   $ grep -E " / | /etc" /proc/mounts   rootfs / rootfs rw 0 0
+   $ grep -c mmcblk /proc/mounts        1             (only /run/data)
+   $ ls -la /etc/dropbear               -rw-------  83  dropbear_ed25519_host_key   (dated this boot)
    ```
 
 3. `ssh off`, then a fresh boot:
