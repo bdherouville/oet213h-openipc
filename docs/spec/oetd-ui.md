@@ -315,4 +315,4 @@ OETD storage {"mounted":true,"size_bytes":3199729664,"oetd_dir":true,"writable":
 /dev/mmcblk0p1 /run/data ext4 ro,relatime,data=ordered 0 0
 ```
 
-   The user saw the camera band and the `ui.conf.prev` label.
+   The user saw the camera band and the `ui.conf.prev` label. After an oetd restart they also saw the red line at the bottom edge, with its white text, for 10 s.
