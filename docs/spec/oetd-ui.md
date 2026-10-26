@@ -11,6 +11,13 @@ Layer L2. Status: **spec v1**, 2026-10-25. Steps 1 to 3 are implemented (see "Ev
 
 Out of v1: resizing the video, multiple pages, animations, scripting, TLS, fonts other than the 8×8 one.
 
+Left in v1 (2026-10-26): step 4 only (httpd, CGI, editor, test 6, board test 7).
+
+v2 scope: the gaps in [ui/INDEX.md](ui/INDEX.md), from the doorbell and photobooth screens. These come
+first (v2-P1): tap events to apps (G1), pages (G2), text variables (G3), visibility/enabled (G5),
+tap on release (G16), and a first-frame signal (G17). Each gets its own spec before it is
+implemented. Device settings other than the UI: [oetd-settings.md](oetd-settings.md).
+
 ## Today (what v1 replaces)
 
 The screen is static. Its geometry, colours, font and tile order are compiled in (oetd/src/ui.rs, `IDS` in oetd/src/backend/mod.rs).

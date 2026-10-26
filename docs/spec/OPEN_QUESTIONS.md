@@ -175,4 +175,30 @@ below that drives a line or sends a byte needs the user's OK first (inventory wa
   or (b) boot this unit's stock firmware once and read `/proc/driver/productname` (expect qptsv2r2b09) and `/proc/driver/sensortype` (expect sc2310).
   If a module is fitted, find its power enable on the PCB (the I2C1 lines stay idle-timeout, which fits an unpowered sensor with no pull-ups).
 
+## L2 requests from the app UIs (2026-10-26, from docs/spec/ui/)
+
+These are app needs found in the UI inventory ([ui/components-from-apps.md](ui/components-from-apps.md))
+that are not screen components. Each is to become a generic oetd API.
+
+## camera: a frame or still for apps
+- Symptom / need:
+  - the doorbell shows its own 480×270 RGB1555 preview, read from a frame file written by an external
+    camera provider (`OETPV001` header; components-from-apps D4);
+  - the photobooth captures stills and video.
+
+  With oetd owning the camera, apps need `get camera frame` (a scaled still on request) or a
+  shared-memory ring.
+- Next idea / who can answer: spec the request once an app moves onto oetd. The size and the format
+  (RGB1555, JPEG) depend on the app.
+
+## camera: auto-exposure point from a touch
+- Symptom / need: the legacy photobooth UI set the AE metering point from a press anywhere on the
+  preview (components-from-apps P21). The generic form would be `set camera ae_point <x> <y>`.
+- Next idea / who can answer: check the vendor ISP API for a metering window (`HI_MPI_ISP_SetExposureAttr`
+  weights).
+
+## speaker: play an audio file
+- Symptom / need: photobooth video replay plays the clip's audio. oetd only plays tones today.
+  The generic form would be `set speaker play <path>` (PCM/WAV).
+- Next idea / who can answer: the user, if an app needs it on the device.
 
