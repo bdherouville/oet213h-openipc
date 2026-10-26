@@ -58,6 +58,12 @@ password-protected. Until step 4, the key is sent over the serial console:
 Host: `cargo test --manifest-path oetd/Cargo.toml` passes 36 of 36, including `ssh::tests::keys`
 (type/blob match, `command=` refused) and `ssh::tests::enabled_only_when_said` (off by default).
 
+Lock: the SSH work changed only `oetd/src/`, which `locks/oet213h-platform.json` does not pin (it
+pins the oetd package's `Config.in` and `oetd.mk`). All 51 pinned files still match their sha256
+(checked with a Python loop over `files`: 0 mismatched). `git diff --stat d86fd042 HEAD --
+br-ext-oet213h contrib locks` is empty. `configure_platform.py`, which refuses a mismatch, built the
+image below.
+
 Board:
 
 1. With no `ssh.conf` (oetd restarted from `/run`, not a fresh boot):
