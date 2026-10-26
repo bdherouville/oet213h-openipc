@@ -19,6 +19,19 @@ Those rows are the terminal-block I/O, tamper, the second camera, BLE, Wi-Fi, IR
 watchdog and the SD slot. Their known facts stay in `docs/spec/OPEN_QUESTIONS.md`.
 New work here is maintenance, or a generic L2 API requested by an app.
 
+## oetd platform status: UI v1 done (2026-10-26, tag `oetd-ui-v1`)
+
+- Screen layouts: `ui.conf` on oet-data (`docs/spec/oetd-ui.md`), loaded at boot with a fallback to
+  `.prev`, then to the built-in layout. Layouts are managed over the socket (`ui …`).
+- Web editor on BusyBox httpd (§5): off until `editor password` is set on the console. The preview is
+  rendered by oetd itself (`ui render`).
+- Device settings in `oet-data/oetd/` (`docs/spec/oetd-settings.md`). SSH is off by default, public
+  keys only.
+- oet-data: the journal was replayed once with the user's OK (stock data no longer needed). oetd
+  writes only `oetd/`, through `data::with_rw`.
+- UI gaps for apps (events, pages, variables, …) and future services (go2rtc, MCP):
+  `docs/spec/ui/INDEX.md`.
+
 ## Device facts (verified on hardware: do not re-verify unless something contradicts them)
 
 - SoC **Hi3516CV500**, Cortex-A7, Linux 4.9.37, glibc, EABI with the soft-float calling convention.
