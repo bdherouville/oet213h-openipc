@@ -39,6 +39,8 @@ New work here is maintenance, or a generic L2 API requested by an app.
   and updated with OpenIPC's unchanged `sysupgrade -z --kernel=… --rootfs=…` (`docs/spec/oetd-flash.md`).
   The build also emits `uImage.hi3516cv500` and `rootfs.squashfs.hi3516cv500`; the RAM image stays the dev boot.
   oet-data is `mmcblk0p4` now. sysupgrade, flashcp and flash_eraseall are flash writes: ask each time.
+  The device boots the platform from the eMMC (installed 2026-10-27). himci only writes inside its fence
+  (kernel, rootfs, rootfs_data, data); a write outside it wedges all eMMC I/O until reboot.
 - MCP server (2026-10-26): `oetd mcp` on `:8080/mcp`, off until `mcp token` on the console; every tool is one
   socket request (`docs/spec/oetd-mcp.md`). It embeds `oetd-ui.md` and `oetd-apps.md`, so those two specs
   are pinned build inputs: refresh their sha256 in the lock when you edit them.
@@ -107,6 +109,7 @@ tools/oet log -t 30                   # listen to the console without sending an
 tools/oet push build/x /tmp/x         # over SSH (cat > dest), works with busybox
 tools/oet reboot
 tools/oet boot oet213h-ram-x.uImage   # RAM boot: reboot -> Ctrl-C at autoboot -> tftpboot -> bootm (file must be in /var/lib/tftpboot)
+tools/oet boot --wait 600 x.uImage     # same, when there is no shell (a panic): waits for a manual power cycle
 python3 tools/test_oet.py             # the tool's self-test against a fake pty
 ```
 
