@@ -116,10 +116,14 @@ class ImportTests(unittest.TestCase):
 
 
 class ConfigurationTests(unittest.TestCase):
-    def test_kernel_delta_removes_only_embedded_initramfs(self):
-        original = 'CONFIG_ARM=y\nCONFIG_INITRAMFS_SOURCE="${BR_BINARIES_DIR}/rootfs.cpio"\nCONFIG_MODULES=y\n'
+    def test_kernel_delta_removes_initramfs_and_enables_block2mtd(self):
+        original = ('CONFIG_ARM=y\nCONFIG_INITRAMFS_SOURCE="${BR_BINARIES_DIR}/rootfs.cpio"\nCONFIG_MODULES=y\n'
+                    '# CONFIG_MTD_BLOCK2MTD is not set\n')
         result = configure.kernel_config(original)
-        self.assertEqual(result, original.replace('${BR_BINARIES_DIR}/rootfs.cpio', ''))
+        self.assertEqual(result, original.replace('${BR_BINARIES_DIR}/rootfs.cpio', '')
+                         .replace('# CONFIG_MTD_BLOCK2MTD is not set', 'CONFIG_MTD_BLOCK2MTD=y'))
+        with self.assertRaises(ValueError):
+            configure.kernel_config(original.replace('# CONFIG_MTD_BLOCK2MTD is not set\n', ''))
         with self.assertRaises(ValueError):
             configure.kernel_config(result)
         with self.assertRaises(ValueError):

@@ -27,8 +27,8 @@ The source of truth for app developers and the oetd MCP server. Rules for editin
 | Bootloader | vendor U-Boot, prompt `uboot # ` | measured (screenlog.0) |
 | Development boot | `tools/oet boot <file>` = `tftpboot 82000000 <host>:<file>; bootm 82000000` (RAM only, no flash write). U-Boot env: `ipaddr=192.168.0.4`, `ethaddr=48:ea:63:xx:xx:bb` (measured) | ../oet213h-doorbell/from-openipc/contrib/oet213h/doorbell_ram.py |
 | RAM console | init from `build_ram_admission.py` prints `OET_OS_RAM_ADMISSION_ONLY`; the older photobooth-built image printed `OET_OPENIPC_RAM_CONSOLE_READY`. Then a shell on the serial console | contrib/oet213h/ram-admission-init.sh |
-| Kernel command line (built in) | `console=ttyAMA0,115200 earlycon=pl011,0x120a0000 keep_bootcon rdinit=/init init=/init root=/dev/ram0 blkdevparts=mmcblk0:-@759693312(oet-data) mmz=anonymous,0,0x90000000,0x4000000` | measured (`/proc/cmdline`, oet213h-ram-cleanup) |
-| Persistent boot | — (stock firmware is still on eMMC) | — |
+| Kernel command line (DTB `bootargs`) | console, `rdinit=/init init=/init root=/dev/mtdblock1 rootfstype=squashfs`, blkdevparts and block2mtd for the flash layout, `mmz=anonymous,0,0x90000000,0x4000000`: full text in [oetd-flash.md](oetd-flash.md) | `ram-boot.dtsi` |
+| Persistent boot | eMMC `kernel` + squashfs `rootfs` + jffs2 `rootfs_data`, installed with OpenIPC `sysupgrade` ([oetd-flash.md](oetd-flash.md)) | — |
 
 ## Flash / eMMC layout
 
@@ -38,14 +38,14 @@ Stock layout, from `bootargs` in the U-Boot env (evidence E#emmc). Offsets are i
 | ---: | ---: | --- | --- |
 | 0 | 1 | boot | U-Boot; its env is at 0x80000 (CRC + `key=value\0`) |
 | 1 | 16 | bootlogo | |
-| 17 | 16 | kernel | stock uImage "Linux-4.9.37", 11,408,520 B (`ota get`, 2026-10-26); `ota install` writes the platform here ([oetd-ota.md](oetd-ota.md)) |
+| 17 | 16 | kernel | stock uImage "Linux-4.9.37", 11,408,520 B (read 2026-10-26); the flash layout's `kernel` ([oetd-flash.md](oetd-flash.md)) |
 | 33 | 16 | kernel_bak | stock uImage "Linux-4.9.37", 2020-04-23, sha256 `a20d2670…` |
 | 49 | 16+16 | config, config_bak | |
 | 81 | 1+1+1 | cliinfo, cliinfo_bak, mtd_runtime | |
 | 84 | 32 | calibration | |
 | 116 | 0.5 | update | |
-| 116.5 | 304 | program | stock ext4 userland, sha256 `a3bab1ca…` |
-| 420.5 | 304 | cache | |
+| 116.5 | 304 | program | stock ext4 userland, sha256 `a3bab1ca…`; the flash layout's `rootfs` |
+| 420.5 | 304 | cache | its first 16 MiB: the flash layout's `rootfs_data` |
 | 724.5 | rest | data | used here as `oet-data` (`blkdevparts=mmcblk0:-@759693312`) |
 
 Stock U-Boot boots `mmc read 0 82000000 8800 8000`, i.e. the `kernel` partition. An earlier OpenIPC image
@@ -64,5 +64,5 @@ The local socket `/run/oetd.sock` carries JSON lines. Commands: `describe`, `get
 `set <id> <value>`, `subscribe`. Peripheral ids are the `oetd id` column of INDEX.md. Custom screen layouts and the web editor (spec, not implemented): [oetd-ui.md](oetd-ui.md).
 Binary streams (`stream pcm …`, `stream h264`) and service binaries (`service …`): [oetd-services.md](oetd-services.md).
 - [oetd-apps.md](oetd-apps.md): installed apps (program, screen, web app), supervised by oetd.
-- [oetd-ota.md](oetd-ota.md): `ota install`, the platform image into the eMMC `kernel` partition, with rollback.
+- [oetd-flash.md](oetd-flash.md): the eMMC layout (block2mtd `kernel`/`rootfs`/`rootfs_data`) and OpenIPC `sysupgrade`.
 - [oetd-mcp.md](oetd-mcp.md): the MCP server (`oetd mcp`, :8080/mcp, bearer token), every tool one socket request.

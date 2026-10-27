@@ -1,0 +1,35 @@
+#!/bin/sh
+# The platform start, the same for both boots: from the RAM /init (tools/oet boot), and from
+# /etc/inittab on the eMMC rootfs, after OpenIPC's /init has put the jffs2 overlay over the squashfs.
+# Network, media modules and oetd; no block-storage writes, GPIO or application startup.
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+umask 077
+on() { mountpoint -q "$2" || mount -t "$1" -o "$3" "$1" "$2"; }
+on sysfs /sys nosuid,nodev,noexec
+on tmpfs /tmp nosuid,nodev,noexec
+mkdir -p /dev/pts
+on devpts /dev/pts nosuid,noexec,mode=620
+# Runtime state stays in RAM; on the eMMC rootfs / is an overlay whose upper layer persists.
+on tmpfs /run nosuid,nodev,mode=755
+# hisi-femac never sees U-Boot's ethaddr (appended DTB, built-in cmdline) and picks a random MAC,
+# which defeats a DHCP reservation. Reuse the factory one from the U-Boot env at 512 KiB, read only.
+mac=$(dd if=/dev/mmcblk0 bs=64k skip=8 count=1 2>/dev/null | tr '\0' '\n' |
+    sed -n 's/^ethaddr=\([0-9a-fA-F:]\{17\}\)$/\1/p')
+[ -n "$mac" ] && ip link set eth0 address "$mac"
+ip link set eth0 up && udhcpc -i eth0 -b >/dev/null 2>&1
+echo "OET_NET mac=$(cat /sys/class/net/eth0/address)"
+# Media stack for display, camera and audio, in the load order the rootfs scripts already proved.
+# A failure is reported and the console still starts.
+media=ok
+/usr/sbin/oet-camera-start || media="fail camera"
+[ "$media" = ok ] && { /usr/sbin/oet-video-start || media="fail video"; }
+[ "$media" = ok ] && { insmod /lib/modules/oet_fb.ko || media="fail fb"; }
+echo "OET_MEDIA $media"
+# FAT/vfat modules only; nothing is mounted here. oetd is the platform daemon; its OETD lines are serial evidence.
+insmod /lib/modules/fat.ko; insmod /lib/modules/vfat.ko
+dmesg -n 1
+/usr/sbin/oetd </dev/null >/dev/console 2>&1 &
+# BusyBox nc has no -U: /bin/nc (first in PATH) is oetd, which serves `nc -U` and hands every other use to BusyBox.
+ln -sf /usr/sbin/oetd /bin/nc
+cat /etc/oet-release
+cat /proc/sys/kernel/random/boot_id

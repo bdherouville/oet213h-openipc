@@ -56,7 +56,6 @@ OETD_INPUTS = (
     'oetd/src/font.rs',
     'oetd/src/layout.rs',
     'oetd/src/mcp.rs',
-    'oetd/src/ota.rs',
     'oetd/src/main.rs',
     'oetd/src/service.rs',
     'oetd/src/ssh.rs',
@@ -140,11 +139,18 @@ def extract(archive, destination, prefix, kind):
     return destination / prefix
 
 
+KERNEL_CONFIG_DELTA = (
+    ('CONFIG_INITRAMFS_SOURCE="${BR_BINARIES_DIR}/rootfs.cpio"', 'CONFIG_INITRAMFS_SOURCE=""'),
+    ('# CONFIG_MTD_BLOCK2MTD is not set', 'CONFIG_MTD_BLOCK2MTD=y'),
+)
+
+
 def kernel_config(text):
-    anchor = 'CONFIG_INITRAMFS_SOURCE="${BR_BINARIES_DIR}/rootfs.cpio"'
-    if text.splitlines().count(anchor) != 1:
-        raise ValueError('Verified kernel initramfs configuration anchor changed')
-    return text.replace(anchor, 'CONFIG_INITRAMFS_SOURCE=""', 1)
+    for anchor, replacement in KERNEL_CONFIG_DELTA:
+        if text.splitlines().count(anchor) != 1:
+            raise ValueError('Verified kernel configuration anchor changed: ' + anchor)
+        text = text.replace(anchor, replacement, 1)
+    return text
 
 
 def values(text):
@@ -332,7 +338,7 @@ def configure(output, *, repository=ROOT, inputs=source.INPUTS,
         original_config = staged / (source.BOARD + 'kernel.config')
         platform_config = staged / 'kernel-platform.config'
         platform_config.write_text(kernel_config(original_config.read_text()))
-        result['kernel_config_delta'] = {'changed': ['CONFIG_INITRAMFS_SOURCE'],
+        result['kernel_config_delta'] = {'changed': ['CONFIG_INITRAMFS_SOURCE', 'CONFIG_MTD_BLOCK2MTD'],
             'before_sha256': source.digest(original_config), 'after_sha256': source.digest(platform_config),
             'embedded_initramfs': False, 'original_source_preserved': True}
         for name, package in (('linux', 'linux'), ('toolchain', 'toolchain-external-custom'),

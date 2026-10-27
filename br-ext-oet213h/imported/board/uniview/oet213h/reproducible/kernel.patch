@@ -2451,3 +2451,130 @@
  	}
  
  	if (card->cmdq_init) {
+--- a/drivers/mtd/devices/block2mtd.c
++++ b/drivers/mtd/devices/block2mtd.c
+@@ -219,7 +219,7 @@
+ 
+ 
+ static struct block2mtd_dev *add_device(char *devname, int erase_size,
+-		int timeout)
++		char *label, int timeout)
+ {
+ #ifndef MODULE
+ 	int i;
+@@ -283,7 +283,10 @@
+ 
+ 	/* Setup the MTD structure */
+ 	/* make the name contain the block device in */
+-	name = kasprintf(GFP_KERNEL, "block2mtd: %s", devname);
++	if (label)
++		name = kstrdup(label, GFP_KERNEL);
++	else
++		name = kasprintf(GFP_KERNEL, "block2mtd: %s", devname);
+ 	if (!name)
+ 		goto err_destroy_mutex;
+ 
+@@ -310,7 +313,7 @@
+ 	list_add(&dev->list, &blkmtd_device_list);
+ 	pr_info("mtd%d: [%s] erase_size = %dKiB [%d]\n",
+ 		dev->mtd.index,
+-		dev->mtd.name + strlen("block2mtd: "),
++		label ? label : dev->mtd.name + strlen("block2mtd: "),
+ 		dev->mtd.erasesize >> 10, dev->mtd.erasesize);
+ 	return dev;
+ 
+@@ -375,8 +378,10 @@
+ 
+ #ifndef MODULE
+ static int block2mtd_init_called = 0;
+-/* 80 for device, 12 for erase size */
+-static char block2mtd_paramline[80 + 12];
++/* Up to 4 boot-time parameters: 80 for device, 12 for erase size, 80 for label */
++#define BLOCK2MTD_MAX_PARAMS 4
++static char block2mtd_paramline[BLOCK2MTD_MAX_PARAMS][80 + 12 + 80];
++static int block2mtd_paramcount;
+ #endif
+ 
+ static int block2mtd_setup2(const char *val)
+@@ -384,8 +389,9 @@
+ 	/* 80 for device, 12 for erase size, 80 for name, 8 for timeout */
+ 	char buf[80 + 12 + 80 + 8];
+ 	char *str = buf;
+-	char *token[2];
++	char *token[3];
+ 	char *name;
++	char *label = NULL;
+ 	size_t erase_size = PAGE_SIZE;
+ 	unsigned long timeout = MTD_DEFAULT_TIMEOUT;
+ 	int i, ret;
+@@ -398,7 +404,7 @@
+ 	strcpy(str, val);
+ 	kill_final_newline(str);
+ 
+-	for (i = 0; i < 2; i++)
++	for (i = 0; i < 3; i++)
+ 		token[i] = strsep(&str, ",");
+ 
+ 	if (str) {
+@@ -425,7 +431,15 @@
+ 		}
+ 	}
+ 
+-	add_device(name, erase_size, timeout);
++	if (token[2]) {
++		if (strlen(token[2]) + 1 > 80) {
++			pr_err("label too long\n");
++			return 0;
++		}
++		label = token[2];
++	}
++
++	add_device(name, erase_size, label, timeout);
+ 
+ 	return 0;
+ }
+@@ -451,7 +465,12 @@
+ 	   the device (even kmalloc() fails). Deter that work to
+ 	   block2mtd_setup2(). */
+ 
+-	strlcpy(block2mtd_paramline, val, sizeof(block2mtd_paramline));
++	if (block2mtd_paramcount >= BLOCK2MTD_MAX_PARAMS) {
++		pr_err("too many boot parameters, ignoring %s\n", val);
++		return 0;
++	}
++	strlcpy(block2mtd_paramline[block2mtd_paramcount++], val,
++		sizeof(block2mtd_paramline[0]));
+ 
+ 	return 0;
+ #endif
+@@ -459,15 +478,16 @@
+ 
+ 
+ module_param_call(block2mtd, block2mtd_setup, NULL, NULL, 0200);
+-MODULE_PARM_DESC(block2mtd, "Device to use. \"block2mtd=<dev>[,<erasesize>]\"");
++MODULE_PARM_DESC(block2mtd, "Device to use. \"block2mtd=<dev>[,<erasesize>[,<label>]]\"");
+ 
+ static int __init block2mtd_init(void)
+ {
+ 	int ret = 0;
+-
+ #ifndef MODULE
+-	if (strlen(block2mtd_paramline))
+-		ret = block2mtd_setup2(block2mtd_paramline);
++	int i;
++
++	for (i = 0; i < block2mtd_paramcount; i++)
++		block2mtd_setup2(block2mtd_paramline[i]);
+ 	block2mtd_init_called = 1;
+ #endif
+ 
+@@ -486,8 +506,7 @@
+ 		mtd_device_unregister(&dev->mtd);
+ 		mutex_destroy(&dev->write_mutex);
+ 		pr_info("mtd%d: [%s] removed\n",
+-			dev->mtd.index,
+-			dev->mtd.name + strlen("block2mtd: "));
++			dev->mtd.index, dev->mtd.name);
+ 		list_del(&dev->list);
+ 		block2mtd_free_device(dev);
+ 	}

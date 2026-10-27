@@ -3,7 +3,7 @@
  * additional reserved-memory pool absent from that qualified tree.
  */
 &{/chosen} {
-    bootargs = "console=ttyAMA0,115200 earlycon=pl011,0x120a0000 keep_bootcon rdinit=/init init=/init root=/dev/ram0 blkdevparts=mmcblk0:-@759693312(oet-data) mmz=anonymous,0,0x90000000,0x4000000";
+    bootargs = "console=ttyAMA0,115200 earlycon=pl011,0x120a0000 keep_bootcon rdinit=/init init=/init root=/dev/mtdblock1 rootfstype=squashfs blkdevparts=mmcblk0:16M@17825792(kernel),304M@122159104(rootfs),16M@440926208(rootfs_data),-@759693312(oet-data) block2mtd.block2mtd=/dev/mmcblk0p1,64KiB,kernel block2mtd.block2mtd=/dev/mmcblk0p2,64KiB,rootfs block2mtd.block2mtd=/dev/mmcblk0p3,64KiB,rootfs_data mmz=anonymous,0,0x90000000,0x4000000";
 };
 
 &{/reserved-memory} {

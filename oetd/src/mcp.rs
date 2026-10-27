@@ -319,7 +319,7 @@ fn deflate(d: &[u8]) -> Vec<u8> {
     b.0
 }
 
-pub fn crc32(b: &[u8]) -> u32 {
+fn crc32(b: &[u8]) -> u32 {
     !b.iter().fold(!0u32, |c, &x| (0..8).fold(c ^ x as u32, |c, _| if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 }))
 }
 
@@ -658,7 +658,7 @@ mod tests {
         let list = parse(&rpc(&parse(r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#).unwrap()).unwrap()).unwrap();
         let Some(J::Arr(tools)) = list.get("result").and_then(|r| r.get("tools")) else { panic!() };
         assert_eq!(tools.len(), TOOLS.len());
-        assert!(!TOOLS.iter().any(|t| t.1.starts_with("mcp") || t.1.starts_with("editor") || t.1.starts_with("service") || t.1.starts_with("ota")));
+        assert!(!TOOLS.iter().any(|t| t.1.starts_with("mcp") || t.1.starts_with("editor") || t.1.starts_with("service")));
         let call = rpc(&parse(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"device_get","arguments":{"id":"rtc"}}}"#).unwrap()).unwrap();
         assert!(call.contains("\"isError\":true"), "no oetd socket on the host: {call}");
         assert!(rpc(&parse(r#"{"jsonrpc":"2.0","id":3,"method":"nope"}"#).unwrap()).unwrap().contains("-32601"));

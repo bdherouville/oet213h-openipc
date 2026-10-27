@@ -46,6 +46,8 @@ class Admission(unittest.TestCase):
         before = ram.records(plain[0])[0]
         self.assertEqual((rows[0], rows[2]), (before[0], before[2]))
         self.assertNotEqual(release, plain[1])
+        d = ram.records(ram.rewrite(data, b'new init', {'rom': (None, 0o755)})[0])[0][3]
+        self.assertEqual((d[0], d[3], d[4]), ('rom', 0, stat.S_IFDIR | 0o755))
         with self.assertRaises(ValueError):  # already present: duplicate member
             ram.rewrite(data, b'new init', {'lib/module': (b'x', 0o755)})
 
@@ -77,10 +79,16 @@ class Admission(unittest.TestCase):
         with self.assertRaises(ValueError):
             ram.uimage(bytes((16 << 20) - 63), 'admission')
 
-    def test_init_starts_network_and_media_but_no_storage_write_or_application(self):
+    def test_ram_init_runs_the_shared_start_then_a_console(self):
         text = ram.INIT.read_text()
+        positions = [text.index(s) for s in ('echo OET_OS_RAM_ADMISSION_ONLY', '\n/usr/sbin/oet-start\n', 'cttyhack /bin/sh')]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('::sysinit:/usr/sbin/oet-start', ram.INITTAB.read_text())
+
+    def test_init_starts_network_and_media_but_no_storage_write_or_application(self):
+        text = ram.OET_START.read_text()
         import subprocess
-        subprocess.run(['sh', '-n', str(ram.INIT)], check=True)
+        subprocess.run(['sh', '-n', str(ram.OET_START)], check=True)
         for token in ('dropbear ', 'reboot', 'oet-ui ', 'oet-emmc ',
                 'oet-usb ', 'devmem ', '/sys/class/gpio', 'mkfs', 'of=', 'mount /dev/mmc'):
             self.assertNotIn(token, text)
@@ -93,7 +101,57 @@ class Admission(unittest.TestCase):
             '/usr/sbin/oetd </dev/null >/dev/console 2>&1 &', 'ln -sf /usr/sbin/oetd /bin/nc')
         positions = [text.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
-        self.assertIn('OET_OS_RAM_ADMISSION_ONLY', text)
+        self.assertIn('on tmpfs /run', text)
+
+    def test_changed_members_take_the_release(self):
+        data = (entry('init', b'old', stat.S_IFREG | 0o755) + entry('etc/oet-release', b'r') +
+            entry('etc/hostname', b'old-host') + entry('TRAILER!!!'))
+        out, release, _ = ram.rewrite(data, b'new', changed={'etc/hostname': b'h @RELEASE@'})
+        rows = {r[0]: r[1][r[2]:r[2] + r[3]] for r in ram.records(out)[0]}
+        self.assertEqual(rows['etc/hostname'], b'h ' + release.encode())
+        self.assertNotEqual(release, ram.rewrite(data, b'new', changed={'etc/hostname': b'other'})[1])
+        with self.assertRaises(ValueError):  # only existing members change
+            ram.rewrite(data, b'new', changed={'etc/absent': b'x'})
+
+    def test_flash_kernel_names_the_soc_and_dates_by_payload(self):
+        a, b = ram.flash_kernel(b'kernel one', '4.9.37'), ram.flash_kernel(b'kernel two', '4.9.37')
+        self.assertEqual(a[32:64].rstrip(b'\0').decode().split('-')[2], 'hi3516cv500')
+        self.assertNotEqual(a[8:12], b[8:12])
+        self.assertEqual(a[8:12], ram.flash_kernel(b'kernel one', '4.9.37')[8:12])
+
+    def test_squashfs_keeps_owners_devices_links_and_takes_the_init(self):
+        import shutil, subprocess, tempfile
+        tool = shutil.which('mksquashfs') or '/sbin/mksquashfs'
+        if not Path(tool).exists():
+            self.skipTest('no mksquashfs')
+        def dev(name, mode, major, minor):
+            e = bytearray(entry(name, mode=mode))
+            e[78:94] = f'{major:08x}{minor:08x}'.encode()
+            return bytes(e)
+        owned = bytearray(entry('var/www', mode=stat.S_IFDIR | 0o755))
+        owned[22:38] = f'{33:08x}{33:08x}'.encode()
+        link = lambda name, data: bytearray(entry(name, data, stat.S_IFREG | 0o755, links=2))
+        l1, l2 = link('lib/a.so', b''), link('opt/a.so', b'LIB')
+        l1[6:14] = l2[6:14] = b'00000042'
+        data = (entry('init', b'ram init', stat.S_IFREG | 0o755) + entry('dev', mode=stat.S_IFDIR | 0o755) +
+            dev('dev/console', stat.S_IFCHR | 0o620, 5, 1) + entry('var', mode=stat.S_IFDIR | 0o755) + bytes(owned) +
+            entry('lib', mode=stat.S_IFDIR | 0o755) + entry('opt', mode=stat.S_IFDIR | 0o755) + bytes(l1) + bytes(l2) +
+            entry('bin', mode=stat.S_IFDIR | 0o755) + entry('bin/sh', b'busybox', stat.S_IFLNK | 0o777) + entry('TRAILER!!!'))
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            (t / 'tmp').mkdir()
+            ram.squashfs(data, b'#!/bin/sh\nflash init\n', t / 'fs', t / 'tmp', tool)
+            ls = subprocess.run([tool.replace('mksquashfs', 'unsquashfs'), '-lln', str(t / 'fs')],
+                capture_output=True, text=True, check=True).stdout
+            subprocess.run([tool.replace('mksquashfs', 'unsquashfs'), '-q', '-d', str(t / 'x'), str(t / 'fs'), 'init', 'lib/a.so'],
+                capture_output=True, check=True)
+            self.assertEqual((t / 'x/init').read_bytes(), b'#!/bin/sh\nflash init\n')
+            self.assertEqual((t / 'x/lib/a.so').read_bytes(), b'LIB')
+        row = lambda n: next(l for l in ls.splitlines() if l.endswith('/' + n) or ('/' + n + ' -> ') in l)
+        self.assertRegex(row('dev/console'), r'^crw--w---- 0/0 +5, +1 ')
+        self.assertRegex(row('var/www'), r'^drwxr-xr-x 33/33 ')
+        self.assertRegex(row('init'), r'^-rwxr-xr-x 0/0 ')
+        self.assertIn('-> busybox', row('bin/sh'))
 
 
 if __name__ == '__main__':

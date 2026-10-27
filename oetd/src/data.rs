@@ -1,4 +1,4 @@
-// oet-data (/dev/mmcblk0p1, the stock data partition) holds oetd's device configuration in oetd/.
+// oet-data (the stock data partition, named `oet-data` by the kernel's blkdevparts) holds oetd's device configuration in oetd/.
 // It is mounted read-only at start; the ext4 superblock decides whether a later write may happen
 // (docs/spec/oetd-ui.md §1). Writes go through with_rw(), and only under oetd/.
 use std::{
@@ -9,7 +9,17 @@ use std::{
     sync::Mutex,
 };
 
-pub const DEV: &str = "/dev/mmcblk0p1";
+/// The block device named oet-data (`PARTNAME` in sysfs): mmcblk0p4 with the flash layout,
+/// mmcblk0p1 on images whose blkdevparts listed it alone.
+pub fn part() -> &'static str {
+    static P: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        let named = fs::read_dir("/sys/class/block").into_iter().flatten().flatten().find(|e| {
+            fs::read_to_string(e.path().join("uevent")).is_ok_and(|u| u.lines().any(|l| l == "PARTNAME=oet-data"))
+        });
+        named.and_then(|e| e.file_name().into_string().ok()).unwrap_or_else(|| "mmcblk0p1".into())
+    })
+}
 pub const MNT: &str = "/run/data";
 pub const DIR: &str = "/run/data/oetd";
 
@@ -46,7 +56,8 @@ fn mounted() -> bool {
 /// Mounts oet-data read-only at MNT: `ro` when the superblock is clean, else `ro,noload`
 /// (no journal replay) with writes blocked. Prints `OETD data …` either way.
 pub fn mount() {
-    let sb = File::open(DEV).and_then(|f| {
+    let dev = format!("/dev/{}", part());
+    let sb = File::open(&dev).and_then(|f| {
         let mut b = vec![0; 1024];
         f.read_exact_at(&mut b, 1024).map(|_| b)
     });
@@ -59,7 +70,7 @@ pub fn mount() {
     } else if sb.is_ok() {
         let opts = if verdict.is_ok() { "ro" } else { "ro,noload" };
         let _ = fs::create_dir_all(MNT);
-        let ok = Command::new("mount").args(["-t", "ext4", "-o", opts, DEV, MNT]).status().is_ok_and(|s| s.success());
+        let ok = Command::new("mount").args(["-t", "ext4", "-o", opts, &dev, MNT]).status().is_ok_and(|s| s.success());
         println!("OETD data mount {opts} {}", if ok { "ok" } else { "failed" });
         if !ok {
             *BLOCKED.lock().unwrap() = Some(Some("mount failed".into()));
@@ -75,7 +86,7 @@ pub fn mount() {
 /// Everything under oetd/ together, the AREAS apart; a write that would go past it is refused.
 const CAP: u64 = 8 << 20;
 /// Subdirectories with their own cap: service binaries (go2rtc is about 5 MB) and installed apps.
-const AREAS: [(&str, u64); 3] = [("services/", 64 << 20), ("apps/", 64 << 20), ("ota/", 16 << 20)];
+const AREAS: [(&str, u64); 2] = [("services/", 64 << 20), ("apps/", 64 << 20)];
 static WRITE: Mutex<()> = Mutex::new(());
 
 fn remount(mode: &str) -> bool {

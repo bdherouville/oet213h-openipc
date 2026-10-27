@@ -22,9 +22,21 @@ import import_platform as files
 
 ROOT = files.ROOT
 REFERENCE_SHA = '1e224a7e80a1b8b5cdfd88b13f1a314a067fbcf1f408bad719fd29565f731d8a'
-DTB_SHA = 'b1283f85e1280dd7e130e6caaad024478f6c7999e22fdbb467123df487959171'
+DTB_SHA = '383806b1ce078587551a41a7134f37c3d56d2aa3a7882990f0807321c5c15271'
 INIT = Path(__file__).with_name('ram-admission-init.sh')
 EPOCH = 1789124434
+# The eMMC boot (docs/spec/oetd-flash.md): OpenIPC's own /init and sysupgrade, unchanged, over the
+# block2mtd `kernel`/`rootfs`/`rootfs_data`; the platform start is shared with the RAM /init.
+SOC = 'hi3516cv500'
+OET_START = Path(__file__).with_name('oet-start.sh')
+INITTAB = Path(__file__).with_name('flash-inittab')
+OPENIPC_INIT = ROOT / 'general/overlay/init'
+SYSUPGRADE = ROOT / 'general/overlay/usr/sbin/sysupgrade'
+# sysupgrade's identity: SoC from the hostname, device profile and version from os-release.
+HOSTNAME = b'openipc-' + SOC.encode() + b'\n'
+OS_RELEASE = (b'NAME="OpenIPC"\nID=openipc\nVERSION_ID=@RELEASE@\nGITHUB_VERSION="@RELEASE@"\n'
+    b'BUILD_PLATFORM=' + SOC.encode() + b'_platform_oet213h\nBUILD_OPTION=platform\nBUILD_ID=@RELEASE@\n'
+    b'PRETTY_NAME="OpenIPC OET-213H platform @RELEASE@"\n')
 
 
 def records(data):
@@ -77,15 +89,20 @@ def member(name, content, mode):
 REMOVED = ('usr/bin/oet-web',)
 
 
-def rewrite(data, init, added=None, removed=()):
-    """Replace init/release; append `added` ({name: (content, mode)}) as new regular files;
+def rewrite(data, init, added=None, removed=(), changed=None):
+    """Replace init/release and the existing 0644 files in `changed` ({name: content}, `@RELEASE@`
+    becomes the release); append `added` ({name: (content, mode)}) as new regular files, or
+    directories when content is None;
     drop the regular files named in `removed`."""
-    added = added or {}
+    added, changed_in = added or {}, changed or {}
     rows, trailer = records(data)
-    extra = b''.join(name.encode() + b'\0' + content for name, (content, _) in sorted(added.items()))
+    extra = b''.join(name.encode() + b'\0' + (content if content is not None else b'/')
+        for name, (content, _) in sorted(added.items()))
     extra += b''.join(b'-' + name.encode() + b'\0' for name in sorted(removed))
+    extra += b''.join(b'=' + name.encode() + b'\0' + content for name, content in sorted(changed_in.items()))
     release = hashlib.sha256(b'OET-OS-RAM-ADMISSION-v1\0' + data + init + extra).hexdigest()[:20]
-    changes = {'init': init, 'etc/oet-release': (release + '\n').encode()}
+    changes = {'init': init, 'etc/oet-release': (release + '\n').encode(),
+        **{n: c.replace(b'@RELEASE@', release.encode()) for n, c in changed_in.items()}}
     result, changed, dropped = bytearray(), [], []
     for name, raw, pos, size, mode, links in rows:
         if name in removed:
@@ -107,7 +124,8 @@ def rewrite(data, init, added=None, removed=()):
     if set(changed) != set(changes) or set(dropped) != set(removed):
         raise ValueError('Missing delta members')
     for name, (content, mode) in sorted(added.items()):
-        result.extend(member(name, content, stat.S_IFREG | mode))
+        # content None: a directory
+        result.extend(member(name, content or b'', (stat.S_IFREG if content is not None else stat.S_IFDIR) | mode))
     result.extend(trailer)
     after, tail = records(bytes(result))
     if tail != trailer or [r[0] for r in rows if r[0] not in removed] + sorted(added) != [r[0] for r in after]:
@@ -117,13 +135,66 @@ def rewrite(data, init, added=None, removed=()):
     return bytes(result), release, len(rows)
 
 
-def uimage(payload, name):
+def uimage(payload, name, stamp=EPOCH):
     # Stock U-Boot refuses more: "Image too large: increase CONFIG_SYS_BOOTM_LEN" at 16809128 bytes (2026-10-25).
     if len(payload) + 64 > 16 << 20 or len(name.encode('ascii')) > 32:
         raise ValueError('Image extent/name refused')
-    h = struct.pack('>7I4B32s', 0x27051956, 0, EPOCH, len(payload),
+    h = struct.pack('>7I4B32s', 0x27051956, 0, stamp, len(payload),
                     0x80008000, 0x80008000, zlib.crc32(payload), 5, 2, 2, 0, name.encode())
     return h[:4] + struct.pack('>I', zlib.crc32(h)) + h[8:] + payload
+
+
+def flash_kernel(payload, version):
+    """The eMMC `kernel` image: sysupgrade reads the SoC as the third `-` field of the name and
+    rewrites the kernel only when the header time differs, so the time follows the payload."""
+    stamp = EPOCH + int(hashlib.sha256(payload).hexdigest()[:5], 16)
+    return uimage(payload, f'Linux-{version}-{SOC}', stamp)
+
+
+def squashfs(data, init, out, tmp, mksquashfs='mksquashfs'):
+    """The cpio `data` as a squashfs at `out`, with `init` as /init. Owners and device nodes, which a
+    user cannot create, go through a mksquashfs pseudo file."""
+    rows, _ = records(data)
+    root, pseudo, dirs, links = tmp / 'rootfs', [], [], {}
+    root.mkdir()
+    for name, raw, pos, size, mode, nlink in rows:
+        if name == '.':
+            continue
+        h = raw[:110]
+        uid, gid, perm = int(h[22:30], 16), int(h[30:38], 16), stat.S_IMODE(mode)
+        path, content = root / name, (init if name == 'init' else raw[pos:pos + size])
+        if stat.S_ISDIR(mode):
+            path.mkdir()
+            dirs.append((path, perm))
+        elif stat.S_ISLNK(mode):
+            os.symlink(content.decode(), path)
+        elif stat.S_ISREG(mode):
+            # newc hard links: every name but the last has no data.
+            links.setdefault(h[6:14], []).append(path) if nlink > 1 else None
+            if size or nlink == 1:
+                path.write_bytes(content)
+                os.chmod(path, perm)
+        elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode):
+            kind = 'c' if stat.S_ISCHR(mode) else 'b'
+            pseudo.append(f'{name} {kind} {perm:o} {uid} {gid} {int(h[78:86], 16)} {int(h[86:94], 16)}')
+            continue
+        else:
+            raise ValueError('Unsupported member type: ' + name)
+        pseudo.append(f'{name} m {perm:o} {uid} {gid}')  # the owners of the cpio, not the builder's
+    for group in links.values():
+        src = next(p for p in group if p.exists())
+        for p in group:
+            if p != src:
+                os.link(src, p)
+    for path, perm in reversed(dirs):
+        os.chmod(path, perm)
+    (tmp / 'pseudo').write_text(''.join(line + '\n' for line in pseudo))
+    subprocess.run([mksquashfs, str(root), str(out), '-noappend', '-comp', 'xz', '-root-uid', '0', '-root-gid', '0', '-no-xattrs',
+        '-mkfs-time', str(EPOCH), '-all-time', str(EPOCH), '-pf', str(tmp / 'pseudo'), '-quiet', '-no-progress'],
+        check=True, timeout=600, stdout=subprocess.DEVNULL)
+    for path, _ in dirs:
+        os.chmod(path, 0o700)
+    shutil.rmtree(root)
 
 
 def build(reference, output, execute=False, platform=None):
@@ -144,11 +215,15 @@ def build(reference, output, execute=False, platform=None):
     if config.splitlines().count('CONFIG_INITRAMFS_SOURCE=""') != 1:
         raise ValueError('Unexpected platform initramfs config')
     oetd = files.regular(platform / 'output/target/usr/sbin/oetd')
-    data, release, count = rewrite(reference.read_bytes(), INIT.read_bytes(),
-                                   {'usr/sbin/oetd': (oetd.read_bytes(), 0o755)}, REMOVED)
+    added = {'usr/sbin/oetd': (oetd.read_bytes(), 0o755), 'usr/sbin/oet-start': (OET_START.read_bytes(), 0o755),
+        'usr/sbin/sysupgrade': (SYSUPGRADE.read_bytes(), 0o755), 'etc/inittab': (INITTAB.read_bytes(), 0o644),
+        'overlay': (None, 0o755), 'rom': (None, 0o755)}  # OpenIPC's /init: the overlay, and the old root after pivot_root
+    data, release, count = rewrite(reference.read_bytes(), INIT.read_bytes(), added, REMOVED,
+                                   {'etc/hostname': HOSTNAME, 'usr/lib/os-release': OS_RELEASE})
     report = {'status': 'offline_plan_no_device', 'reference_sha256': REFERENCE_SHA,
         'dtb_sha256': DTB_SHA, 'release': release, 'preserved_entries': count,
-        'changed_payloads': ['init', 'etc/oet-release', 'usr/sbin/oetd'], 'removed_payloads': list(REMOVED),
+        'changed_payloads': ['init', 'etc/oet-release', 'etc/hostname', 'usr/lib/os-release', *sorted(added)],
+        'removed_payloads': list(REMOVED),
         'device_accessed': False,
         'applications_activated': False, 'storage_automount': False,
         'source_closure_complete': False, 'boot_qualified': False,
@@ -163,7 +238,8 @@ def build(reference, output, execute=False, platform=None):
     try:
         shutil.copyfile(reference, output / 'reference.cpio')
         (output / 'images/rootfs.cpio').write_bytes(data)
-        subprocess.run(['/bin/sh', '-n', str(INIT)], check=True, timeout=10)
+        for script in (INIT, OET_START, OPENIPC_INIT, SYSUPGRADE):
+            subprocess.run(['/bin/sh', '-n', str(script)], check=True, timeout=10)
         kernel = output / 'linux'
         shutil.copytree(source, kernel, symlinks=True)
         (kernel / '.config').write_text(config.replace('CONFIG_INITRAMFS_SOURCE=""',
@@ -206,12 +282,23 @@ def build(reference, output, execute=False, platform=None):
         payload = (kernel / 'arch/arm/boot/zImage').read_bytes() + (kernel / dtb).read_bytes()
         image = uimage(payload, 'OET-OS-RAM:' + release)
         (output / 'images/uImage').write_bytes(image)
+        # The eMMC images, for sysupgrade: the platform kernel without initramfs, and the same rootfs
+        # as a squashfs with OpenIPC's /init.
+        version = files.regular(source / 'include/config/kernel.release').read_text().strip()
+        flash = flash_kernel((source / 'arch/arm/boot/zImage').read_bytes() + (source / dtb).read_bytes(), version)
+        (output / f'images/uImage.{SOC}').write_bytes(flash)
+        rootfs = output / f'images/rootfs.squashfs.{SOC}'
+        squashfs(data, OPENIPC_INIT.read_bytes(), rootfs, output / 'tmp', shutil.which('mksquashfs') or '/sbin/mksquashfs')
+        if rootfs.stat().st_size > 304 << 20:
+            raise ValueError('rootfs over the 304 MiB rootfs partition')
         if files.regular(source / '.config').read_text() != config:
             raise ValueError('Original kernel config changed')
         files.checked(reference, REFERENCE_SHA)
         report.update(status='admission_ram_built_not_boot_qualified',
             image_sha256=hashlib.sha256(image).hexdigest(), image_bytes=len(image),
-            rootfs_sha256=hashlib.sha256(data).hexdigest(), command=argv)
+            rootfs_sha256=hashlib.sha256(data).hexdigest(), command=argv,
+            flash_kernel_sha256=hashlib.sha256(flash).hexdigest(), flash_kernel_bytes=len(flash),
+            flash_rootfs_sha256=files.digest(rootfs), flash_rootfs_bytes=rootfs.stat().st_size)
     except BaseException as error:
         report.update(status='failed_not_for_boot', error=str(error))
         raise

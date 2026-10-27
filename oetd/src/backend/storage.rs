@@ -4,7 +4,6 @@ use crate::{api::esc, data, state::State};
 use std::{path::Path, sync::Arc};
 
 pub const ID: &str = "storage";
-const PART: &str = "mmcblk0p1";
 
 /// Size in bytes of `part` from /proc/partitions text (1 KiB blocks).
 pub fn size(partitions: &str, part: &str) -> Option<u64> {
@@ -17,10 +16,11 @@ pub fn size(partitions: &str, part: &str) -> Option<u64> {
 pub fn spawn(st: &Arc<State>) {
     let st = st.clone();
     every(10.0, move || {
-        let bytes = size(&read("/proc/partitions").unwrap_or_default(), PART);
+        let part = data::part();
+        let bytes = size(&read("/proc/partitions").unwrap_or_default(), part);
         // The mount options of oet-data: `ro`, `rw` (during a write) or absent.
         let mode = read("/proc/mounts").and_then(|m| {
-            m.lines().find(|l| l.starts_with(&format!("/dev/{PART} "))).and_then(|l| l.split(' ').nth(3)?.split(',').next().map(String::from))
+            m.lines().find(|l| l.starts_with(&format!("/dev/{part} "))).and_then(|l| l.split(' ').nth(3)?.split(',').next().map(String::from))
         });
         let oetd_dir = Path::new(data::DIR).is_dir();
         let reason = data::blocked();

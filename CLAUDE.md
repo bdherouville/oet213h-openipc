@@ -35,6 +35,10 @@ New work here is maintenance, or a generic L2 API requested by an app.
   H.264 on the socket (`stream pcm|h264`, client `oetd stream`); go2rtc verified. `docs/spec/oetd-services.md`.
 - Apps (2026-10-26): installed on oet-data, supervised, own the screen, web app at `/apps/<name>/`
   (`app …`, `docs/spec/oetd-apps.md`).
+- Flash layout (2026-10-27): the eMMC regions are MTD `kernel`/`rootfs`/`rootfs_data` (block2mtd), installed
+  and updated with OpenIPC's unchanged `sysupgrade -z --kernel=… --rootfs=…` (`docs/spec/oetd-flash.md`).
+  The build also emits `uImage.hi3516cv500` and `rootfs.squashfs.hi3516cv500`; the RAM image stays the dev boot.
+  oet-data is `mmcblk0p4` now. sysupgrade, flashcp and flash_eraseall are flash writes: ask each time.
 - MCP server (2026-10-26): `oetd mcp` on `:8080/mcp`, off until `mcp token` on the console; every tool is one
   socket request (`docs/spec/oetd-mcp.md`). It embeds `oetd-ui.md` and `oetd-apps.md`, so those two specs
   are pinned build inputs: refresh their sha256 in the lock when you edit them.

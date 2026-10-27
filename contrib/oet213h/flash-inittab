@@ -1,0 +1,7 @@
+# /etc/inittab of the eMMC rootfs (docs/spec/oetd-flash.md). OpenIPC's /init has mounted /proc, put the
+# jffs2 rootfs_data overlay over the squashfs and moved /dev; the platform start is shared with the RAM boot.
+::sysinit:/bin/hostname -F /etc/hostname
+::sysinit:/usr/sbin/oet-start
+::respawn:/bin/busybox setsid /bin/busybox cttyhack /bin/sh
+::shutdown:/bin/umount -a -r
+::restart:/sbin/init
