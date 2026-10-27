@@ -84,6 +84,7 @@ class Admission(unittest.TestCase):
         positions = [text.index(s) for s in ('echo OET_OS_RAM_ADMISSION_ONLY', '\n/usr/sbin/oet-start\n', 'cttyhack /bin/sh')]
         self.assertEqual(positions, sorted(positions))
         self.assertIn('::sysinit:/usr/sbin/oet-start', ram.INITTAB.read_text())
+        self.assertNotIn('setsid', ''.join(l for l in ram.INITTAB.read_text().splitlines(True) if not l.startswith('#')))
 
     def test_init_starts_network_and_media_but_no_storage_write_or_application(self):
         text = ram.OET_START.read_text()
@@ -102,6 +103,7 @@ class Admission(unittest.TestCase):
         positions = [text.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
         self.assertIn('on tmpfs /run', text)
+        self.assertLess(text.index('on proc /proc'), text.index('on sysfs /sys'))
 
     def test_changed_members_take_the_release(self):
         data = (entry('init', b'old', stat.S_IFREG | 0o755) + entry('etc/oet-release', b'r') +
@@ -112,6 +114,11 @@ class Admission(unittest.TestCase):
         self.assertNotEqual(release, ram.rewrite(data, b'new', changed={'etc/hostname': b'other'})[1])
         with self.assertRaises(ValueError):  # only existing members change
             ram.rewrite(data, b'new', changed={'etc/absent': b'x'})
+
+    def test_the_ram_image_has_its_own_version(self):
+        self.assertIn(b'GITHUB_VERSION="@RELEASE@-ram"', ram.OS_RELEASE_RAM)
+        self.assertIn(b'GITHUB_VERSION="@RELEASE@"', ram.OS_RELEASE)
+        self.assertEqual(ram.OS_RELEASE_RAM.count(b'-ram'), 1)
 
     def test_flash_kernel_names_the_soc_and_dates_by_payload(self):
         a, b = ram.flash_kernel(b'kernel one', '4.9.37'), ram.flash_kernel(b'kernel two', '4.9.37')
@@ -140,7 +147,7 @@ class Admission(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             t = Path(t)
             (t / 'tmp').mkdir()
-            ram.squashfs(data, b'#!/bin/sh\nflash init\n', t / 'fs', t / 'tmp', tool)
+            ram.squashfs(data, {'init': b'#!/bin/sh\nflash init\n'}, t / 'fs', t / 'tmp', tool)
             ls = subprocess.run([tool.replace('mksquashfs', 'unsquashfs'), '-lln', str(t / 'fs')],
                 capture_output=True, text=True, check=True).stdout
             subprocess.run([tool.replace('mksquashfs', 'unsquashfs'), '-q', '-d', str(t / 'x'), str(t / 'fs'), 'init', 'lib/a.so'],

@@ -37,6 +37,9 @@ HOSTNAME = b'openipc-' + SOC.encode() + b'\n'
 OS_RELEASE = (b'NAME="OpenIPC"\nID=openipc\nVERSION_ID=@RELEASE@\nGITHUB_VERSION="@RELEASE@"\n'
     b'BUILD_PLATFORM=' + SOC.encode() + b'_platform_oet213h\nBUILD_OPTION=platform\nBUILD_ID=@RELEASE@\n'
     b'PRETTY_NAME="OpenIPC OET-213H platform @RELEASE@"\n')
+# The RAM image is not the eMMC system: its own version, so a sysupgrade run from a RAM boot never
+# finds the rootfs image "Same version" and skips it (it did on the first install, 2026-10-27).
+OS_RELEASE_RAM = OS_RELEASE.replace(b'"@RELEASE@"', b'"@RELEASE@-ram"')
 
 
 def records(data):
@@ -151,9 +154,9 @@ def flash_kernel(payload, version):
     return uimage(payload, f'Linux-{version}-{SOC}', stamp)
 
 
-def squashfs(data, init, out, tmp, mksquashfs='mksquashfs'):
-    """The cpio `data` as a squashfs at `out`, with `init` as /init. Owners and device nodes, which a
-    user cannot create, go through a mksquashfs pseudo file."""
+def squashfs(data, files, out, tmp, mksquashfs='mksquashfs'):
+    """The cpio `data` as a squashfs at `out`, with the regular members in `files` ({name: content})
+    replaced. Owners and device nodes, which a user cannot create, go through a mksquashfs pseudo file."""
     rows, _ = records(data)
     root, pseudo, dirs, links = tmp / 'rootfs', [], [], {}
     root.mkdir()
@@ -162,7 +165,7 @@ def squashfs(data, init, out, tmp, mksquashfs='mksquashfs'):
             continue
         h = raw[:110]
         uid, gid, perm = int(h[22:30], 16), int(h[30:38], 16), stat.S_IMODE(mode)
-        path, content = root / name, (init if name == 'init' else raw[pos:pos + size])
+        path, content = root / name, files.get(name, raw[pos:pos + size])
         if stat.S_ISDIR(mode):
             path.mkdir()
             dirs.append((path, perm))
@@ -219,7 +222,7 @@ def build(reference, output, execute=False, platform=None):
         'usr/sbin/sysupgrade': (SYSUPGRADE.read_bytes(), 0o755), 'etc/inittab': (INITTAB.read_bytes(), 0o644),
         'overlay': (None, 0o755), 'rom': (None, 0o755)}  # OpenIPC's /init: the overlay, and the old root after pivot_root
     data, release, count = rewrite(reference.read_bytes(), INIT.read_bytes(), added, REMOVED,
-                                   {'etc/hostname': HOSTNAME, 'usr/lib/os-release': OS_RELEASE})
+                                   {'etc/hostname': HOSTNAME, 'usr/lib/os-release': OS_RELEASE_RAM})
     report = {'status': 'offline_plan_no_device', 'reference_sha256': REFERENCE_SHA,
         'dtb_sha256': DTB_SHA, 'release': release, 'preserved_entries': count,
         'changed_payloads': ['init', 'etc/oet-release', 'etc/hostname', 'usr/lib/os-release', *sorted(added)],
@@ -288,7 +291,8 @@ def build(reference, output, execute=False, platform=None):
         flash = flash_kernel((source / 'arch/arm/boot/zImage').read_bytes() + (source / dtb).read_bytes(), version)
         (output / f'images/uImage.{SOC}').write_bytes(flash)
         rootfs = output / f'images/rootfs.squashfs.{SOC}'
-        squashfs(data, OPENIPC_INIT.read_bytes(), rootfs, output / 'tmp', shutil.which('mksquashfs') or '/sbin/mksquashfs')
+        flash_files = {'init': OPENIPC_INIT.read_bytes(), 'usr/lib/os-release': OS_RELEASE.replace(b'@RELEASE@', release.encode())}
+        squashfs(data, flash_files, rootfs, output / 'tmp', shutil.which('mksquashfs') or '/sbin/mksquashfs')
         if rootfs.stat().st_size > 304 << 20:
             raise ValueError('rootfs over the 304 MiB rootfs partition')
         if files.regular(source / '.config').read_text() != config:

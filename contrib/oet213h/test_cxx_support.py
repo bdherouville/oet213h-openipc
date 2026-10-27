@@ -316,7 +316,9 @@ class CxxSupport(unittest.TestCase):
                 deadline = time.monotonic() + 5
                 while True:
                     try: state = stat_path.read_text().split(') ', 1)[1].split()[0]
-                    except FileNotFoundError: break
+                    except (FileNotFoundError, ProcessLookupError):  # gone, or reaped while read
+                        state = 'X'
+                        break
                     if state in ('Z', 'X', 'x') or time.monotonic() > deadline: break
                     time.sleep(0.02)
                 if stat_path.exists(): self.assertIn(state, ('Z', 'X', 'x'))

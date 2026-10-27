@@ -7,6 +7,7 @@
   oet reboot                                  reboot, does not wait
   oet fetch NAME DEST                         board pulls NAME from the TFTP root (no sshd in the RAM image)
   oet boot FILE                               RAM-boot FILE from the TFTP server (reboots into U-Boot if needed)
+  oet boot --wait SECS FILE                   same, after a manual power cycle (no shell: a kernel panic)
 
 Settings: OET_SERIAL, OET_BAUD, OET_HOST_OPENIPC, OET_SSH_USER, OET_TFTP_SERVER, OET_CONSOLE_PASSWORD
 (stock firmware console login; see CLAUDE.local.md).
@@ -74,15 +75,28 @@ def uboot(port, cmd, timeout=15):
     return read_until(port, UBOOT, timeout).decode(errors="replace").replace("\r", "")
 
 
-def boot(port, filename, timeout=120):
-    """RAM-boot only: tftpboot + bootm. Never touches the U-Boot environment or flash."""
+def boot(port, filename, timeout=120, wait=0):
+    """RAM-boot only: tftpboot + bootm. Never touches the U-Boot environment or flash.
+    `wait` > 0: no shell to reboot from (a kernel panic): wait that long for the user's power cycle."""
     port.reset_input_buffer()
     port.write(b"\x03")
     try:
         at_uboot = read_until(port, PROMPT, 3).endswith(b"uboot # ")
     except TimeoutError:
         at_uboot = False
-    if not at_uboot:
+    if not at_uboot and wait:
+        print(f"oet: power-cycle the board; waiting {wait:.0f} s for U-Boot's autoboot", file=sys.stderr)
+        # Ctrl-C every half second: a panicked kernel ignores it, U-Boot's countdown stops on it.
+        buf, end, poke = b"", time.monotonic() + wait, 0.0
+        while not UBOOT.search(buf):
+            now = time.monotonic()
+            if now > end:
+                raise TimeoutError("no U-Boot prompt; power-cycle the board")
+            if now > poke:
+                port.write(b"\x03")
+                poke = now + 0.5
+            buf += port.read(port.in_waiting or 1)
+    elif not at_uboot:
         stock = linux_prompt(port).endswith(b">")  # logs in on the stock console
         # Ctrl-C stops the autoboot countdown; an Enter could repeat a stale command.
         # PID 1 is a plain script in the RAM image, so only -f reboots; the stock CLI rejects -f.
@@ -144,7 +158,10 @@ def main(argv=None):
     s.add_argument("file")
     s.add_argument("dest")
     sub.add_parser("reboot")
-    sub.add_parser("boot").add_argument("file", help="file name inside the TFTP root")
+    b = sub.add_parser("boot")
+    b.add_argument("file", help="file name inside the TFTP root")
+    b.add_argument("--wait", type=float, default=0, metavar="SECS",
+                   help="the board has no shell (kernel panic): wait for a manual power cycle")
     fe = sub.add_parser("fetch")
     fe.add_argument("name", help="file name inside the TFTP root")
     fe.add_argument("dest")
@@ -173,7 +190,7 @@ def main(argv=None):
             print(out)
             return rc
         if a.action == "boot":
-            boot(port, a.file)
+            boot(port, a.file, wait=a.wait)
             return 0
         if a.action == "reboot":
             linux_prompt(port)

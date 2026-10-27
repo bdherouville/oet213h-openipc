@@ -5,6 +5,7 @@ import os
 import pty
 import re
 import threading
+import time
 from pathlib import Path
 
 import serial
@@ -105,6 +106,19 @@ master, slave = pty.openpty()
 threading.Thread(target=fake_uboot, args=(master,), daemon=True).start()
 with serial.Serial(os.ttyname(slave), 115200, timeout=0.2) as port:
     oet.boot(port, "x.uImage", timeout=5)
+
+# A panicked board: Ctrl-C does nothing until the user's power cycle reaches U-Boot's countdown.
+def fake_panic(fd):
+    os.read(fd, 1)  # the first Ctrl-C, lost in the panic
+    time.sleep(0.5)
+    os.write(fd, b"U-Boot 2016.11\r\nHit any key to stop autoboot: 30 ")
+    fake_uboot(fd)
+
+
+master, slave = pty.openpty()
+threading.Thread(target=fake_panic, args=(master,), daemon=True).start()
+with serial.Serial(os.ttyname(slave), 115200, timeout=0.2) as port:
+    oet.boot(port, "x.uImage", timeout=5, wait=10)
 
 for cmd in ["sf erase 0 100000", "mmc write 82000000 0 10", "dd if=x of=/dev/mmcblk0p3", "sysupgrade -n",
             "fw_setenv bootargs x", "saveenv"]:

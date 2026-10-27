@@ -5,6 +5,8 @@
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 umask 077
 on() { mountpoint -q "$2" || mount -t "$1" -o "$3" "$1" "$2"; }
+# OpenIPC's /init unmounts /proc before it hands over to /sbin/init (its inittab mounts it again).
+on proc /proc nosuid,nodev,noexec
 on sysfs /sys nosuid,nodev,noexec
 on tmpfs /tmp nosuid,nodev,noexec
 mkdir -p /dev/pts

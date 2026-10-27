@@ -1,6 +1,6 @@
 # Flash layout and sysupgrade
 
-Layer L1. Status: **implemented, RAM boot verified; first eMMC install pending the user's OK**, 2026-10-27.
+Layer L1. Status: **implemented, installed and verified on the board** (eMMC boot, settings, update from the eMMC system), 2026-10-27.
 
 The platform installs on the eMMC with OpenIPC's own tools, unchanged: `sysupgrade` (from
 `general/overlay/usr/sbin/sysupgrade`) and OpenIPC's `/init` (`general/overlay/init`). Both only know
@@ -33,6 +33,16 @@ The details of the 4.9 kernel:
 - When built in, the parameter is `block2mtd.block2mtd=`.
 - The erase size is written `64KiB`; the 4.9 parser refuses `64K`.
 
+**Write fence.** The patched `himci` driver (`kernel.patch`) accepts only single-block CMD17/CMD24 and
+EXT_CSD reads, and CMD24 only inside an allowed window:
+- `kernel` (sectors 34816–67583, while `oet_kernel_ota`);
+- `rootfs` plus `rootfs_data` (238592–893951);
+- data (1483776 to the end).
+
+Anything else is refused with `-EINVAL`, and a sticky `oet_fault` then fails every later eMMC request,
+reads included, until reboot: `mmcblk0: error -22 sending status command`, `lost async page write`.
+U-Boot, its env, `kernel_bak` … `update` and the rest of the old `cache` stay outside the window.
+
 `block2mtd` holds p1–p3 exclusively: use `/dev/mtdN` and `/dev/mtdblockN`, not the mmcblk partitions.
 oetd finds oet-data by `PARTNAME=oet-data`.
 
@@ -61,8 +71,11 @@ eMMC boot sequence:
 1. U-Boot loads `kernel`.
 2. The squashfs is mounted, and OpenIPC's `/init` puts the jffs2 `rootfs_data` overlay over it (it
    formats `rootfs_data` the first time) and pivots.
-3. busybox init runs `/etc/inittab`: `oet-start` (tmpfs `/run`, network, media, oetd), then a console
-   shell.
+3. OpenIPC's `/init` unmounts `/proc` before it hands over. busybox init runs `/etc/inittab`:
+   - `oet-start` mounts `/proc` again, then tmpfs `/run`, network, media, oetd;
+   - then a console shell, started through `cttyhack` without `setsid`. busybox init already makes each
+     child a session leader, so a `setsid` there forks and exits; init then respawns it without end, and
+     the shells use up the memory in about an hour.
 
 ## 3. Install and update
 
@@ -78,6 +91,8 @@ sysupgrade -z --kernel=/tmp/uImage.hi3516cv500 --rootfs=/tmp/rootfs.squashfs.hi3
 - `-n` also erases `rootfs_data`, clearing the /etc settings.
 - Later updates run the same command on the eMMC-booted system. sysupgrade moves itself to RAM before
   it rewrites the live rootfs, then reboots.
+- The RAM image says `GITHUB_VERSION="<release>-ram"`, so sysupgrade never finds a rootfs image
+  "Same version" as the RAM system and skips it. That happened on the first install.
 - Every sysupgrade / flashcp / flash_eraseall is a flash write: the guard asks each time.
 
 **Recovery:** Ctrl-C at autoboot and `tools/oet boot <RAM uImage>` (TFTP). U-Boot is never written.
@@ -108,3 +123,60 @@ OETD storage {"mounted":true,"size_bytes":3199729664,"oetd_dir":true,"writable":
 
 Files staged in `/tmp` match the host: `uImage.hi3516cv500` `5644beb9…` (2,201,040 B),
 `rootfs.squashfs.hi3516cv500` `6e649e06…` (11,137,024 B).
+
+### Install and updates (2026-10-27)
+
+1. **First install (image `1793087256`).** The rootfs was skipped: "Same version, nothing to update",
+   because the RAM system had the same release. The kernel was written. Booting from the eMMC:
+   `No filesystem could mount root, tried: squashfs` → panic. The RAM version is now `-ram`.
+2. **Second install.** `flashcp` erased, wrote and verified 10,876 KB, but the data never reached the
+   eMMC. The verify had read the kernel's cache.
+   - A test write, approved by the user, gave `lost async page write`, `cache flush error -22` and
+     `tried to reset card, got error -22`, then every read failed.
+   - EXT_CSD showed no eMMC write protection (`USER_WP=0x00`, `BOOT_WP=0x00`; CSD PERM/TMP WP 0).
+   - The cause was the himci write fence (§1), whose window did not cover `rootfs` or `rootfs_data`.
+     The window was widened.
+3. **Install of image `1793110505`, from a RAM boot:**
+   ```text
+   Kernel updated to 04:53:29 2026-09-16
+   RootFS updated to a369ece58e250dbd140c
+   VFS: Mounted root (squashfs filesystem) readonly on device 31:1.
+   jffs2: ... Cowardly refusing to erase blocks on filesystem with no valid JFFS2 nodes
+   mount: mounting /dev/mtdblock2 on /overlay failed: Input/output error
+   Formatting flash...                          # OpenIPC /init, first boot: rootfs_data held old cache data
+   OET_NET mac=48:ea:63:f9:40:f2
+   ```
+   Two problems on this boot:
+   - `/proc` was missing (`cat: can't open '/proc/sys/kernel/random/boot_id'`, storage `mounted:false`);
+   - the console shell respawned without end (the `setsid`). After about an hour the board froze: it
+     still answered ping, but SSH, the console and the screen did not respond.
+
+   Both are fixed (§2).
+4. **Image `1793119050`, installed from a RAM boot:** `RootFS updated to 506b016c23f944067d75`, then
+   from the eMMC boot:
+   ```text
+   /dev/root on /rom type squashfs (ro,relatime)
+   /dev/mtdblock2 on /overlay type jffs2 (rw,relatime)
+   overlay on / type overlay (rw,relatime,lowerdir=/,upperdir=/overlay/root,workdir=/overlay/work)
+   proc on /proc type proc (rw,nosuid,nodev,noexec,relatime)
+   tmpfs on /run type tmpfs (rw,nosuid,nodev,relatime,mode=755)
+   /dev/mmcblk0p4 on /run/data type ext4 (ro,relatime,data=ordered)
+   OET_MEDIA ok · OETD ssh {"running":true} · editor running · OETD storage {"mounted":true,"size_bytes":3199729664,...}
+   one /bin/sh; tools/oet run works on the console; Mem free 233 MB
+   ```
+   `/etc/oet-persist-test`, written on the earlier eMMC boot (`Tue Oct 27 15:27:45 UTC 2026`), was still
+   there: the settings survive a reboot and a rootfs update.
+5. **Update from the eMMC system** (`sysupgrade -z --force_ver …`, same image):
+   ```text
+   Moving the flash phase into RAM
+   RAM left to flash from: 232440 KB
+   Flashing from RAM (pid 3187)
+   Kernel updated to 04:53:29 2026-09-16
+   RootFS updated to 506b016c23f944067d75
+   Unconditional reboot
+   VFS: Mounted root (squashfs filesystem) readonly on device 31:1.
+   OET_MEDIA ok · OETD ssh running · storage mounted
+   ```
+   The `/etc` marker was still there after it. (From a RAM boot, sysupgrade says "Could not move into RAM;
+   flashing in place instead": the initramfs cannot pivot_root. That is harmless there, since the eMMC
+   rootfs is not in use.)
