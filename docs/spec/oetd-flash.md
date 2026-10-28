@@ -189,3 +189,19 @@ Files staged in `/tmp` match the host: `uImage.hi3516cv500` `5644beb9…` (2,201
    `/proc/mounts` has `/dev/mtdblock2 /overlay jffs2` and `overlay /`; `GITHUB_VERSION="9634c105185542174dfc"`
    (no `-ram`); `panic=10` in `/proc/cmdline`; `/usr/sbin/oet-start` has the `[ $? -eq 134 ]` loop; oetd is its own
    process group leader; `describe` answers; :80 and :22 listen. oet-data stayed `ro` at `/run/data`.
+7. **Update 2026-10-28, from the eMMC system** (build of 29d2ba1b: `/usr/bin/nc` linked to oetd), files pushed
+   over SSH into `/tmp` and checked (`uImage.hi3516cv500` `bb739b6a…` unchanged, `rootfs.squashfs.hi3516cv500`
+   `7fc6ecee…`, 8,585,216 B), `sysupgrade -z … >/dev/console 2>&1 &` with `tools/oet log` capturing:
+   ```text
+   Moving the flash phase into RAM
+   RAM left to flash from: 233676 KB
+   Flashing from RAM (pid 8293)
+   Kernel
+   Same version, nothing to update
+   RootFS
+   RootFS updated to 8024001712a09cbd38a5
+   Unconditional reboot
+   reboot: Restarting system
+   ```
+   After the reboot: `overlay /` on `/dev/mtdblock2`, `head -c 8585216 /dev/mtdblock1` hashes `7fc6ecee…`,
+   `/usr/sbin/oet-start` links `/usr/bin/nc`, `describe` answers, `panic=10` in the command line.
