@@ -101,7 +101,7 @@
     "docs/spec/oetd-apps.md": "924322cce50e4536ef905d6cda6587e1c1e968c8afe7d732590dfe121d3c7e67",
     "docs/spec/oetd-ui.md": "b0787c052673350beed986df15a1c3a3068f9d13f2cb88fbedef41ef4a8aa1b0",
     "oetd/src/mcp.rs": "c296a343c9eab88608ecbe0ba3499d3ec994fcab336e75a71c58623bfec66702",
-    "contrib/oet213h/oet-start.sh": "cf1b146643a2f20a3caa789ec7118b111ec6c76cbaae2e2c9d39270b41bde925",
+    "contrib/oet213h/oet-start.sh": "d413f2eed2d83b860776548b27ec045fdfd389679cdb3a4541d99ba82bde19b6",
     "contrib/oet213h/ram-admission-init.sh": "744400851f1007742815ddcdc4568cf50c9eecc49a25feeb49908aa92885c2d9",
     "contrib/oet213h/flash-inittab": "d4f0a5219e35982b6cb6f36fb2311c8e0dbbb833c5b2409212e8ae5606adbf50",
     "general/overlay/init": "0b43901aee939a96f92f67fe221a273e8e54b18eb2dfc0e04fc86293d2d80c5e",

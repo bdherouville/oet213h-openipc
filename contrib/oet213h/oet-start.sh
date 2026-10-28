@@ -36,5 +36,6 @@ dmesg -n 1
 ( while /usr/sbin/oetd </dev/null >/dev/console 2>&1; [ $? -eq 134 ]; do sleep 2; done ) &
 # BusyBox nc has no -U: /bin/nc (first in PATH) is oetd, which serves `nc -U` and hands every other use to BusyBox.
 ln -sf /usr/sbin/oetd /bin/nc
+ln -sf /usr/sbin/oetd /usr/bin/nc  # dropbear's PATH puts /usr/bin first; the shim still hands other uses to BusyBox
 cat /etc/oet-release
 cat /proc/sys/kernel/random/boot_id

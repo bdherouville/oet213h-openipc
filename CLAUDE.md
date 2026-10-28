@@ -190,7 +190,8 @@ cargo test --manifest-path oetd/Cargo.toml          # host tests
 ```
 
 On the board, `echo describe | nc -U /run/oetd.sock` (or `oetd ctl`) is the socket client: BusyBox `nc` has
-no `-U`, so init links `/bin/nc` to oetd, which serves `-U` and hands any other `nc` use to BusyBox.
+no `-U`, so init links `/bin/nc` and `/usr/bin/nc` to oetd, which serves `-U` and hands any other `nc` use to BusyBox
+(`oetd ctl` is the same client under any PATH).
 
 Keep the dependency list short; every crate costs flash. The video path goes through the vendor MPP
 C libraries (`oetd/csrc/video.c`): there is no VO module in the image, so VPSS → TDE writes the camera
