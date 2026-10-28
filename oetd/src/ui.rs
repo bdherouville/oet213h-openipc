@@ -145,7 +145,8 @@ fn rounded(fb: &mut [u16], b: (usize, usize, usize, usize), rad: usize, bw: usiz
         let (outer, inside) = (coverage(px, py, b, rad), coverage(px, py, inner, rad.saturating_sub(bw)));
         let d = &mut fb[py * W + px];
         match (border, fill) {
-            (Some(bc), Some(fc)) => *d = crate::sans::blend(crate::sans::blend(*d, bc, outer), fc, inside),
+            // The border on the ring only: under a translucent fill it would show through.
+            (Some(bc), Some(fc)) => *d = crate::sans::blend(crate::sans::blend(*d, bc, outer.saturating_sub(inside)), fc, inside),
             (Some(bc), None) => *d = crate::sans::blend(*d, bc, outer.saturating_sub(inside)),
             (None, Some(fc)) => *d = crate::sans::blend(*d, fc, outer),
             (None, None) => {}
@@ -586,6 +587,21 @@ mod tests {
         assert_eq!(fb[100 * W + 10], 0, "the rest of the band stays transparent");
         assert!(fb[320 * W..380 * W].contains(&VALUE), "opaque text over the veil");
         assert!(parse(&src.replace("#00000080", "#0000008"), &[], &|_| None).unwrap_err().1.contains("#rrggbbaa"));
+    }
+
+    #[test]
+    fn translucent_rounded_button_leaves_its_corners_alone() {
+        let src = "oetd-ui 1\nvideo none\npage a\nrect x=0 y=0 w=600 h=200 color=#203040\n\
+                   button x=20 y=20 w=240 h=64 text=\"Annuler\" tap=\"event x\" font=sans size=32 bg=#00000040 border=#ffffffcc radius=26\n";
+        let l = parse(src, &[], &|_| None).unwrap();
+        let mut fb = vec![0u16; W * H];
+        render(&mut fb, &l, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: &l.first() });
+        let bg = rgb555(0x20, 0x30, 0x40);
+        for (x, y) in [(20, 20), (21, 22), (259, 20), (20, 83), (259, 83)] {
+            assert_eq!(fb[y * W + x], bg, "corner pixel {x},{y} outside the arc");
+        }
+        // Inside the corner squares the fill is the same as in the middle of the button (no border under it).
+        assert_eq!(fb[24 * W + 40], fb[24 * W + 150], "corner square inside the arc = the fill");
     }
 
     #[test]

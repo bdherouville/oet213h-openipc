@@ -99,7 +99,7 @@
     "oetd/src/ssh.rs": "77b6dde53745f81a592375cbde3576951363b66bb18e5e7d2be9ab6db1a140b0",
     "oetd/src/state.rs": "f1710558bd303a8833f2efe310fa7a974deb50201f0c475315c6279c0effa210",
     "oetd/src/stream.rs": "8e80a52db2fde08a11c40c76abd847c37c8fdf7889a7bb3d8309c7451b7ff2fd",
-    "oetd/src/ui.rs": "7d71e358e748fe2df2bf23484ebafe35991d661eb15a2bb2379e2ef1583f01ec",
+    "oetd/src/ui.rs": "14cc8bf673cfc81312fdeb850126225a54fad2b8a12887b80d47688a45c42c5e",
     "oetd/www/index.html": "12167f0ffbbbe04f9136f33d992c5b974b4bf056426219d116ada09fc300d372",
     "oetd/www/oetd.cgi": "eee6afac0dcb13bfb47c485ed2c05a49c89d285bc9f3e3443c08be65355ab8b5",
     "tools/firmware/prepare_s543_isp.py": "d5c91886b2c39425ffb0a22756624ca233a64b10d2b656f18679d9f3e886e854",
