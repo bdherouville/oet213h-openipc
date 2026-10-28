@@ -95,6 +95,40 @@ fn wrap(s: &str, w: usize, width: &dyn Fn(&str) -> usize) -> Vec<String> {
     lines
 }
 
+/// How much of the pixel at (px, py) lies inside the box (x, y, w, h) with corner radius `rad`, 0..=1.
+/// Only the corner squares are anti-aliased; with `rad` 0 the box is exact pixels.
+fn coverage(px: usize, py: usize, (x, y, w, h): (usize, usize, usize, usize), rad: usize) -> f32 {
+    if px < x || py < y || px >= x + w || py >= y + h {
+        return 0.0;
+    }
+    let (r, sx, sy) = (rad as f32, px as f32 + 0.5, py as f32 + 0.5);
+    let dx = (x as f32 + r - sx).max(sx - (x + w) as f32 + r).max(0.0);
+    let dy = (y as f32 + r - sy).max(sy - (y + h) as f32 + r).max(0.0);
+    if dx == 0.0 || dy == 0.0 {
+        return 1.0;
+    }
+    (r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0)
+}
+
+/// A box with anti-aliased round corners: `fill` inside the border, `border` `bw` px wide (None = not drawn).
+fn rounded(fb: &mut [u16], b: (usize, usize, usize, usize), rad: usize, bw: usize, fill: Option<u16>, border: Option<u16>) {
+    let (x, y, w, h) = b;
+    let inner = (x + bw, y + bw, w - 2 * bw, h - 2 * bw);
+    let alpha = |c: f32| (c * 15.0 + 0.5) as u16;
+    for py in y..y + h {
+        for px in x..x + w {
+            let (outer, inside) = (coverage(px, py, b, rad), coverage(px, py, inner, rad.saturating_sub(bw)));
+            let d = &mut fb[py * W + px];
+            match (border, fill) {
+                (Some(bc), Some(fc)) => *d = crate::sans::blend(crate::sans::blend(*d, bc, alpha(outer)), fc, alpha(inside)),
+                (Some(bc), None) => *d = crate::sans::blend(*d, bc, alpha(outer - inside)),
+                (None, Some(fc)) => *d = crate::sans::blend(*d, fc, alpha(outer)),
+                (None, None) => {}
+            }
+        }
+    }
+}
+
 /// Wrapped, aligned text inside (x, y, w, h); `middle` centres it vertically.
 fn block(fb: &mut [u16], (x, y, w, h): (usize, usize, usize, usize), t: &Text, s: &str, middle: bool) {
     let k = t.size;
@@ -171,21 +205,21 @@ pub fn render(fb: &mut [u16], l: &Layout, live: &Live) {
                 block(fb, r, t, &v, false);
             }
             Kind::Label(t) => block(fb, r, t, &c.subst(&t.text), false),
-            Kind::Button { text: t, bg, border } => {
+            Kind::Button { text: t, bg, border, radius, border_w, on } => {
                 let lit = live.flash == Some(i) || c.truth(&wd.checked, false);
-                let (mut bg, mut border, mut col) = if lit { (RECENT, BORDER_RECENT, t.color) } else { (*bg, *border, t.color) };
+                let (mut bg, mut border, mut col) =
+                    if lit { (on.0.unwrap_or(RECENT), on.1.unwrap_or(BORDER_RECENT), on.2.unwrap_or(t.color)) } else { (*bg, *border, t.color) };
                 if off {
                     (bg, border, col) = (dim(bg, l.bg), dim(border, l.bg), dim(col, l.bg));
                 }
-                boxed(fb, wd.x, wd.y, wd.w, wd.h, bg, border);
+                match radius {
+                    None => boxed(fb, wd.x, wd.y, wd.w, wd.h, bg, border),
+                    Some(rad) => rounded(fb, r, *rad, *border_w, Some(bg), Some(border)),
+                }
                 let t = Text { text: c.subst(&t.text), color: col, ..*t };
                 block(fb, (wd.x + 4, wd.y + 2, wd.w - 8, wd.h - 4), &t, &t.text, true);
             }
-            Kind::Rect(c) => {
-                for y in wd.y..wd.y + wd.h {
-                    fb[y * W + wd.x..y * W + wd.x + wd.w].fill(*c);
-                }
-            }
+            Kind::Rect { fill, border, border_w, radius } => rounded(fb, r, *radius, *border_w, *fill, *border),
             Kind::Image { name, w, px } => {
                 let ram = crate::layout::ram_image(name);
                 let (iw, px) = match (&ram, px) {
@@ -418,6 +452,32 @@ mod tests {
         assert!(row.contains(&VALUE) && row.iter().any(|p| *p != VALUE && *p != l.bg), "white glyphs with blended edges");
         assert!(parse(&src.replace("size=48", "size=30"), &[], &|_| None).unwrap_err().1.contains("font=sans has"));
         assert!(parse(&src.replace("font=sans", "font=serif"), &[], &|_| None).unwrap_err().1.contains("expected mono or sans"));
+    }
+
+    #[test]
+    fn rounded_outlined_and_themed() {
+        let src = "oetd-ui 1\nscreen bg=#000000\nvideo none\n\
+                   rect x=0 y=0 w=100 h=60 color=#ffffff radius=20\n\
+                   rect x=200 y=0 w=100 h=60 border=#ff0000 border_w=3 radius=10\n\
+                   button x=0 y=100 w=200 h=80 text=Go tap=\"event go\" radius=24 border_w=2 bg=#202020 border=#e8b54b checked_bg=#e8b54b checked_color=#000000 align=center checked=sel\n";
+        let l = parse(src, &[], &|_| None).unwrap();
+        let draw = |c: &Ctx| {
+            let mut fb = vec![0x1234u16; W * H];
+            render(&mut fb, &l, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: c });
+            fb
+        };
+        let fb = draw(&Ctx::default());
+        let (white, black, red) = (0xffff, l.bg, 0x8000 | 31 << 10);
+        assert_eq!((fb[0], fb[30 * W + 50], fb[30 * W]), (black, white, white), "corner outside, centre and edge inside");
+        assert!(![black, white].contains(&fb[3 * W + 8]), "anti-aliased corner pixel: {:04x}", fb[3 * W + 8]);
+        assert_eq!((fb[30 * W + 201], fb[30 * W + 250]), (red, black), "outline: border drawn, inside untouched");
+        let gold = rgb555(0xe8, 0xb5, 0x4b);
+        assert_eq!(fb[140 * W + 20], rgb555(0x20, 0x20, 0x20));
+        let mut on = Ctx::default();
+        on.vars.insert("sel".into(), "1".into());
+        assert_eq!(draw(&on)[140 * W + 20], gold, "checked uses checked_bg, not the platform green");
+        assert!(parse(&src.replace("radius=20", "radius=31"), &[], &|_| None).unwrap_err().1.contains("over half of 100x60"));
+        assert!(parse("oetd-ui 1\nrect x=0 y=0 w=9 h=9\n", &[], &|_| None).unwrap_err().1.contains("missing color"));
     }
 
     #[test]

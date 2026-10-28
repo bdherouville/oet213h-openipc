@@ -96,8 +96,8 @@ const SCHEMA = {
   tile: ["id", "x", "y", "w", "h", "title", "tap", "show", "enabled", "checked"],
   value: ["id", "field", "x", "y", "w", "h", "font", "size", "color", "align", "show"],
   label: ["text", "x", "y", "w", "h", "font", "size", "color", "align", "show"],
-  button: ["text", "tap", "x", "y", "w", "h", "font", "size", "color", "bg", "border", "show", "enabled", "checked"],
-  rect: ["x", "y", "w", "h", "color", "show"], image: ["name", "x", "y", "w", "h", "show"], page: [],
+  button: ["text", "tap", "x", "y", "w", "h", "font", "size", "color", "align", "bg", "border", "border_w", "radius", "checked_bg", "checked_border", "checked_color", "show", "enabled", "checked"],
+  rect: ["x", "y", "w", "h", "color", "border", "border_w", "radius", "show"], image: ["name", "x", "y", "w", "h", "show"], page: [],
 };
 const DEFAULTS = {
   tile: () => [["id", ids[0] || "temp"], ["x", "0"], ["y", "600"], ["w", "131"], ["h", "120"]],

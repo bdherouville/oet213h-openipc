@@ -90,8 +90,8 @@ image  x=10 y=610 name=logo
 | `tile` | `id x y w h` | `title` (the peripheral name), `tap` | today's tile: the title, the published tile text, and the green "recent" highlight for 1.5 s after a change |
 | `value` | `id field x y w h` | `font` (mono), `size` (2), `color` (#ffffff), `align` (left) | one top-level scalar field of `get <id>`, as text. `-` when the field is absent |
 | `label` | `text x y w h` | `font` (mono), `size` (2), `color` (#ffffff), `align` (left) | static text |
-| `button` | `text tap x y w h` | `font` (mono), `size` (2), `color` (#ffffff), `bg` (#1a1e28), `border` (#343a48) | a tappable label in a rounded box. It flashes the highlight colour for 150 ms when tapped |
-| `rect` | `x y w h color` | — | a filled rectangle |
+| `button` | `text tap x y w h` | `font` (mono), `size` (2), `color` (#ffffff), `align` (left), `bg` (#1a1e28), `border` (#343a48), `border_w` (1), `radius` (none: the v1 chamfered box), `checked_bg`, `checked_border`, `checked_color` (the platform green, the text colour) | a tappable label in a box, with anti-aliased round corners when `radius` is given. It shows the checked colours while `checked=` is true and for 150 ms when tapped (#9) |
+| `rect` | `x y w h`, and `color` and/or `border` | `border_w` (1 with a border), `radius` (0) | a filled box; with `border` and no `color`, an outline. Round corners are anti-aliased. `radius` and `border_w` are at most half the smaller side (#9) |
 | `image` | `name x y` | `w h` | `images/<name>.img`, or the run-time image of that name (`ui image-ram`, #5), which wins. Drawn from the top-left corner, cut at `w×h` (default: the file's size). With `w h` and no file it is a slot that stays empty until the app sends the image |
 
 Text: `font=mono` (default) is an 8×8 font, scaled `size` = 1–8 (8 = 64 px, #8). `font=sans` is Montserrat
