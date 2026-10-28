@@ -14,7 +14,7 @@ Status: see [INDEX.md](../INDEX.md).
 
 | Item | Value |
 | --- | --- |
-| Driver | `goodix` (built in, polled) |
+| Driver | `goodix` (built in), on the interrupt: GPIO19 = GPIO2_3, pl061 at 0x120d2000, IRQ 84 (ram-boot.dtsi); the read waits up to 20 ms for the buffer-ready bit (kernel.patch) |
 | Device node | `/dev/input/event0` ("Goodix Capacitive TouchScreen"), also `mouse0` |
 | Events | multitouch type B: `ABS_MT_SLOT`, `ABS_MT_POSITION_X/Y` (0x35/0x36), `ABS_MT_TOUCH_MAJOR`, `ABS_MT_WIDTH_MAJOR`, `BTN_TOUCH`, single-touch `ABS_X/Y` |
 | Coordinates | panel pixels, portrait 600×1024 (sample: x=155 y=925) |
@@ -66,4 +66,18 @@ An earlier 50 s capture got 0 bytes: the user had not touched yet.
 
 ## Known limits
 
-- Multi-touch beyond slot 0 not tested. The polled mode adds latency; the interrupt line (GPIO19) is not used.
+- Multi-touch beyond slot 0 not tested.
+- Interrupt mode (2026-10-29, #10). 4.9's goodix read 0x814E once per interrupt and dropped the report
+  when bit 7 (buffer ready) was not set yet; the GT911 raises INT a few ms before. The first IRQ binding
+  therefore lost most reports and every finger-up (OPEN_QUESTIONS.md). The backported upstream wait (up to
+  20 ms, 1-2 ms sleeps, IRQ mode only; a timeout reports nothing instead of a release) fixed it. Board,
+  kernel `46418bee…` on the eMMC, after a fresh boot:
+  ```text
+   84:          0          0     pl061   3 Edge      gt911
+  Goodix-TS 3-005d: ID 911, version: 1060
+  input: Goodix Capacitive TouchScreen as /devices/platform/soc/120b3000.i2c/i2c-3/3-005d/input/input0
+  (no `poll` attribute under /sys/class/input/input0)
+  ```
+  A user drew 3 strokes and a fast squiggle on an `ink` (RAM boot of the same build): 135 IRQs, 4 separate
+  strokes, largest jumps 47-80 px (polled: up to 138 px). The user: "Far better. Responsiveness, and it
+  smoothed the drawing."
