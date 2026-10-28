@@ -49,6 +49,9 @@ pub enum Kind {
     /// `radius` None = the v1 chamfered box; `on` = (bg, border, text colour) when checked or just tapped,
     /// None = the platform's green.
     Button { text: Text, bg: u16, border: u16, radius: Option<usize>, border_w: usize, on: (Option<u16>, Option<u16>, Option<u16>) },
+    /// A finger-drawing area (#10): the strokes are in the run-time store of `name` (`ink`), drawn with the
+    /// pen of that store, else `color` and `width`.
+    Ink { name: String, color: u16, width: usize },
     /// `fill` None = an outline; corners anti-aliased when `radius` > 0.
     Rect { fill: Option<u16>, border: Option<u16>, border_w: usize, radius: usize },
     /// `px` from images/ when the layout was read; a run-time image of the same name (`ui image-ram`)
@@ -173,9 +176,7 @@ impl Keys {
     }
     fn color(&mut self, k: &str, default: Option<&str>) -> Result<u16, String> {
         let v = self.0.remove(k).or(default.map(String::from)).ok_or(format!("missing {k}"))?;
-        let hex = v.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-        let n = u32::from_str_radix(hex.ok_or(format!("{k}={v}: expected #rrggbb"))?, 16).unwrap();
-        Ok(rgb555((n >> 16) as u16 & 0xff, (n >> 8) as u16 & 0xff, n as u16 & 0xff))
+        parse_color(&v).map_err(|e| format!("{k}={e}"))
     }
     fn opt_color(&mut self, k: &str) -> Result<Option<u16>, String> {
         if self.0.contains_key(k) { self.color(k, None).map(Some) } else { Ok(None) }
@@ -219,6 +220,13 @@ fn corners(radius: usize, border_w: usize, w: usize, h: usize) -> Result<(), Str
         _ if 2 * border_w > w.min(h) => Err(format!("border_w={border_w}: over half of {w}x{h}")),
         _ => Ok(()),
     }
+}
+
+/// `#rrggbb` as RGB555 with bit 15 set.
+pub fn parse_color(v: &str) -> Result<u16, String> {
+    let hex = v.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    let n = u32::from_str_radix(hex.ok_or(format!("{v}: expected #rrggbb"))?, 16).unwrap();
+    Ok(rgb555((n >> 16) as u16 & 0xff, (n >> 8) as u16 & 0xff, n as u16 & 0xff))
 }
 
 fn id_ok(id: &str, ids: &[&str]) -> Result<String, String> {
@@ -339,7 +347,7 @@ pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
             }
             _ => {}
         }
-        if !["tile", "value", "label", "button", "rect", "image"].contains(&name.as_str()) {
+        if !["tile", "value", "label", "button", "rect", "image", "ink"].contains(&name.as_str()) {
             return Err(e(format!("unknown widget {name}")));
         }
         if l.widgets.len() == MAX_WIDGETS {
@@ -401,6 +409,17 @@ pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
                             corners(radius.unwrap_or(0), border_w, w, h)?;
                             let on = (k.opt_color("checked_bg")?, k.opt_color("checked_border")?, k.opt_color("checked_color")?);
                             Kind::Button { text: k.text(t)?, bg, border, radius, border_w, on }
+                        }
+                        "ink" => {
+                            let n = k.take("name")?;
+                            if !name_ok(&n) {
+                                return Err(format!("name={n}: expected [a-z0-9_-]{{1,32}}"));
+                            }
+                            let width = k.opt_num("width")?.unwrap_or(6);
+                            if !(1..=64).contains(&width) {
+                                return Err(format!("width={width}: expected 1-64"));
+                            }
+                            Kind::Ink { name: n, color: k.color("color", Some("#ffffff"))?, width }
                         }
                         "rect" => {
                             let (fill, border) = (k.opt_color("color")?, k.opt_color("border")?);
@@ -614,6 +633,53 @@ pub fn builtin() -> Layout {
 
 fn image_in(dir: &str, name: &str) -> Option<(usize, usize, Vec<u16>)> {
     decode_image(&fs::read(format!("{dir}/images/{name}.img")).ok()?)
+}
+
+/// Finger drawing (#10), by `ink` name: the strokes in widget coordinates, and the pen set by the app.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ink {
+    /// The app's pen (`ui ink-color|ink-width`); None = the widget's.
+    pub color: Option<u16>,
+    pub width: Option<usize>,
+    pub strokes: Vec<(u16, usize, Vec<(i32, i32)>)>,
+}
+static INK: Mutex<(u64, BTreeMap<String, Ink>)> = Mutex::new((0, BTreeMap::new()));
+const MAX_INK_POINTS: usize = 20000;
+
+/// Reads (and with `change`, edits) the ink of `name`; a change redraws the screen.
+pub fn ink<T>(name: &str, change: bool, f: impl FnOnce(&mut Ink) -> T) -> T {
+    let mut g = INK.lock().unwrap();
+    let r = f(g.1.entry(name.into()).or_default());
+    g.0 += change as u64;
+    drop(g);
+    if change {
+        crate::backend::display::wake();
+    }
+    r
+}
+
+/// Adds a point to the last stroke of `name`, or starts one; false when the ink is full.
+pub fn ink_point(name: &str, start: bool, p: (i32, i32), pen: (u16, usize)) -> bool {
+    ink(name, true, |i| {
+        if i.strokes.iter().map(|s| s.2.len()).sum::<usize>() >= MAX_INK_POINTS {
+            return false;
+        }
+        let (c, w) = (i.color.unwrap_or(pen.0), i.width.unwrap_or(pen.1));
+        match i.strokes.last_mut() {
+            Some(s) if !start => {
+                if s.2.last() != Some(&p) {
+                    s.2.push(p);
+                }
+            }
+            _ => i.strokes.push((c, w, vec![p])),
+        }
+        true
+    })
+}
+
+/// Moves on at every ink change: the draw loop compares it.
+pub fn ink_gen() -> u64 {
+    INK.lock().unwrap().0
 }
 
 /// Run-time images (`ui image-ram`): kept in RAM, never written to oet-data, drawn by every `image`

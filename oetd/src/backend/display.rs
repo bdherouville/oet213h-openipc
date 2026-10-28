@@ -58,7 +58,7 @@ fn wait() {
 }
 
 /// Everything a redraw depends on, so the loop redraws only on change.
-type Inputs = (Vec<(String, bool)>, Option<usize>, Option<String>, layout::Ctx, u64);
+type Inputs = (Vec<(String, bool)>, Option<usize>, Option<String>, layout::Ctx, (u64, u64));
 fn inputs(st: &State, l: &Layout) -> Inputs {
     let vals = l.widgets.iter().filter_map(|w| match &w.kind {
         Kind::Tile { id, .. } => Some((st.tile(id), st.changed_at(id).is_some_and(|t| t.elapsed() < RECENT))),
@@ -66,7 +66,7 @@ fn inputs(st: &State, l: &Layout) -> Inputs {
         _ => None,
     });
     let flash = TAPPED.lock().unwrap().filter(|t| t.1.elapsed() < FLASH).map(|t| t.0);
-    (vals.collect(), flash, layout::notice(), layout::ctx(l), layout::ram_images_gen())
+    (vals.collect(), flash, layout::notice(), layout::ctx(l), (layout::ram_images_gen(), layout::ink_gen()))
 }
 
 fn show(st: &State, tests: u32) {

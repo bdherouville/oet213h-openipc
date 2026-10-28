@@ -1,5 +1,5 @@
 // evdev input_event, 32-bit ARM layout: tv_sec u32, tv_usec u32, type u16, code u16, value i32.
-use super::{on_press, on_release, publish};
+use super::{ink_begin, ink_end, ink_move, on_press, on_release, publish};
 use crate::state::State;
 use std::{fs::File, io::Read, sync::Arc, thread};
 
@@ -59,14 +59,22 @@ pub fn spawn(st: &Arc<State>) {
     let st = st.clone();
     thread::spawn(move || {
         let (mut t, mut was_down, mut b) = (Touch::default(), false, [0u8; 16]);
-        let mut pressed = None;
+        let (mut pressed, mut inking) = (None, None);
         while dev.read_exact(&mut b).is_ok() {
             let Some((x, y, down)) = t.feed(&parse(&b)) else { continue };
             publish(&st, ID, &format!("{{\"down\":{down},\"x\":{x},\"y\":{y}}}"), &format!("{}\nx={x}\ny={y}", if down { "down" } else { "up" }));
-            if down && !was_down {
-                pressed = on_press(x, y, &st);
-            } else if !down && was_down {
-                on_release(x, y, pressed.take(), &st);
+            match (down, was_down, &inking) {
+                // A finger on an `ink` draws; anywhere else it is a press and a release.
+                (true, false, _) => {
+                    inking = ink_begin(x, y, &st);
+                    if inking.is_none() {
+                        pressed = on_press(x, y, &st);
+                    }
+                }
+                (true, true, Some(ink)) => ink_move(ink, x, y),
+                (false, true, Some(_)) => ink_end(inking.take().unwrap(), &st),
+                (false, true, None) => on_release(x, y, pressed.take(), &st),
+                _ => {}
             }
             was_down = down;
         }

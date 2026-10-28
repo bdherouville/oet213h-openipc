@@ -145,3 +145,15 @@ that are not screen components. Each is to become a generic oetd API.
 - Tried: the app now logs every `ui preview` reply and `ui get`'s source when a `ui page` fails. Reboot test on
   581c5b0d5819: `ui preview home: {"ok":true}`, then `ui page format` worked. Not reproduced.
 - Next idea: if it comes back, the app's log gives `ui get`'s source at the failure.
+
+## touch: GT911 interrupt (GPIO19 = GPIO2_3) drops reports (#10)
+- Symptom: 2026-10-28, a RAM-boot kernel with `&gpio_chip2 { interrupt-controller; #interrupt-cells = <2>; };`
+  and `touchscreen@5d { interrupt-parent = <&gpio_chip2>; interrupts = <3 2>; }` in ram-boot.dtsi: goodix
+  binds the IRQ (`84: … pl061 3 Edge gt911`, no `poll` attribute; pl061 GPIO2 `40c=0x08` IS=0 edge,
+  `410=0x08` IEV=1 rising: goodix takes the trigger from the GT911 config, which says rising; the line idles
+  low). The user drew several strokes for ~20 s: `/proc/interrupts` went 0 → 210 only, and the ink store got
+  one stroke of 37 points with jumps up to 350 px: most reports, and the finger-up ones, are lost. Polled mode
+  (17 ms) has none of this.
+- Tried: 1 of 3 (this binding). The patch is kept out of the tree (it was ram-boot.dtsi only).
+- Next idea: a level trigger instead of an edge (pl061 supports level; goodix 4.9 takes the type from the
+  GT911 config, so either patch goodix to keep the DT type or check the INT pulse width with a scope).

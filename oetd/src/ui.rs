@@ -95,36 +95,81 @@ fn wrap(s: &str, w: usize, width: &dyn Fn(&str) -> usize) -> Vec<String> {
     lines
 }
 
+/// A polyline in box coordinates, `width` px thick with round ends, cut at the box (x, y, w, h).
+fn stroke(fb: &mut [u16], (x, y, w, h): (usize, usize, usize, usize), pts: &[(i32, i32)], col: u16, width: usize) {
+    let r = width as i32 / 2;
+    let mut dot = |cx: i32, cy: i32| {
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let (px, py) = (cx + dx, cy + dy);
+                if dx * dx + dy * dy <= r * r + r && px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h {
+                    fb[(y + py as usize) * W + x + px as usize] = col;
+                }
+            }
+        }
+    };
+    let pairs = pts.windows(2).map(|s| (s[0], s[1])).chain(pts.first().filter(|_| pts.len() == 1).map(|&p| (p, p)));
+    for ((x0, y0), (x1, y1)) in pairs {
+        let n = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
+        for t in 0..=n {
+            dot(x0 + (x1 - x0) * t / n, y0 + (y1 - y0) * t / n);
+        }
+    }
+}
+
 /// How much of the pixel at (px, py) lies inside the box (x, y, w, h) with corner radius `rad`, 0..=1.
 /// Only the corner squares are anti-aliased; with `rad` 0 the box is exact pixels.
-fn coverage(px: usize, py: usize, (x, y, w, h): (usize, usize, usize, usize), rad: usize) -> f32 {
+/// As alpha 0..=15, in integers: armv7-unknown-linux-gnueabi uses software floating point, where f32 and sqrt
+/// are library calls (the f32 version made one page cost seconds on the board).
+fn coverage(px: usize, py: usize, (x, y, w, h): (usize, usize, usize, usize), rad: usize) -> u16 {
     if px < x || py < y || px >= x + w || py >= y + h {
-        return 0.0;
+        return 0;
     }
-    let (r, sx, sy) = (rad as f32, px as f32 + 0.5, py as f32 + 0.5);
-    let dx = (x as f32 + r - sx).max(sx - (x + w) as f32 + r).max(0.0);
-    let dy = (y as f32 + r - sy).max(sy - (y + h) as f32 + r).max(0.0);
-    if dx == 0.0 || dy == 0.0 {
-        return 1.0;
+    // In 1/16 px, sampled at the pixel centre.
+    let (r, sx, sy) = (16 * rad as i64, 16 * px as i64 + 8, 16 * py as i64 + 8);
+    let dx = (16 * x as i64 + r - sx).max(sx - 16 * (x + w) as i64 + r).max(0);
+    let dy = (16 * y as i64 + r - sy).max(sy - 16 * (y + h) as i64 + r).max(0);
+    if dx == 0 || dy == 0 {
+        return 15;
     }
-    (r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0)
+    ((r + 8 - (dx * dx + dy * dy).isqrt()) * 15 / 16).clamp(0, 15) as u16
 }
 
 /// A box with anti-aliased round corners: `fill` inside the border, `border` `bw` px wide (None = not drawn).
 fn rounded(fb: &mut [u16], b: (usize, usize, usize, usize), rad: usize, bw: usize, fill: Option<u16>, border: Option<u16>) {
     let (x, y, w, h) = b;
     let inner = (x + bw, y + bw, w - 2 * bw, h - 2 * bw);
-    let alpha = |c: f32| (c * 15.0 + 0.5) as u16;
+    let aa = |fb: &mut [u16], px: usize, py: usize| {
+        let (outer, inside) = (coverage(px, py, b, rad), coverage(px, py, inner, rad.saturating_sub(bw)));
+        let d = &mut fb[py * W + px];
+        match (border, fill) {
+            (Some(bc), Some(fc)) => *d = crate::sans::blend(crate::sans::blend(*d, bc, outer), fc, inside),
+            (Some(bc), None) => *d = crate::sans::blend(*d, bc, outer.saturating_sub(inside)),
+            (None, Some(fc)) => *d = crate::sans::blend(*d, fc, outer),
+            (None, None) => {}
+        }
+    };
+    // Only the corner squares are anti-aliased; everything else is runs of one colour (the coverage there is
+    // exactly 0 or 1), filled a row slice at a time.
+    let c = rad.max(bw);
+    let run = |fb: &mut [u16], py: usize, a: usize, z: usize, col: Option<u16>| {
+        if let (Some(col), true) = (col, a < z) {
+            fb[py * W + a..py * W + z].fill(col);
+        }
+    };
     for py in y..y + h {
-        for px in x..x + w {
-            let (outer, inside) = (coverage(px, py, b, rad), coverage(px, py, inner, rad.saturating_sub(bw)));
-            let d = &mut fb[py * W + px];
-            match (border, fill) {
-                (Some(bc), Some(fc)) => *d = crate::sans::blend(crate::sans::blend(*d, bc, alpha(outer)), fc, alpha(inside)),
-                (Some(bc), None) => *d = crate::sans::blend(*d, bc, alpha(outer - inside)),
-                (None, Some(fc)) => *d = crate::sans::blend(*d, fc, alpha(outer)),
-                (None, None) => {}
-            }
+        let edge = py < y + bw || py >= y + h - bw; // a top or bottom border row
+        let corner = py < y + c || py >= y + h - c;
+        let (l, r) = if corner { (x + c, x + w - c) } else { (x, x + w) };
+        if corner {
+            (x..l).chain(r..x + w).for_each(|px| aa(fb, px, py));
+        }
+        if edge {
+            run(fb, py, l, r, border.or(fill));
+        } else {
+            run(fb, py, l, x + bw, border.or(fill));
+            run(fb, py, (x + w - bw).max(l), r, border.or(fill));
+            run(fb, py, (x + bw).max(l), (x + w - bw).min(r), fill);
         }
     }
 }
@@ -219,6 +264,11 @@ pub fn render(fb: &mut [u16], l: &Layout, live: &Live) {
                 let t = Text { text: c.subst(&t.text), color: col, ..*t };
                 block(fb, (wd.x + 4, wd.y + 2, wd.w - 8, wd.h - 4), &t, &t.text, true);
             }
+            Kind::Ink { name, .. } => crate::layout::ink(name, false, |i| {
+                for (col, width, pts) in &i.strokes {
+                    stroke(fb, r, pts, *col, *width);
+                }
+            }),
             Kind::Rect { fill, border, border_w, radius } => rounded(fb, r, *radius, *border_w, *fill, *border),
             Kind::Image { name, w, px } => {
                 let ram = crate::layout::ram_image(name);
@@ -478,6 +528,44 @@ mod tests {
         assert_eq!(draw(&on)[140 * W + 20], gold, "checked uses checked_bg, not the platform green");
         assert!(parse(&src.replace("radius=20", "radius=31"), &[], &|_| None).unwrap_err().1.contains("over half of 100x60"));
         assert!(parse("oetd-ui 1\nrect x=0 y=0 w=9 h=9\n", &[], &|_| None).unwrap_err().1.contains("missing color"));
+    }
+
+    /// `cargo test --release -- --ignored --nocapture render_cost`: time a 200-widget page by feature.
+    #[test]
+    #[ignore]
+    fn render_cost() {
+        let mut src = String::from("oetd-ui 1\nscreen bg=#14101c\nvideo none\npage p\n");
+        for i in 0..50 {
+            let y = (i % 8) * 120 + 10;
+            src += &format!("rect x=24 y={} w=552 h=100 color=#07060a radius=16\n", y + 6);
+            src += &format!("button x=24 y={y} w=552 h=100 text=\"Choice {i}\" font=sans size=32 align=center radius=16 border_w=2 bg=#382b22 border=#a79bb4 tap=\"event e{i}\"\n");
+            src += &format!("label x=32 y={} w=536 h=40 text=\"Un texte assez long pour passer à la ligne {i}\" font=sans size=24 align=center\n", y + 30);
+            src += &format!("rect x=0 y={} w=600 h=3 color=#8c6420\n", y + 104);
+        }
+        let ids: [&str; 0] = [];
+        for (name, s) in [("all", src.clone()), ("no radius", src.replace(" radius=16", "")), ("no sans", src.replace(" font=sans size=32", "").replace(" font=sans size=24", "")), ("neither", src.replace(" radius=16", "").replace(" font=sans size=32", "").replace(" font=sans size=24", ""))] {
+            let l = parse(&s, &ids, &|_| None).unwrap();
+            let mut fb = vec![0u16; W * H];
+            let c = l.first();
+            let t = std::time::Instant::now();
+            for _ in 0..10 {
+                render(&mut fb, &l, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: &c });
+            }
+            println!("{name:10} {:?} per render", t.elapsed() / 10);
+        }
+        // OETD_LAYOUT=<file>: a real layout, page by page.
+        if let Ok(src) = std::fs::read_to_string(std::env::var("OETD_LAYOUT").unwrap_or_default()) {
+            let l = parse(&src, &crate::layout::ids(), &|_| None).unwrap();
+            let mut fb = vec![0u16; W * H];
+            for p in 0..l.pages.len() {
+                let c = Ctx { page: Some(p), ..Ctx::default() };
+                let t = std::time::Instant::now();
+                for _ in 0..10 {
+                    render(&mut fb, &l, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: &c });
+                }
+                println!("page {:10} {:?}", l.pages[p], t.elapsed() / 10);
+            }
+        }
     }
 
     #[test]

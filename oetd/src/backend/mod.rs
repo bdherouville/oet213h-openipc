@@ -90,6 +90,39 @@ pub fn on_press(x: i32, y: i32, st: &Arc<State>) -> Option<(u64, usize)> {
     Some((gen, i))
 }
 
+/// A finger went down: when the topmost visible widget under it is an `ink`, a stroke starts there and the
+/// ink's name and origin come back (the touch is not a press). A dark screen only wakes.
+pub fn ink_begin(x: i32, y: i32, st: &Arc<State>) -> Option<(String, (i32, i32), (u16, usize))> {
+    let (_, l) = layout::current();
+    let c = layout::ctx(&l);
+    let (ux, uy) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
+    let i = (0..l.widgets.len()).rev().filter(|i| l.visible(*i, &c)).find(|&i| {
+        let w = &l.widgets[i];
+        ux >= w.x && ux < w.x + w.w && uy >= w.y && uy < w.y + w.h
+    })?;
+    let w = &l.widgets[i];
+    let layout::Kind::Ink { name, color, width } = &w.kind else { return None };
+    if backlight::wake(st) {
+        return None;
+    }
+    let ink = (name.clone(), (w.x as i32, w.y as i32), (*color, *width));
+    layout::ink_point(name, true, (x - ink.1 .0, y - ink.1 .1), ink.2);
+    Some(ink)
+}
+
+pub fn ink_move((name, (ox, oy), pen): &(String, (i32, i32), (u16, usize)), x: i32, y: i32) {
+    layout::ink_point(name, false, (x - ox, y - oy), *pen);
+}
+
+static INKS: AtomicU64 = AtomicU64::new(0);
+
+/// The stroke is done: apps see `ink {"name","strokes","seq"}` on `subscribe`.
+pub fn ink_end((name, ..): (String, (i32, i32), (u16, usize)), st: &Arc<State>) {
+    let n = layout::ink(&name, false, |i| i.strokes.len());
+    let seq = INKS.fetch_add(1, Ordering::SeqCst) + 1;
+    st.set("ink", &format!("{{\"name\":{},\"strokes\":{n},\"seq\":{seq}}}", esc(&name)));
+}
+
 static EVENTS: AtomicU64 = AtomicU64::new(0);
 
 /// The finger went up at (x, y): run the tap if it is still on the widget it pressed, in the same
@@ -181,6 +214,39 @@ pub fn every(secs: f64, mut f: impl FnMut() + Send + 'static) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finger_on_an_ink_draws_and_reads_back() {
+        let _screen = layout::TEST_SCREEN.lock().unwrap();
+        let src = "oetd-ui 1\nvideo none\nink name=sig x=100 y=200 w=300 h=200 color=#ff0000 width=4\nbutton x=0 y=0 w=50 h=50 text=a tap=\"event a\"\n";
+        layout::install(layout::parse(src, &[], &|_| None).unwrap());
+        let st = Arc::new(State::default());
+        let rx = st.subscribe();
+        assert!(ink_begin(10, 10, &st).is_none(), "a button is not an ink");
+        let ink = ink_begin(110, 210, &st).unwrap();
+        ink_move(&ink, 150, 260);
+        ink_move(&ink, 150, 260); // a repeated point is not stored
+        ink_end(ink, &st);
+        let (id, v) = rx.try_recv().unwrap();
+        assert_eq!(id, "ink");
+        assert!(v.starts_with("{\"name\":\"sig\",\"strokes\":1,\"seq\":"), "{v}");
+        let r = crate::api::reply("ui ink sig", &st);
+        assert_eq!(r, "{\"ok\":true,\"box\":[100,200,300,200],\"strokes\":[{\"color\":\"#ff0000\",\"width\":4,\"points\":[[10,10],[50,60]]}]}");
+        let mut fb = vec![0u16; crate::ui::W * crate::ui::H];
+        let l = layout::current().1;
+        crate::ui::render(&mut fb, &l, &crate::ui::Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: &layout::ctx(&l) });
+        assert_eq!(fb[235 * crate::ui::W + 130], 0x8000 | 31 << 10, "the stroke is on screen");
+        assert_eq!(crate::api::reply("ui ink-width sig 99", &st), crate::api::err("width 99: expected 1-64"));
+        assert_eq!(crate::api::reply("ui ink-color sig #00ff00", &st), "{\"ok\":true}");
+        let ink = ink_begin(120, 220, &st).unwrap();
+        ink_end(ink, &st);
+        assert!(crate::api::reply("ui ink sig", &st).contains("{\"color\":\"#00ff00\",\"width\":4,\"points\":[[20,20]]}"));
+        assert_eq!(crate::api::reply("ui ink-undo sig", &st), "{\"ok\":true}");
+        assert_eq!(layout::ink("sig", false, |i| i.strokes.len()), 1);
+        crate::api::reply("ui ink-clear sig", &st);
+        assert!(crate::api::reply("ui ink sig", &st).ends_with("\"strokes\":[]}"));
+        layout::install(layout::builtin());
+    }
 
     #[test]
     fn taps_fire_on_release_inside_the_pressed_widget() {

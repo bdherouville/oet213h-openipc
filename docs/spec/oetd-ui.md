@@ -92,6 +92,7 @@ image  x=10 y=610 name=logo
 | `label` | `text x y w h` | `font` (mono), `size` (2), `color` (#ffffff), `align` (left) | static text |
 | `button` | `text tap x y w h` | `font` (mono), `size` (2), `color` (#ffffff), `align` (left), `bg` (#1a1e28), `border` (#343a48), `border_w` (1), `radius` (none: the v1 chamfered box), `checked_bg`, `checked_border`, `checked_color` (the platform green, the text colour) | a tappable label in a box, with anti-aliased round corners when `radius` is given. It shows the checked colours while `checked=` is true and for 150 ms when tapped (#9) |
 | `rect` | `x y w h`, and `color` and/or `border` | `border_w` (1 with a border), `radius` (0) | a filled box; with `border` and no `color`, an outline. Round corners are anti-aliased. `radius` and `border_w` are at most half the smaller side (#9) |
+| `ink` | `name x y w h` | `color` (#ffffff), `width` (6, 1–64) | a finger-drawing area (#10). A finger that lands on it (topmost visible widget) draws a stroke as it moves, with the app's pen (`ui ink-color`/`ink-width`) or the widget's; oetd draws it, no socket round trip. Strokes are kept in RAM by `name` (20,000 points per name), across pages and layouts, until `ui ink-clear`. Each finished stroke publishes `ink {"name","strokes","seq"}`. Over the video band the strokes are an overlay, like any widget |
 | `image` | `name x y` | `w h` | `images/<name>.img`, or the run-time image of that name (`ui image-ram`, #5), which wins. Drawn from the top-left corner, cut at `w×h` (default: the file's size). With `w h` and no file it is a slot that stays empty until the app sends the image |
 
 Text: `font=mono` (default) is an 8×8 font, scaled `size` = 1–8 (8 = 64 px, #8). `font=sans` is Montserrat
@@ -219,6 +220,9 @@ Requests stay one line. Layout text and image data are sent escaped: the text wi
 | `ui image <name> <base64>` | check the header and size, then write `images/<name>.img` (§1) |
 | `ui image-ram <name> [<base64>]` | a run-time image (#5): same `.img` format, kept in RAM only (16 MiB for all of them), never written to oet-data. Every `image name=<name>` redraws with it at once, no layout reload, no page change. Without base64 it is dropped |
 | `ui image-delete <name>` | refused while the current layout uses the image |
+| `ui ink <name>` | `{"ok":true,"box":[x,y,w,h],"strokes":[{"color":"#rrggbb","width":N,"points":[[x,y],…]},…]}`: points in the widget's coordinates; `box` is the `ink` widget on screen (the visible one, else any), `null` if the layout has none. Screen = box origin + point |
+| `ui ink-clear <name>` / `ui ink-undo <name>` | all strokes / the last one |
+| `ui ink-color <name> #rrggbb` / `ui ink-width <name> <1-64>` | the pen of the next strokes (the drawn ones keep theirs) |
 | `editor password <user> <password>` | write `httpd.conf` (§5) and start or restart httpd. **Socket only:** the CGI refuses it |
 | `editor off` | stop httpd and delete `httpd.conf` |
 
@@ -590,3 +594,16 @@ page with a size-8 label and a button over it):
 | after | 21 ms | 8.9 % | 30.4 fps |
 
 The band read back with `ui video` was live and clean before and after `set lights white 1`.
+
+### 2026-10-28: ink (#10) and the redraw cost of rounded boxes (#9)
+
+Build `8964c8238a14` on the eMMC (polled touch, `input0/poll` = 17). A full-screen `ink name=test`; the user drew
+strokes with a finger and saw them follow ("smooth"); `ui ink test` → `"box":[22,102,556,756]`, 6 strokes of
+21, 4, 4, 4, 1 and 28 points. With the GT911 interrupt instead of polling, reports were lost
+(OPEN_QUESTIONS.md "touch: GT911 interrupt").
+
+Rounded boxes first computed an f32 coverage for every pixel; this target has software floating point, so a
+photobooth page (192 widgets) cost 1.1–2.5 s of CPU per redraw on `e69afb904fb7` (taps took 3–4 s). Now only the
+corner squares are anti-aliased, in integers, and the rest are row fills: the same layout costs ~15 ms of CPU per
+redraw (oetd's ticks over 10 `ui page` changes, less its idle rate), 0.2–1.1 ms per page on the host
+(`cargo test --release -- --ignored render_cost`).

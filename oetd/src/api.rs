@@ -105,6 +105,12 @@ pub fn rle(px: &[u16]) -> Vec<u8> {
     o
 }
 
+/// An RGB555 colour as #rrggbb (each 5-bit channel scaled back to 8 bits).
+pub fn hex(c: u16) -> String {
+    let ch = |s: u16| (c >> s & 31) * 255 / 31;
+    format!("#{:02x}{:02x}{:02x}", ch(10), ch(5), ch(0))
+}
+
 pub fn err(m: &str) -> String {
     format!("{{\"ok\":false,\"error\":{}}}", esc(m))
 }
@@ -276,6 +282,37 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
                 None => Err("not a base64 .img (u32 w, u32 h, w*h ARGB1555 pixels)".into()),
             },
         },
+        // Finger drawing (#10): the strokes of an `ink`, in its own coordinates, with its box on screen.
+        ("ink", Some(n)) if layout::name_ok(n) => {
+            let l = layout::current().1;
+            let c = layout::ctx(&l);
+            let bx = l.widgets.iter().enumerate().find(|(i, w)| matches!(&w.kind, layout::Kind::Ink { name, .. } if name == n) && l.visible(*i, &c))
+                .or_else(|| l.widgets.iter().enumerate().find(|(_, w)| matches!(&w.kind, layout::Kind::Ink { name, .. } if name == n)))
+                .map_or("null".into(), |(_, w)| format!("[{},{},{},{}]", w.x, w.y, w.w, w.h));
+            let strokes = layout::ink(n, false, |i| {
+                i.strokes.iter().map(|(col, width, pts)| {
+                    let p: Vec<String> = pts.iter().map(|(x, y)| format!("[{x},{y}]")).collect();
+                    format!("{{\"color\":\"{}\",\"width\":{width},\"points\":[{}]}}", hex(*col), p.join(","))
+                }).collect::<Vec<_>>().join(",")
+            });
+            return format!("{{\"ok\":true,\"box\":{bx},\"strokes\":[{strokes}]}}");
+        }
+        ("ink-clear", Some(n)) if layout::name_ok(n) => {
+            layout::ink(n, true, |i| i.strokes.clear());
+            Ok(())
+        }
+        ("ink-undo", Some(n)) if layout::name_ok(n) => {
+            layout::ink(n, true, |i| i.strokes.pop());
+            Ok(())
+        }
+        ("ink-color" | "ink-width", Some(a)) => match a.split_once(' ') {
+            Some((n, v)) if layout::name_ok(n) && sub == "ink-color" => layout::parse_color(v).map(|c| layout::ink(n, true, |i| i.color = Some(c))),
+            Some((n, v)) if layout::name_ok(n) => match v.parse::<usize>().ok().filter(|w| (1..=64).contains(w)) {
+                Some(w) => Ok(layout::ink(n, true, |i| i.width = Some(w))),
+                None => Err(format!("width {v}: expected 1-64")),
+            },
+            _ => Err(format!("usage: ui {sub} <name> <value>")),
+        },
         ("image-delete", Some(n)) if !layout::name_ok(n) => Err(format!("name {n}: expected [a-z0-9_-]{{1,32}}")),
         ("image-delete", Some(n)) => {
             let texts = [Some(layout::source(false).text), fs::read_to_string(format!("{dir}/ui.conf")).ok(), fs::read_to_string(format!("{dir}/ui.conf.prev")).ok()];
@@ -285,7 +322,7 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
                 data::with_rw(|d| fs::remove_file(format!("{d}/{}", img(n))).map_err(|e| format!("{}: {e}", img(n))))
             }
         }
-        _ => Err("usage: ui get [prev] | check <text> | render [page=<p>] <text> | video | page [<name>] | var <name> <text> | vars | preview <text> | reset | save | images | image <name> <base64> | image-ram <name> [<base64>] | image-delete <name>".into()),
+        _ => Err("usage: ui get [prev] | check <text> | render [page=<p>] <text> | video | page [<name>] | var <name> <text> | vars | preview <text> | reset | save | images | image <name> <base64> | image-ram <name> [<base64>] | image-delete <name> | ink <name> | ink-clear <name> | ink-undo <name> | ink-color <name> #rrggbb | ink-width <name> <px>".into()),
     };
     match r {
         Ok(()) => {
