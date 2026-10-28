@@ -3,7 +3,7 @@
 // runs every enabled service from boot and restarts it 5 s after any exit. A binary reaches the
 // device staged in /tmp (tools/oet push) and is copied in by `service install` after a sha256 check.
 use crate::{
-    api::{esc, unesc},
+    api::{err, esc, unesc},
     data,
     layout::name_ok,
 };
@@ -53,8 +53,56 @@ fn supervise(name: &str) {
 }
 
 fn kill(name: &str) {
-    if let Some(&pid) = RUN.lock().unwrap().get(name).filter(|p| **p > 0) {
-        let _ = Command::new("kill").arg(pid.to_string()).status();
+    if let Some(&pid) = RUN.lock().unwrap().get(name) {
+        crate::ffi::kill(pid as i32, 15);
+    }
+}
+
+/// One process kept running while `on`: the editor's httpd and the MCP server. It restarts 1 s
+/// after any exit; `start` while it runs kills the process, so the new one reads the new settings.
+pub struct Super {
+    name: &'static str,
+    on: std::sync::atomic::AtomicBool,
+    /// (a supervisor thread exists, pid of the process or 0), under one lock so a restart
+    /// cannot slip between the thread's last look at `on` and its exit.
+    run: Mutex<(bool, u32)>,
+}
+
+impl Super {
+    pub const fn new(name: &'static str) -> Self {
+        Super { name, on: std::sync::atomic::AtomicBool::new(false), run: Mutex::new((false, 0)) }
+    }
+    pub fn pid(&self) -> u32 {
+        self.run.lock().unwrap().1
+    }
+    pub fn kill(&self) {
+        crate::ffi::kill(self.pid() as i32, 15);
+    }
+    pub fn stop(&self) {
+        self.on.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.kill();
+    }
+    pub fn start(&'static self, spawn: fn() -> std::io::Result<std::process::Child>) {
+        self.on.store(true, std::sync::atomic::Ordering::SeqCst);
+        if std::mem::replace(&mut self.run.lock().unwrap().0, true) {
+            return self.kill();
+        }
+        thread::spawn(move || loop {
+            match spawn() {
+                Ok(mut c) => {
+                    self.run.lock().unwrap().1 = c.id();
+                    let _ = c.wait();
+                    self.run.lock().unwrap().1 = 0;
+                }
+                Err(e) => println!("OETD {} error: {e}", self.name),
+            }
+            thread::sleep(Duration::from_secs(1));
+            let mut g = self.run.lock().unwrap();
+            if !self.on.load(std::sync::atomic::Ordering::SeqCst) {
+                g.0 = false;
+                return;
+            }
+        });
     }
 }
 
@@ -74,7 +122,7 @@ pub fn shutdown() {
 }
 
 fn sha256(path: &str) -> Result<String, String> {
-    let out = Command::new("sha256sum").arg(path).output().map_err(|e| format!("sha256sum: {e}"))?;
+    let out = Command::new("sha256sum").args(["--", path]).output().map_err(|e| format!("sha256sum: {e}"))?;
     let h = String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap_or("").to_string();
     if !out.status.success() || h.len() != 64 {
         return Err(format!("sha256sum {path} failed"));
@@ -105,7 +153,7 @@ fn list() -> String {
 pub fn request(sub: &str, arg: Option<&str>) -> String {
     let (name, rest) = arg.map_or(("", None), |a| a.split_once(' ').map_or((a, None), |(n, r)| (n, Some(r))));
     if sub != "list" && !name_ok(name) {
-        return format!("{{\"ok\":false,\"error\":{}}}", esc(&format!("name {name}: expected [a-z0-9_-]{{1,32}}")));
+        return err(&format!("name {name}: expected [a-z0-9_-]{{1,32}}"));
     }
     let r: Result<(), String> = match (sub, rest) {
         ("list", None) => return list(),
@@ -133,17 +181,13 @@ pub fn request(sub: &str, arg: Option<&str>) -> String {
             supervise(name);
             Ok(())
         }),
-        ("disable", None) => data::with_rw(|d| match fs::remove_file(format!("{d}/services/{name}/args")) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{name}/args: {e}")),
-            _ => Ok(()),
-        })
-        .map(|_| kill(name)),
+        ("disable", None) => data::remove(&format!("services/{name}/args")).map(|_| kill(name)),
         ("remove", None) => data::with_rw(|d| fs::remove_dir_all(format!("{d}/services/{name}")).map_err(|e| format!("{name}: {e}"))).map(|_| kill(name)),
         _ => Err("usage: service list | install <name> <staged file> <sha256> | enable <name> [<args, one per line, escaped as ui text>] | disable <name> | remove <name>".into()),
     };
     match r {
         Ok(()) => "{\"ok\":true}".into(),
-        Err(e) => format!("{{\"ok\":false,\"error\":{}}}", esc(&e)),
+        Err(e) => err(&e),
     }
 }
 

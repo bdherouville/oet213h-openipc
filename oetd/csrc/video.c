@@ -40,7 +40,7 @@ static HI_U64 band_phys, tmp_phys;
 static void *band_virt, *tmp_virt;
 static unsigned char *fb_map;
 #define BAND_BYTES (BAND_H * BUF_STRIDE)
-#define FB_BYTES (BAND_H * FB_STRIDE)
+#define FB_BYTES (1024 * FB_STRIDE) /* the whole screen: the band can sit at y up to 424 */
 static pthread_t thread;
 static volatile int running;
 static volatile unsigned frames;
@@ -214,7 +214,11 @@ int oet_h264_read(unsigned char *buf, unsigned cap)
         goto out;
     }
     n = -1;
-    if (mpi("VENC_QueryStatus", HI_MPI_VENC_QueryStatus(0, &status)) || !status.u32CurPacks || status.u32CurPacks > 16) goto out;
+    if (mpi("VENC_QueryStatus", HI_MPI_VENC_QueryStatus(0, &status)) || !status.u32CurPacks) goto out;
+    if (status.u32CurPacks > 16) {
+        printf("OET_VIDEO h264 frame has %u packs, over 16: stream ends\n", status.u32CurPacks);
+        goto out;
+    }
     stream.u32PackCount = status.u32CurPacks;
     if (mpi("VENC_GetStream", HI_MPI_VENC_GetStream(0, &stream, HI_FALSE))) goto out;
     unsigned len = 0, over = 0;
@@ -263,7 +267,8 @@ int oet_video_start(void)
     VPSS_GRP_ATTR_S group = {0};
     VPSS_CHN_ATTR_S channel = {0};
     frames = 0;
-    if (fb_find() || oet_cam_start()) return 1;
+    if (fb_find()) return 1;
+    if (oet_cam_start()) goto fail;
     if (mpi("TDE_Open", HI_TDE2_Open())) goto fail;
     tde_open = 1;
     if (mpi("MmzAllocTmp", HI_MPI_SYS_MmzAlloc(&tmp_phys, &tmp_virt, "oetd-tmp", NULL, SRC_H * SRC_STRIDE))) goto fail;

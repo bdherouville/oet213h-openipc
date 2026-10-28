@@ -89,6 +89,9 @@ pub fn spawn(st: &Arc<State>) {
         let (mut buf, mut last, mut seen) = (vec![], [0u8; 4], None::<Instant>);
         let mut chunk = [0u8; 64];
         while let Ok(n) = rx.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
             buf.extend_from_slice(&chunk[..n]);
             for u in frames(&mut buf).iter().filter_map(uid) {
                 // The reader repeats the frame while the card stays in the field: one event per presence.

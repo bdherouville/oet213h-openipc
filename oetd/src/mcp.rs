@@ -4,6 +4,7 @@
 use crate::{
     api::{base64, esc, unbase64},
     data,
+    service::Super,
     state::State,
 };
 use std::{
@@ -12,7 +13,6 @@ use std::{
     net::{IpAddr, TcpListener, TcpStream},
     os::unix::net::UnixStream,
     process::{Command, Stdio},
-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
     thread,
     time::Duration,
 };
@@ -22,43 +22,18 @@ pub const PORT: u16 = 8080;
 
 // ---- In oetd: `mcp …` requests and the supervisor (the same pattern as editor.rs). ----
 
-static ON: AtomicBool = AtomicBool::new(false);
-static SUPERVISED: AtomicBool = AtomicBool::new(false);
-static PID: AtomicU32 = AtomicU32::new(0);
+static SERVER: Super = Super::new("mcp");
 
 fn token() -> Option<String> {
-    let c = fs::read_to_string(format!("{}/{CONF}", data::DIR)).ok()?;
+    let c = data::read(CONF)?;
     c.lines().find_map(|l| l.strip_prefix("token=")).filter(|t| t.len() == 32).map(String::from)
 }
 
 fn start() {
-    ON.store(true, Ordering::SeqCst);
-    if SUPERVISED.swap(true, Ordering::SeqCst) {
-        kill(); // a new token: the supervisor starts the server again, which reads it
-        return;
-    }
-    thread::spawn(|| {
-        while ON.load(Ordering::SeqCst) {
-            let exe = std::env::current_exe().unwrap_or_else(|_| "/usr/sbin/oetd".into());
-            match Command::new(exe).arg("mcp").stdin(Stdio::null()).spawn() {
-                Ok(mut c) => {
-                    PID.store(c.id(), Ordering::SeqCst);
-                    let _ = c.wait();
-                    PID.store(0, Ordering::SeqCst);
-                }
-                Err(e) => println!("OETD mcp error {e}"),
-            }
-            thread::sleep(Duration::from_secs(1));
-        }
-        SUPERVISED.store(false, Ordering::SeqCst);
+    SERVER.start(|| {
+        let exe = std::env::current_exe().unwrap_or_else(|_| "/usr/sbin/oetd".into());
+        Command::new(exe).arg("mcp").stdin(Stdio::null()).spawn()
     });
-}
-
-fn kill() {
-    let pid = PID.load(Ordering::SeqCst);
-    if pid != 0 {
-        let _ = Command::new("kill").arg(pid.to_string()).status();
-    }
 }
 
 /// The published state; `mcp get` adds whether the process runs (it starts after the publish).
@@ -77,7 +52,7 @@ pub fn boot(st: &State) {
 /// `token` makes a new one, so the old one stops working; it is shown only in this reply.
 pub fn request(sub: &str, arg: Option<&str>, st: &State) -> String {
     let r = match (sub, arg) {
-        ("get", None) => return format!("{{\"ok\":true,\"value\":{},\"running\":{}}}", json(), PID.load(Ordering::SeqCst) != 0),
+        ("get", None) => return format!("{{\"ok\":true,\"value\":{},\"running\":{}}}", json(), SERVER.pid() != 0),
         ("token", None) => (|| {
             let mut b = [0u8; 16];
             fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).map_err(|e| format!("/dev/urandom: {e}"))?;
@@ -86,14 +61,9 @@ pub fn request(sub: &str, arg: Option<&str>, st: &State) -> String {
             start();
             Ok(t)
         })(),
-        ("off", None) => data::with_rw(|d| match fs::remove_file(format!("{d}/{CONF}")) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{CONF}: {e}")),
-            _ => Ok(String::new()),
-        })
-        .map(|t| {
-            ON.store(false, Ordering::SeqCst);
-            kill();
-            t
+        ("off", None) => data::remove(CONF).map(|_| {
+            SERVER.stop();
+            String::new()
         }),
         _ => Err("usage: mcp get | token | off".into()),
     };
@@ -102,7 +72,7 @@ pub fn request(sub: &str, arg: Option<&str>, st: &State) -> String {
             st.set("mcp", &json());
             if t.is_empty() { "{\"ok\":true}".into() } else { format!("{{\"ok\":true,\"token\":\"{t}\"}}") }
         }
-        Err(e) => format!("{{\"ok\":false,\"error\":{}}}", esc(&e)),
+        Err(e) => crate::api::err(&e),
     }
 }
 
@@ -438,7 +408,7 @@ fn render(args: Option<&J>) -> Result<String, String> {
     let rep = ask(&format!("ui render {}{}", page.map_or(String::new(), |p| format!("page={p} ")), &e[1..e.len() - 1]))?;
     let rle = parse(&rep).and_then(|j| unbase64(j.get("rle")?.str()?)).ok_or(rep)?;
     let mut rgb = Vec::with_capacity(crate::ui::W * crate::ui::H * 3);
-    for r in rle.chunks_exact(4) {
+    for r in rle.as_chunks::<4>().0 {
         let p = u16::from_le_bytes([r[2], r[3]]);
         let c = |s: u16| ((p >> s & 31) << 3 | (p >> s & 31) >> 2) as u8;
         for _ in 0..u16::from_le_bytes([r[0], r[1]]) {

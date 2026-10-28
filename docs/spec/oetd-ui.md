@@ -1,6 +1,6 @@
 # oetd UI v1: custom screen layouts and an on-device editor
 
-Layer L2. Status: **spec v1**, 2026-10-25. Steps 1 to 4 are implemented (see "Evidence"). This page is the contract for the implementation and its tests.
+Layer L2. Status: **implemented, UI v1 complete** (2026-10-26; see "Evidence"). This page is the contract for the implementation and its tests.
 
 ## Scope of v1
 
@@ -11,26 +11,19 @@ Layer L2. Status: **spec v1**, 2026-10-25. Steps 1 to 4 are implemented (see "Ev
 
 Out of v1: resizing the video, multiple pages, animations, scripting, TLS, fonts other than the 8×8 one.
 
-UI v1 is complete (2026-10-26).
-
 v2 scope: the gaps in [ui/INDEX.md](ui/INDEX.md), from the doorbell and photobooth screens. These come
 first (v2-P1): tap events to apps (G1), pages (G2), text variables (G3), visibility/enabled (G5),
 tap on release (G16), and a first-frame signal (G17). Each gets its own spec before it is
 implemented. Device settings other than the UI: [oetd-settings.md](oetd-settings.md).
 
-## Today (what v1 replaces)
-
-The screen is static. Its geometry, colours, font and tile order are compiled in (oetd/src/ui.rs, `IDS` in oetd/src/backend/mod.rs).
-The tap actions are compiled in too (`on_touch()`, oetd/src/backend/mod.rs:78-100). The video position is set by `BAND_X`, `BAND_W`, `BAND_H` (oetd/csrc/video.c:20-22).
-
 ## Facts this spec relies on
 
 | Fact | Source |
 | --- | --- |
-| `oet-data` = `/dev/mmcblk0p1`, ext4, from 724.5 MiB to the end of the eMMC, 2.6 GiB free. It sits after the stock boot, kernel and rootfs regions, so a firmware upgrade that rewrites those regions keeps it | measured, [peripherals/emmc.md](peripherals/emmc.md); [README.md](README.md) "Flash / eMMC layout" |
+| `oet-data` = `/dev/mmcblk0p4` (since the 2026-10-27 flash layout, [oetd-flash.md](oetd-flash.md); `mmcblk0p1` before), ext4, from 724.5 MiB to the end of the eMMC, 2.6 GiB free. It sits after the stock boot, kernel and rootfs regions, so a firmware upgrade that rewrites those regions keeps it | measured, [peripherals/emmc.md](peripherals/emmc.md); [README.md](README.md) "Flash / eMMC layout" |
 | `oet-data` still holds the stock application's data (`PassRecord`, `Log`, templates, …) | measured, peripherals/emmc.md |
 | RAM image: 13,914,720 B of the 16 MiB that U-Boot accepts | measured 2026-10-25; contrib/oet213h/build_ram_admission.py:121 |
-| BusyBox httpd is in the image (`/usr/sbin/httpd` → busybox), with CGI, Basic auth, MD5-crypt passwords, IP ACLs and gzip. `mkpasswd`, `base64` and `head -c` are available too. **httpd has not been run on the device yet** | reference rootfs `build/oet213h-reference-rootfs.cpio` (`strings bin/busybox`); reproducible/busybox.config:263,357,539,883-899 |
+| BusyBox httpd is in the image (`/usr/sbin/httpd` → busybox), with CGI, Basic auth, MD5-crypt passwords, IP ACLs and gzip. `mkpasswd`, `base64` and `head -c` are available too. httpd runs on the device (Evidence, step 4) | reference rootfs `build/oet213h-reference-rootfs.cpio` (`strings bin/busybox`); reproducible/busybox.config:263,357,539,883-899 |
 | Socket API: one request line in, one JSON line out; `nc -U` is served by oetd | oetd/src/api.rs; CLAUDE.md |
 
 ## 1. Device configuration directory
@@ -50,11 +43,11 @@ oetd owns exactly one directory on `oet-data`, `oetd/`, which is the device conf
 
 ### Mounting and writing (implemented in oetd, not in a shell script)
 
-1. **At start**, oetd reads the ext4 superblock of `/dev/mmcblk0p1`, which is read-only access to the block device:
+1. **At start**, oetd reads the ext4 superblock of the `oet-data` block device (`mmcblk0p4`; `data::part()`), which is read-only access to the block device:
    - offset 1024 + 0x38: `s_magic` = 0xEF53;
    - + 0x3A: `s_state` (bit 1 = clean, bit 2 = errors);
    - + 0x60: `s_feature_incompat` (0x4 = `RECOVER`, the journal needs replay).
-   - **Clean** (magic OK, clean, not RECOVER, no errors): `mount -t ext4 -o ro /dev/mmcblk0p1 /run/data`. A read-only mount of a clean ext4 replays nothing and writes nothing. **To verify on the board:** the md5 of the *unmounted* partition is the same before and after a mount/umount cycle. While it is mounted, a read of the block device sees the free-block and free-inode counts that ext4 recomputes in memory (superblock offsets 0x0C and 0x10), so its md5 differs without anything being written.
+   - **Clean** (magic OK, clean, not RECOVER, no errors): `mount -t ext4 -o ro /dev/mmcblk0p4 /run/data`. A read-only mount of a clean ext4 replays nothing and writes nothing. **To verify on the board:** the md5 of the *unmounted* partition is the same before and after a mount/umount cycle. While it is mounted, a read of the block device sees the free-block and free-inode counts that ext4 recomputes in memory (superblock offsets 0x0C and 0x10), so its md5 differs without anything being written.
    - **Otherwise**: `mount -o ro,noload`. Loading still works, but every write is refused with `"oet-data needs journal recovery"` (or `"…has errors"`). oetd never replays the stock journal on its own.
 2. **Each write** (save, image, password) runs under one mutex. In order:
    1. `mount -o remount,rw /run/data`;
@@ -109,7 +102,7 @@ The editor converts PNG to this format, so the device has no image decoder.
 
 Validation happens when the file is loaded. Any failure rejects the whole file, with `line N: <reason>`:
 - The first non-comment line must be exactly `oetd-ui 1`. An unknown widget, an unknown key, a missing required key or a duplicate key is an error.
-- Numbers are decimal integers, and every widget lies inside 600×1024. No widget other than `screen` may overlap the video band, because video.c rewrites it 30 times per second.
+- Numbers are decimal integers, and every widget lies inside 600×1024. No widget other than `screen` may overlap the video band, because video.c rewrites it 30 times per second. A tile is at least 16×26 and a button at least 8×4, so the painter's margins fit; numbers are at most 1024.
 - `id` must be an enabled id in `describe`. `field` must be `[a-z_]+`.
 - `tap` must be one request of the form `set <id> <value>`, with a known id. It is checked when the file loads; the value is checked by the backend when the tap happens, and a failed tap is logged (`OETD tap error`). A tap never runs a shell.
 - Colours are `#rrggbb`, rounded to RGB555 (5 bits per channel).
@@ -323,6 +316,8 @@ Implemented in step 4. The text below is the contract as built. Two changes from
 Each step is one commit, with the evidence in this page.
 
 ## Evidence
+
+Outputs below are dated per step. Those taken before 2026-10-27 show `/dev/mmcblk0p1` for oet-data; it is `mmcblk0p4` since the flash layout ([oetd-flash.md](oetd-flash.md)).
 
 ### Step 1: engine (commit 3965170d), 2026-10-25
 

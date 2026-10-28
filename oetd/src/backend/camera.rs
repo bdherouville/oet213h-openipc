@@ -108,3 +108,41 @@ pub fn shutdown() {
         thread::sleep(Duration::from_millis(100));
     }
 }
+
+/// Abort path: like `shutdown`, but on the faulting thread, so it only waits `limit` for the locks.
+/// True once the pipeline is stopped.
+fn abort_stop(limit: Duration, stop: impl FnOnce()) -> bool {
+    WANT.store(false, Ordering::SeqCst);
+    let end = Instant::now() + limit;
+    loop {
+        if let (Ok(_mpp), Ok(_isp)) = (ffi::MPP.try_lock(), ISP.try_lock()) {
+            if RUNNING.swap(false, Ordering::SeqCst) {
+                stop();
+            }
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+pub fn shutdown_abort() -> bool {
+    abort_stop(Duration::from_secs(2), ffi::video_stop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abort_stop_busy_then_free() {
+        let held = ffi::MPP.lock().unwrap();
+        assert!(!abort_stop(Duration::from_millis(50), || {}));
+        drop(held);
+        RUNNING.store(true, Ordering::SeqCst);
+        let mut stopped = false;
+        assert!(abort_stop(Duration::from_millis(50), || stopped = true) && stopped);
+    }
+}

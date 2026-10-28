@@ -145,7 +145,10 @@ impl Keys {
     }
     fn num(&mut self, k: &str) -> Result<usize, String> {
         let v = self.take(k)?;
-        v.parse().ok().filter(|_| v.bytes().all(|b| b.is_ascii_digit())).ok_or(format!("{k}={v}: not a number"))
+        if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("{k}={v}: not a number"));
+        }
+        v.parse().ok().filter(|n| *n <= H).ok_or(format!("{k}={v}: over {H}"))
     }
     fn color(&mut self, k: &str, default: Option<&str>) -> Result<u16, String> {
         let v = self.0.remove(k).or(default.map(String::from)).ok_or(format!("missing {k}"))?;
@@ -338,6 +341,14 @@ pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
             if w == 0 || h == 0 || x + w > W || y + h > H {
                 return Err(format!("{name} at {x},{y} size {w}x{h} does not fit on the 600x1024 screen"));
             }
+            let (min_w, min_h) = match name.as_str() {
+                "tile" => (16, 26), // 2 * GAP + 12, 2 * GAP + 22 (ui.rs)
+                "button" => (8, 4),
+                _ => (1, 1),
+            };
+            if w < min_w || h < min_h {
+                return Err(format!("{name} size {w}x{h} is under the minimum {min_w}x{min_h}"));
+            }
             let show = cond(&mut k, "show")?;
             let (enabled, checked) = (cond(&mut k, "enabled")?, cond(&mut k, "checked")?);
             if (enabled.is_some() || checked.is_some()) && tap.is_none() {
@@ -420,6 +431,7 @@ impl Layout {
     }
 
     /// `hit_in` on the first page with no variables.
+    #[cfg(test)]
     pub fn hit(&self, x: i32, y: i32) -> Option<(usize, &str)> {
         self.hit_in(x, y, &self.first())
     }

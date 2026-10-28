@@ -31,7 +31,7 @@ pub struct Live<'a> {
 
 /// Halfway between `c` and `bg`: how a disabled widget is drawn.
 fn dim(c: u16, bg: u16) -> u16 {
-    let ch = |v: u16, s: u16| ((v >> s & 31) + (bg >> s & 31)) / 2 << s;
+    let ch = |v: u16, s: u16| (((v >> s & 31) + (bg >> s & 31)) / 2) << s;
     0x8000 | ch(c, 10) | ch(c, 5) | ch(c, 0)
 }
 
@@ -212,25 +212,6 @@ mod legacy {
         }
     }
     
-    /// Draws `s` with the 8x8 font enlarged `k` times; returns nothing, clips at `max_x`.
-    fn text(fb: &mut [u16], x: usize, y: usize, s: &str, k: usize, col: u16, max_x: usize) {
-        for (n, c) in s.chars().enumerate() {
-            let gx = x + n * 8 * k;
-            if gx + 8 * k > max_x {
-                break;
-            }
-            for (row, bits) in crate::font::glyph(c).iter().enumerate() {
-                for bit in 0..8 {
-                    if bits >> bit & 1 == 1 {
-                        for (dx, dy) in (0..k * k).map(|n| (n % k, n / k)) {
-                            fb[(y + row * k + dy) * W + gx + bit * k + dx] = col;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    
     /// Fills everything but the video, then draws the tiles.
     pub fn draw(fb: &mut [u16], tiles: &[Tile]) {
         assert!(fb.len() >= W * H);
@@ -279,7 +260,7 @@ mod tests {
     const IDS: [&str; 15] = crate::backend::IDS;
 
     fn texts(n: usize) -> Vec<(String, bool)> {
-        IDS.iter().enumerate().map(|(i, id)| (format!("{id} {n}\nline two {i}\nthree\nfour"), (i + n) % 3 == 0)).collect()
+        IDS.iter().enumerate().map(|(i, id)| (format!("{id} {n}\nline two {i}\nthree\nfour"), (i + n).is_multiple_of(3))).collect()
     }
 
     #[test]
@@ -354,5 +335,17 @@ mod tests {
         assert_eq!(fb[220 * W + 50], RECENT, "flashed button");
         assert_eq!(fb[305 * W + 5], 0x8000 | 31 << 10);
         assert_eq!((fb[400 * W], fb[400 * W + 1]), (0x801f, 0x8000), "image: transparent pixel keeps the background");
+    }
+
+    #[test]
+    fn minimum_sizes_render_at_the_corners() {
+        for (w, h, spec) in [(16, 26, "tile id=temp"), (8, 4, "button text=go tap=\"set lights cycle\""), (1, 1, "label text=a"), (1, 1, "value id=temp field=celsius"), (1, 1, "rect color=#ff0000")] {
+            for (x, y) in [(0, 0), (W - w, H - h)] {
+                let src = format!("oetd-ui 1\nvideo none\n{spec} x={x} y={y} w={w} h={h}\n");
+                let l = parse(&src, &["temp", "lights"], &|_| None).unwrap();
+                let mut fb = vec![0u16; W * H];
+                render(&mut fb, &l, &Live { tile: &|_| ("12345 abcdef\nx".into(), false), get: &|_| None, flash: None, ctx: &Ctx::default() });
+            }
+        }
     }
 }

@@ -7,7 +7,7 @@ use crate::{
 };
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
     sync::Arc,
     thread,
@@ -27,15 +27,6 @@ pub fn esc(s: &str) -> String {
         }
     }
     o + "\""
-}
-
-/// A `set` value as JSON: numbers and literals stay raw, anything else becomes a string.
-pub fn value_json(v: &str) -> String {
-    if v == "true" || v == "false" || v == "null" || v.parse::<f64>().is_ok_and(|f| f.is_finite()) {
-        v.into()
-    } else {
-        esc(v)
-    }
 }
 
 /// The inverse of esc(), without the quotes: how layout text travels on one request line.
@@ -74,7 +65,7 @@ pub fn unbase64(s: &str) -> Option<Vec<u8>> {
         _ => None,
     };
     let s = s.trim().as_bytes();
-    if s.len() % 4 != 0 {
+    if !s.len().is_multiple_of(4) {
         return None;
     }
     let mut o = Vec::with_capacity(s.len() / 4 * 3);
@@ -114,7 +105,7 @@ pub fn rle(px: &[u16]) -> Vec<u8> {
     o
 }
 
-fn err(m: &str) -> String {
+pub fn err(m: &str) -> String {
     format!("{{\"ok\":false,\"error\":{}}}", esc(m))
 }
 
@@ -248,6 +239,7 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
             }
         },
         ("reset", None) => show(layout::source(true)),
+        ("save", None) if layout::source(false).path.starts_with("app:") => Err("an app owns the screen: its layout is not the device's ui.conf".into()),
         ("save", None) => {
             let text = layout::source(false).text;
             data::with_rw(|d| data::save_in(d, "ui.conf", text.as_bytes(), true, 0o644)).and_then(|_| show(Source { path: format!("{dir}/ui.conf"), text }))
@@ -295,11 +287,18 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
     }
 }
 
+/// The longest request line: `ui image` carries up to 8 MiB of base64.
+const MAX_LINE: u64 = 16 << 20;
+
 fn conn(s: UnixStream, st: Arc<State>) {
-    let mut out = s.try_clone().unwrap();
+    let Ok(mut out) = s.try_clone() else { return };
     let mut r = BufReader::new(s);
     let mut line = String::new();
-    while matches!(r.read_line(&mut line), Ok(n) if n > 0) {
+    while matches!((&mut r).take(MAX_LINE).read_line(&mut line), Ok(n) if n > 0) {
+        if line.len() as u64 == MAX_LINE && !line.ends_with('\n') {
+            let _ = writeln!(out, "{}", err("request line over 16 MiB"));
+            return;
+        }
         if let Some(arg) = line.trim().strip_prefix("stream ") {
             match crate::stream::open(arg, &st) {
                 Ok(s) => {
@@ -345,9 +344,6 @@ mod tests {
     #[test]
     fn escaping() {
         assert_eq!(esc("a\"b\\c\n\t\u{1}é"), "\"a\\\"b\\\\c\\n\\t\\u0001é\"");
-        assert_eq!(value_json("12.5"), "12.5");
-        assert_eq!(value_json("red"), "\"red\"");
-        assert_eq!(value_json("a\"b"), "\"a\\\"b\"");
     }
 
     #[test]
@@ -398,6 +394,9 @@ mod tests {
         assert_eq!(layout::current().1.video, None);
         assert_eq!(st.get("ui").as_deref(), Some("{\"source\":\"preview\",\"saved\":false}"));
         assert!(ui("save", None, &st).contains("\"ok\":false"), "no oet-data on the host");
+        let text = "oetd-ui 1\nvideo none".to_string();
+        layout::show(layout::parse_in(data::DIR, &text).unwrap(), Source { path: "app:x".into(), text }, false);
+        assert!(ui("save", None, &st).contains("an app owns the screen"));
         assert_eq!(ui("reset", None, &st), "{\"ok\":true}");
         assert_eq!(layout::source(false).path, "builtin");
         assert!(ui("bogus", None, &st).contains("usage: ui get"));
@@ -467,6 +466,15 @@ mod tests {
         a.clear();
         sr.read_line(&mut a).unwrap();
         assert_eq!(a.trim(), "{\"id\":\"temp\",\"value\":{\"celsius\":46.2}}");
+        // A line over the cap is refused in JSON, then the connection closes.
+        let big = UnixStream::connect(&path).unwrap();
+        let mut bw = big.try_clone().unwrap();
+        thread::spawn(move || {
+            let _ = bw.write_all(&vec![b'a'; MAX_LINE as usize]);
+        });
+        let mut rest = String::new();
+        let _ = std::io::Read::read_to_string(&mut &big, &mut rest);
+        assert!(rest.contains("over 16 MiB"), "{rest}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

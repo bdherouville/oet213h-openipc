@@ -2,7 +2,6 @@
 // `oetd stream …` the client of a binary stream; `oetd mcp` the MCP server oetd runs (mcp.rs).
 // Called as `nc` (the RAM image links /bin/nc here), `nc -U <path>` is the same client; any other
 // `nc` use goes to BusyBox, whose nc has no -U.
-#![allow(dead_code)] // backends and the painter are wired in as they land
 
 mod api;
 mod apps;
@@ -35,6 +34,22 @@ use std::{
 static STOP: AtomicBool = AtomicBool::new(false);
 extern "C" {
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    fn _exit(code: i32) -> !;
+    fn setpgid(pid: i32, pgid: i32) -> i32;
+    fn getpid() -> i32;
+}
+// SIGABRT/SEGV/BUS: dying with VI running panics the kernel when the next oetd inits MPP again.
+// So stop the camera first, then _exit(134) = stopped, safe to restart; _exit(135) = MPP lock busy,
+// do not restart. SIGTERM stays the clean path.
+// oetd leads its own process group, so the children (httpd, dropbear, `oetd mcp`, services) die with it
+// and the restart can bind :80/:8080/:22 again. The group kill also reaches oetd: on_signal only sets
+// STOP and the watcher sleeps 100 ms, so _exit wins. Apps have their own group: apps::shutdown.
+extern "C" fn on_fatal(_: i32) {
+    let ok = backend::camera::shutdown_abort();
+    ffi::kill(-unsafe { getpid() }, 15);
+    apps::shutdown();
+    println!("{}", if ok { "OETD abort: camera stopped" } else { "OETD abort: camera lock busy, not stopped" });
+    unsafe { _exit(if ok { 134 } else { 135 }) }
 }
 extern "C" fn on_signal(_: i32) {
     STOP.store(true, Ordering::SeqCst);
@@ -130,6 +145,7 @@ fn main() {
         eprintln!("oetd: spec lists {id} but there is no backend for it");
         exit(1);
     }
+    unsafe { setpgid(0, 0) };
     let _ = std::fs::remove_file(sock());
     let l = UnixListener::bind(sock()).unwrap_or_else(|e| {
         eprintln!("oetd: bind {}: {e}", sock());
@@ -139,6 +155,9 @@ fn main() {
     unsafe {
         signal(2, on_signal); // SIGINT
         signal(15, on_signal); // SIGTERM
+        for sig in [6, 7, 11] {
+            signal(sig, on_fatal);
+        }
     }
     thread::spawn(|| {
         while !STOP.load(Ordering::SeqCst) {

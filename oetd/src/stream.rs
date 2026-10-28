@@ -104,7 +104,8 @@ pub fn run(s: Stream, mut r: BufReader<UnixStream>, mut w: UnixStream, st: &Stat
             let _ = w.set_write_timeout(Some(std::time::Duration::from_secs(2))); // a client that stopped reading ends it
             thread::scope(|sc| {
                 if inp {
-                    let (stop, mut w) = (&stop, w.try_clone().unwrap());
+                    let Ok(mut w) = w.try_clone() else { return };
+                    let stop = &stop;
                     sc.spawn(move || {
                         let mut pcm = vec![0i16; frame];
                         while !stop.load(Ordering::SeqCst) && !CLOSE.load(Ordering::SeqCst) {

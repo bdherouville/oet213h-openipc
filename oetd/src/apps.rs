@@ -10,7 +10,7 @@ use crate::{
 use std::{
     collections::{BTreeMap, VecDeque},
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -32,6 +32,8 @@ const MAX_MSG: usize = 64 << 10;
 /// The running app, and the pid of its process group (0 = none, or between restarts).
 static ACTIVE: Mutex<Option<String>> = Mutex::new(None);
 static PID: AtomicU32 = AtomicU32::new(0);
+/// Moves on at every start and stop: a supervisor thread of an older generation ends.
+static GEN: AtomicU64 = AtomicU64::new(0);
 static LOGS: Mutex<BTreeMap<String, VecDeque<String>>> = Mutex::new(BTreeMap::new());
 /// (seq, app, to, text) of the last messages, for web apps that poll (`app msgs`).
 static INBOX: Mutex<VecDeque<(u64, String, String, String)>> = Mutex::new(VecDeque::new());
@@ -115,8 +117,10 @@ fn files(root: &Path) -> Result<Vec<(String, bool)>, String> {
 pub fn check(root: &Path) -> Result<(Conf, Vec<(String, bool)>), String> {
     let conf = parse_conf(&fs::read_to_string(root.join("app.conf")).map_err(|e| format!("app.conf: {e}"))?)?;
     let list = files(root)?;
-    if !list.iter().any(|(p, _)| *p == conf.exec) {
-        return Err(format!("exec {}: no such file in the app", conf.exec));
+    match list.iter().find(|(p, _)| *p == conf.exec) {
+        None => return Err(format!("exec {}: no such file in the app", conf.exec)),
+        Some((_, false)) => return Err(format!("exec {}: not executable", conf.exec)),
+        _ => {}
     }
     if let Ok(ui) = fs::read_to_string(root.join("ui.conf")) {
         layout::parse_in(&root.to_string_lossy(), &ui).map_err(|e| format!("ui.conf {e}"))?;
@@ -129,7 +133,7 @@ fn stage(path: &str) -> Result<PathBuf, String> {
     fs::create_dir_all(STAGE).map_err(|e| format!("{STAGE}: {e}"))?;
     let src = Path::new(path);
     let ok = if src.is_dir() {
-        Command::new("cp").args(["-a", &format!("{path}/."), STAGE]).status()
+        Command::new("cp").args(["-a", "--", &format!("{path}/."), STAGE]).status()
     } else {
         Command::new("tar").args(["-xf", path, "-C", STAGE]).status()
     };
@@ -209,16 +213,20 @@ fn start(name: &str, st: &Arc<State>, persist: bool) -> Result<(), String> {
     let d = dir(name);
     let conf = parse_conf(&fs::read_to_string(format!("{d}/app.conf")).map_err(|_| format!("app {name} is not installed"))?)?;
     let ui = fs::read_to_string(format!("{d}/ui.conf")).ok().map(|t| layout::parse_in(&d, &t).map(|l| (l, t))).transpose().map_err(|e| format!("ui.conf {e}"))?;
-    stop(st, false);
     if persist {
         data::with_rw(|dd| data::save_in(dd, ACTIVE_FILE, format!("{name}\n").as_bytes(), false, 0o644))?;
     }
+    stop(st, false);
     if let Some((l, text)) = ui {
         layout::show(l, Source { path: format!("app:{name}"), text }, false);
     }
     *ACTIVE.lock().unwrap() = Some(name.into());
+    let gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let (name, st) = (name.to_string(), st.clone());
     thread::spawn(move || loop {
+        if GEN.load(Ordering::SeqCst) != gen {
+            break; // stopped, or another app started
+        }
         let spawned = Command::new(format!("{d}/{}", conf.exec))
             .current_dir(&d)
             .env("OETD_SOCK", "/run/oetd.sock")
@@ -232,6 +240,11 @@ fn start(name: &str, st: &Arc<State>, persist: bool) -> Result<(), String> {
             Ok(c) => c,
             Err(e) => {
                 log(&name, format!("cannot start {}: {e}", conf.exec));
+                if GEN.load(Ordering::SeqCst) == gen {
+                    *ACTIVE.lock().unwrap() = None;
+                    platform_screen();
+                    state(&st);
+                }
                 break;
             }
         };
@@ -239,15 +252,22 @@ fn start(name: &str, st: &Arc<State>, persist: bool) -> Result<(), String> {
         state(&st);
         for out in [c.stdout.take().map(|o| Box::new(o) as Box<dyn std::io::Read + Send>), c.stderr.take().map(|o| Box::new(o) as _)].into_iter().flatten() {
             let n = name.clone();
-            thread::spawn(move || BufReader::new(out).lines().map_while(Result::ok).for_each(|l| log(&n, l)));
+            thread::spawn(move || {
+                // A line is cut at 4 KiB: an app that writes binary cannot grow oetd.
+                let (mut r, mut buf) = (BufReader::new(out), vec![]);
+                while r.by_ref().take(4096).read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
+                    log(&n, String::from_utf8_lossy(&buf).trim_end().to_string());
+                    buf.clear();
+                }
+            });
         }
         let rc = c.wait().map_or(-1, |s| s.code().unwrap_or(-1));
         // The program is gone, but children it left (a subscriber pipeline) would still act on
         // events: end the whole group before anything restarts.
-        let _ = Command::new("kill").arg("--").arg(format!("-{}", c.id())).status();
-        PID.store(0, Ordering::SeqCst);
-        if ACTIVE.lock().unwrap().as_deref() != Some(name.as_str()) {
-            break; // stopped, or another app started
+        crate::ffi::kill(-(c.id() as i32), 15);
+        let _ = PID.compare_exchange(c.id(), 0, Ordering::SeqCst, Ordering::SeqCst);
+        if GEN.load(Ordering::SeqCst) != gen {
+            break;
         }
         log(&name, format!("exited rc={rc}"));
         if rc == 0 {
@@ -263,35 +283,27 @@ fn start(name: &str, st: &Arc<State>, persist: bool) -> Result<(), String> {
 
 /// Stops the running app (its whole process group) and gives the screen back.
 fn stop(st: &State, persist: bool) {
+    GEN.fetch_add(1, Ordering::SeqCst);
     let was = ACTIVE.lock().unwrap().take();
-    let pid = PID.load(Ordering::SeqCst);
-    if pid != 0 {
-        let _ = Command::new("kill").arg("--").arg(format!("-{pid}")).status();
-    }
+    shutdown();
     if was.is_some() {
         platform_screen();
     }
     if persist {
-        let _ = data::with_rw(|d| match fs::remove_file(format!("{d}/{ACTIVE_FILE}")) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-            _ => Ok(()),
-        });
+        let _ = data::remove(ACTIVE_FILE);
     }
     state(st);
 }
 
 /// SIGTERM to the app's process group, when oetd stops.
 pub fn shutdown() {
-    let pid = PID.load(Ordering::SeqCst);
-    if pid != 0 {
-        let _ = Command::new("kill").arg("--").arg(format!("-{pid}")).status();
-    }
+    crate::ffi::kill(-(PID.load(Ordering::SeqCst) as i32), 15);
 }
 
 /// At boot: the app that was running when the device went down.
 pub fn boot(st: &Arc<State>) {
     link_web();
-    if let Some(n) = fs::read_to_string(format!("{}/{ACTIVE_FILE}", data::DIR)).ok().map(|s| s.trim().to_string()).filter(|n| name_ok(n)) {
+    if let Some(n) = data::read(ACTIVE_FILE).map(|s| s.trim().to_string()).filter(|n| name_ok(n)) {
         if let Err(e) = start(&n, st, false) {
             println!("OETD app error {n}: {e}");
         }
@@ -370,7 +382,7 @@ pub fn request(sub: &str, arg: Option<&str>, st: &Arc<State>) -> String {
     };
     match r {
         Ok(()) => "{\"ok\":true}".into(),
-        Err(e) => format!("{{\"ok\":false,\"error\":{}}}", esc(&e)),
+        Err(e) => crate::api::err(&e),
     }
 }
 
@@ -398,6 +410,25 @@ mod tests {
         assert_eq!(c.name, "hello");
         assert!(list.contains(&("hello.sh".into(), true)), "the program keeps its exec bit: {list:?}");
         assert!(list.iter().any(|(p, _)| p == "www/index.html"));
+    }
+
+    #[test]
+    fn a_program_without_the_exec_bit_is_refused() {
+        let root = std::env::temp_dir().join(format!("oetd-app-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("app.conf"), "name=a\nexec=run.sh\n").unwrap();
+        fs::write(root.join("run.sh"), "#!/bin/sh\n").unwrap(); // 0644
+        assert!(check(&root).unwrap_err().contains("not executable"));
+        fs::set_permissions(root.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(check(&root).is_ok());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stop_ends_the_supervisor_of_the_running_start() {
+        let g = GEN.load(Ordering::SeqCst);
+        stop(&State::default(), false);
+        assert_ne!(GEN.load(Ordering::SeqCst), g, "a thread of generation g sees this and leaves");
     }
 
     #[test]

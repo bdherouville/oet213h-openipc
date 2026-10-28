@@ -1,15 +1,12 @@
 // The web editor (docs/spec/oetd-ui.md §5): BusyBox httpd on port 80 with Basic auth from
 // oet-data/oetd/httpd.conf. Its two files are part of this binary and written to /run/oetd/www,
 // in the RAM rootfs. No password = no server.
-use crate::{api::esc, data, state::State};
+use crate::{api::{err, esc}, data, service::Super, state::State};
 use std::{
     fs,
     io::Write,
     os::unix::fs::PermissionsExt,
     process::{Command, Stdio},
-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
-    thread,
-    time::Duration,
 };
 
 const WWW: &str = "/run/oetd/www";
@@ -17,11 +14,7 @@ const CONF: &str = "httpd.conf";
 const INDEX: &[u8] = include_bytes!("../www/index.html");
 const CGI: &[u8] = include_bytes!("../www/oetd.cgi");
 
-/// Whether httpd should run; the supervisor thread restarts it while this is set.
-static ON: AtomicBool = AtomicBool::new(false);
-static SUPERVISED: AtomicBool = AtomicBool::new(false);
-/// pid of the running httpd, 0 = none.
-static PID: AtomicU32 = AtomicU32::new(0);
+static HTTPD: Super = Super::new("editor");
 
 pub fn user_ok(u: &str) -> bool {
     (1..=32).contains(&u.len()) && u.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
@@ -33,7 +26,7 @@ pub fn conf_text(user: &str, hash: &str) -> String {
 }
 
 fn conf() -> Option<String> {
-    fs::read_to_string(format!("{}/{CONF}", data::DIR)).ok()
+    data::read(CONF)
 }
 
 /// The user of an httpd.conf written by conf_text().
@@ -64,44 +57,20 @@ fn files() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Starts the supervisor once; it runs `httpd -f` and restarts it 1 s after any exit while ON.
+/// Starts the supervisor once; it runs `httpd -f` and restarts it 1 s after any exit.
 fn start() -> Result<(), String> {
     files().map_err(|e| format!("{WWW}: {e}"))?;
-    ON.store(true, Ordering::SeqCst);
-    if SUPERVISED.swap(true, Ordering::SeqCst) {
-        kill(); // a new password: the supervisor starts httpd again with it
-        return Ok(());
-    }
-    thread::spawn(|| {
-        while ON.load(Ordering::SeqCst) {
-            let conf = format!("{}/{CONF}", data::DIR);
-            match Command::new("httpd").args(["-f", "-p", "80", "-r", "oetd", "-h", WWW, "-c", &conf]).stdin(Stdio::null()).spawn() {
-                Ok(mut c) => {
-                    PID.store(c.id(), Ordering::SeqCst);
-                    let _ = c.wait();
-                    PID.store(0, Ordering::SeqCst);
-                }
-                Err(e) => println!("OETD editor error httpd: {e}"),
-            }
-            thread::sleep(Duration::from_secs(1));
-        }
-        SUPERVISED.store(false, Ordering::SeqCst);
+    HTTPD.start(|| {
+        let conf = format!("{}/{CONF}", data::DIR);
+        Command::new("httpd").args(["-f", "-p", "80", "-r", "oetd", "-h", WWW, "-c", &conf]).stdin(Stdio::null()).spawn()
     });
     Ok(())
-}
-
-/// The supervisor's wait() returns, and it restarts httpd only while ON.
-fn kill() {
-    let pid = PID.load(Ordering::SeqCst);
-    if pid != 0 {
-        let _ = Command::new("kill").arg(pid.to_string()).status();
-    }
 }
 
 fn json() -> String {
     let c = conf();
     let user = c.as_deref().and_then(user_of).map_or("null".into(), esc);
-    format!("{{\"enabled\":{},\"running\":{},\"user\":{user}}}", c.is_some(), PID.load(Ordering::SeqCst) != 0)
+    format!("{{\"enabled\":{},\"running\":{},\"user\":{user}}}", c.is_some(), HTTPD.pid() != 0)
 }
 
 /// At boot: the server only if a password was set before.
@@ -126,14 +95,7 @@ pub fn request(sub: &str, arg: Option<&str>, st: &State) -> String {
             }),
             None => Err("usage: editor password <user> <password>".into()),
         },
-        ("off", None) => data::with_rw(|d| match fs::remove_file(format!("{d}/{CONF}")) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{CONF}: {e}")),
-            _ => Ok(()),
-        })
-        .map(|_| {
-            ON.store(false, Ordering::SeqCst);
-            kill();
-        }),
+        ("off", None) => data::remove(CONF).map(|_| HTTPD.stop()),
         _ => Err("usage: editor get | password <user> <password> | off".into()),
     };
     match r {
@@ -141,7 +103,7 @@ pub fn request(sub: &str, arg: Option<&str>, st: &State) -> String {
             st.set("editor", &json());
             "{\"ok\":true}".into()
         }
-        Err(e) => format!("{{\"ok\":false,\"error\":{}}}", esc(&e)),
+        Err(e) => err(&e),
     }
 }
 

@@ -1,6 +1,19 @@
 // The C shim (csrc/, tools/oet-probe/csrc/) exists on the board only; host builds get stubs that fail.
 use std::sync::Mutex;
 
+extern "C" {
+    #[link_name = "kill"]
+    fn c_kill(pid: i32, sig: i32) -> i32;
+}
+
+/// SIGTERM-style signal to a process (pid > 0) or a process group (pid < 0); 0 is never sent
+/// (it would reach oetd's own group).
+pub fn kill(pid: i32, sig: i32) {
+    if pid != 0 {
+        unsafe { c_kill(pid, sig) };
+    }
+}
+
 /// MPP is used by one caller at a time: the camera restarts SYS/VB, audio borrows them.
 pub static MPP: Mutex<()> = Mutex::new(());
 

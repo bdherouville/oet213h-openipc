@@ -20,6 +20,19 @@ pub fn part() -> &'static str {
         named.and_then(|e| e.file_name().into_string().ok()).unwrap_or_else(|| "mmcblk0p1".into())
     })
 }
+/// A settings file of oetd/, if it is there.
+pub fn read(name: &str) -> Option<String> {
+    fs::read_to_string(format!("{DIR}/{name}")).ok()
+}
+
+/// Removes a settings file; one that is not there is fine.
+pub fn remove(name: &str) -> Result<(), String> {
+    with_rw(|d| match fs::remove_file(format!("{d}/{name}")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{name}: {e}")),
+        _ => Ok(()),
+    })
+}
+
 pub const MNT: &str = "/run/data";
 pub const DIR: &str = "/run/data/oetd";
 

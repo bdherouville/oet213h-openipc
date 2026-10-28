@@ -20,7 +20,7 @@ pub fn enabled(conf: &str) -> bool {
 }
 
 fn read(name: &str) -> String {
-    fs::read_to_string(format!("{}/{name}", data::DIR)).unwrap_or_default()
+    data::read(name).unwrap_or_default()
 }
 
 /// `<type> <base64> [comment]`, the base64 blob naming the same type. No options prefix
@@ -110,7 +110,7 @@ pub fn request(sub: &str, arg: Option<&str>, st: &State) -> String {
             st.set("ssh", &json());
             "{\"ok\":true}".into()
         }
-        Err(e) => format!("{{\"ok\":false,\"error\":{}}}", esc(&e)),
+        Err(e) => crate::api::err(&e),
     }
 }
 
