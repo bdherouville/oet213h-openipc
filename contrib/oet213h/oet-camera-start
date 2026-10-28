@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+loaded=
+trap 'for module in $loaded; do rmmod "$module" || true; done' EXIT
+insmod /lib/modules/open_osal.ko mmz_allocator=cma mmz=anonymous,0,0x90000000,0x4000000 anony=1
+loaded="open_osal $loaded"
+insmod /lib/modules/open_base.ko 
+loaded="open_base $loaded"
+insmod /lib/modules/open_sys_config.ko chip=hi3516cv500 sensors=sns0=sc2310_linear_1080p25_raw12_27m g_cmos_yuv_flag=0 g_online_flag=0
+loaded="open_sys_config $loaded"
+insmod /lib/modules/open_sys.ko 
+loaded="open_sys $loaded"
+insmod /lib/modules/open_openipc_frame_ts.ko 
+loaded="open_openipc_frame_ts $loaded"
+insmod /lib/modules/open_isp.ko 
+loaded="open_isp $loaded"
+insmod /lib/modules/open_vi.ko 
+loaded="open_vi $loaded"
+insmod /lib/modules/open_vpss.ko 
+loaded="open_vpss $loaded"
+insmod /lib/modules/open_mipi_rx.ko 
+loaded="open_mipi_rx $loaded"
+insmod /lib/modules/open_tde.ko 
+loaded="open_tde $loaded"
+insmod /lib/modules/oet_isp_i2c.ko 
+loaded="oet_isp_i2c $loaded"
+trap - EXIT
+echo OET_CAMERA_MODULES_READY

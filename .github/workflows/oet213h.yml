@@ -1,0 +1,22 @@
+# The fork's own CI: upstream's lint.yml fires only on master with upstream paths. The contrib tests
+# build their fixtures in temp dirs and read only tracked files (the lock, oetd/, the init scripts);
+# none needs the private cpio or platform cache, so no test module is skipped.
+name: oet213h
+on:
+  push:
+    branches: [oet213h-*, tiberode]
+    paths: [oetd/**, contrib/oet213h/**, tools/**, docs/spec/INDEX.md, locks/**, .github/workflows/oet213h.yml]
+  pull_request:
+    branches: [oet213h-*, tiberode]
+    paths: [oetd/**, contrib/oet213h/**, tools/**, docs/spec/INDEX.md, locks/**, .github/workflows/oet213h.yml]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y python3-serial
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - run: python3 tools/test_oet.py
+      - run: cd contrib/oet213h && python3 -m unittest test_platform test_sdk test_ram_admission
+      - run: cd oetd && cargo test --offline
+      - run: cd oetd && cargo clippy --offline --all-targets -- -D warnings

@@ -1,35 +1,15 @@
 /* Match the boot contract of the physically qualified RAM DTB.
+ * panic=10: a halted kernel keeps the FEMAC asserting flow control and can stall the LAN switch
+ * (seen 2026-10-28, OPEN_QUESTIONS.md "oetd: does an abort"); reboot instead.
  * Keep the media range named for later camera work, without importing an
  * additional reserved-memory pool absent from that qualified tree.
  */
 &{/chosen} {
-    bootargs = "console=ttyAMA0,115200 earlycon=pl011,0x120a0000 keep_bootcon rdinit=/init init=/init root=/dev/mtdblock1 rootfstype=squashfs blkdevparts=mmcblk0:16M@17825792(kernel),304M@122159104(rootfs),16M@440926208(rootfs_data),-@759693312(oet-data) block2mtd.block2mtd=/dev/mmcblk0p1,64KiB,kernel block2mtd.block2mtd=/dev/mmcblk0p2,64KiB,rootfs block2mtd.block2mtd=/dev/mmcblk0p3,64KiB,rootfs_data mmz=anonymous,0,0x90000000,0x4000000";
+    bootargs = "console=ttyAMA0,115200 earlycon=pl011,0x120a0000 keep_bootcon rdinit=/init init=/init root=/dev/mtdblock1 rootfstype=squashfs blkdevparts=mmcblk0:16M@17825792(kernel),304M@122159104(rootfs),16M@440926208(rootfs_data),-@759693312(oet-data) block2mtd.block2mtd=/dev/mmcblk0p1,64KiB,kernel block2mtd.block2mtd=/dev/mmcblk0p2,64KiB,rootfs block2mtd.block2mtd=/dev/mmcblk0p3,64KiB,rootfs_data mmz=anonymous,0,0x90000000,0x4000000 panic=10";
 };
 
 &{/reserved-memory} {
     /delete-node/ media@90000000;
-};
-
-/* Only the two illumination pads documented in the vendor PWM table.
- * Preserve drive/pull bits; keep the PWM outputs disabled until the UI starts.
- */
-/ {
-    oet_light_pinctrl: pinctrl@111f0024 {
-        compatible = "pinctrl-single";
-        reg = <0x111f0024 0x8>;
-        #pinctrl-cells = <1>;
-        pinctrl-single,register-width = <32>;
-        pinctrl-single,function-mask = <0xf>;
-        oet_light_pins: light-pins {
-            pinctrl-single,pins = <0x0 0x1 0x4 0x1>;
-        };
-    };
-};
-
-&pwm {
-    pinctrl-names = "default";
-    pinctrl-0 = <&oet_light_pins>;
-    status = "okay";
 };
 
 /* S534: native UART4 pinctrl, vendor function + input-enable, preserve pulls. */

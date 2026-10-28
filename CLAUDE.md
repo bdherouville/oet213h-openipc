@@ -123,7 +123,8 @@ and `OET_SSH_USER`. `CLAUDE.local.md` holds the local values.
   Ask in the current turn, every time.
 - At U-Boot, a bare Enter **repeats the last command**. `tools/oet run` refuses to act at the
   U-Boot prompt. `tools/oet boot` is the only sanctioned U-Boot path: it sends just
-  `printenv`, `tftpboot` and `bootm`. Anything else at U-Boot, ask the user. Staging a file in
+  `setenv ipaddr $OET_HOST_UBOOT` (RAM only, never `saveenv`; the stock env says 192.168.0.2, the stock
+  firmware's IP), `printenv`, `tftpboot` and `bootm`. Anything else at U-Boot, ask the user. Staging a file in
   the TFTP root needs `sudo install -m 0644 <uImage> /var/lib/tftpboot/<name>`.
 
 ## Build
@@ -132,14 +133,15 @@ and `OET_SSH_USER`. `CLAUDE.local.md` holds the local values.
 make BOARD=oet213h_s543_platform     # kernel + modules, then the RAM-bootable uImage, into build/oet213h-<timestamp>-{platform,ram}
 ```
 
-The Makefile branch hands off to the offline Python tools in `contrib/oet213h/` (see its
+The recipe is in the top-level `GNUmakefile` (read before `Makefile`, which stays byte-for-byte
+upstream); it hands off to the offline Python tools in `contrib/oet213h/` (see its
 `README.md`). It never goes through the upstream defconfig path:
 `br-ext-oet213h/configs/oet213h_s543_platform_defconfig.in` is a template that `configure_platform.py`
 fills in from the offline cache in `build/oet213h-platform-cache`. Downloads are disabled. To run the
 steps by hand (the tools refuse relative paths):
 
 ```sh
-python3 contrib/oet213h/configure_platform.py --output $PWD/build/oet213h-platform-<name> --execute --build --jobs 6
+python3 contrib/oet213h/configure_platform.py --output $PWD/build/oet213h-platform-<name> --execute --build --jobs 6 --cargo $(rustc --print sysroot)/bin/cargo
 python3 contrib/oet213h/build_ram_admission.py --platform $PWD/build/oet213h-platform-<name> \
   --reference-rootfs $PWD/build/oet213h-reference-rootfs.cpio --output $PWD/build/oet213h-ram-<name> --execute
 ```
@@ -154,7 +156,7 @@ input means updating its sha256 there in the same change. The oetd sources, the
 (`OETD_INPUTS` in `configure_platform.py`). Any oetd edit, and any edit to INDEX.md, needs its
 sha256 updated in the same commit, and a new oetd source file needs adding to `OETD_INPUTS`
 (`test_platform` fails otherwise). Tests:
-`cd contrib/oet213h && python3 -m unittest test_platform test_sdk test_cxx_support test_ram_admission`.
+`cd contrib/oet213h && python3 -m unittest test_platform test_sdk test_ram_admission`.
 
 ### tools/oet-probe (L1 smoke tests: fb, tone, mic)
 
@@ -164,7 +166,7 @@ board's `/opt/oet-camera`, which can be extracted from `build/oet213h-reference-
 ```sh
 SDK=$PWD/output-oet213h-sdk-first/bin/arm-openipc-linux-gnueabi-gcc
 CC_armv7_unknown_linux_gnueabi=$SDK CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_LINKER=$SDK \
-OET_SDK_INCLUDE=$(ls -d $PWD/build/oet213h-*-platform/output/build/oet-s543-media-*/kernel/include/hi3516cv500 | head -1) \
+OET_SDK_INCLUDE=$(ls -dt $PWD/build/oet213h-*-platform/output/build/oet-s543-media-*/kernel/include/hi3516cv500 | head -1) \
 OET_MPP_LIBS=/path/to/extracted/opt/oet-camera \
 cargo build --release --target armv7-unknown-linux-gnueabi --manifest-path tools/oet-probe/Cargo.toml
 sudo install -m 0644 tools/oet-probe/target/armv7-unknown-linux-gnueabi/release/oet-probe /var/lib/tftpboot/
@@ -181,7 +183,7 @@ rustup. `make BOARD=oet213h_s543_platform` builds it as the `oetd` Buildroot pac
 ```sh
 SDK=$PWD/output-oet213h-sdk-first/bin/arm-openipc-linux-gnueabi-gcc
 CC_armv7_unknown_linux_gnueabi=$SDK CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_LINKER=$SDK \
-OET_SDK_INCLUDE=$(ls -d $PWD/build/oet213h-*-platform/output/build/oet-s543-media-*/kernel/include/hi3516cv500 | head -1) \
+OET_SDK_INCLUDE=$(ls -dt $PWD/build/oet213h-*-platform/output/build/oet-s543-media-*/kernel/include/hi3516cv500 | head -1) \
 OET_MPP_LIBS=/path/to/extracted/opt/oet-camera OETD_SPEC=$PWD/docs/spec/INDEX.md \
 cargo build --offline --release --target armv7-unknown-linux-gnueabi --manifest-path oetd/Cargo.toml
 cargo test --manifest-path oetd/Cargo.toml          # host tests

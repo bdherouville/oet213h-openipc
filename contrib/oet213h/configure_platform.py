@@ -14,6 +14,7 @@ from pathlib import Path
 import subprocess
 import tarfile
 
+import build_ram_admission as ram
 import import_platform as source
 
 ROOT = source.ROOT
@@ -70,9 +71,13 @@ OETD_INPUTS = (
     'tools/oet-probe/csrc/sc2232_mode.h',
     'tools/oet-probe/csrc/sc2310_3a.h',
     'tools/oet-probe/csrc/sc2310_public_mode.h')
-# Repository-owned (not imported) package inputs, pinned in the lock like the imported ones.
+# Repository-owned (not imported) package inputs, pinned in the lock like the imported ones. The
+# init and flash scripts go into the image as-is (build_ram_admission.py), so an upstream merge
+# must not change them silently.
 OWN = ('br-ext-oet213h/package/oetd/Config.in', 'br-ext-oet213h/package/oetd/oetd.mk',
        'br-ext-oet213h/package/oet-s543-media/0001-hifb-clamp-proc-write-memset.patch',
+       'contrib/oet213h/ram-admission-init.sh', 'contrib/oet213h/oet-start.sh', 'contrib/oet213h/flash-inittab',
+       'general/overlay/init', 'general/overlay/usr/sbin/sysupgrade',
        *OETD_INPUTS)
 FORBIDDEN = ('BR2_PACKAGE_OET_S543_CAMERA', 'BR2_PACKAGE_OET_S543_UI',
     'BR2_PACKAGE_OET_S543_AV', 'BR2_PACKAGE_OET_S543_WEB', 'BR2_PACKAGE_OET_S543_STORE',
@@ -238,6 +243,10 @@ def preflight(destination, repository, inputs, application_external, cargo):
     cargo_path = source.canonical(cargo)
     if not cargo_path.is_file() or not os.access(cargo_path, os.X_OK) or not (cargo_path.parent / 'rustc').is_file():
         raise ValueError('--cargo must be an absolute modern Cargo with a sibling rustc')
+    # oetd.mk extracts the board's MPP libraries from the reference rootfs, late in the Buildroot build.
+    reference = ROOT / 'build/oet213h-reference-rootfs.cpio'
+    if not reference.is_file() or source.digest(reference) != ram.REFERENCE_SHA:
+        raise ValueError(f'oetd needs {reference} (not in git: contrib/oet213h/README.md) with sha256 {ram.REFERENCE_SHA}')
     if application_external is not None:
         application = source.canonical(application_external)
         if (application / 'external.desc').read_text().splitlines()[0] != 'name: OET_DOORBELL':

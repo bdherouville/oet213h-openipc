@@ -30,7 +30,10 @@ echo "OET_MEDIA $media"
 # FAT/vfat modules only; nothing is mounted here. oetd is the platform daemon; its OETD lines are serial evidence.
 insmod /lib/modules/fat.ko; insmod /lib/modules/vfat.ko
 dmesg -n 1
-/usr/sbin/oetd </dev/null >/dev/console 2>&1 &
+# oetd supervises the apps, services, httpd and MCP. Restart it only after an abort that stopped the
+# camera (exit 134, main.rs on_fatal). A clean exit (0, SIGTERM) stays stopped; 135 (camera not stopped)
+# must not restart: the next MPP init panics the kernel (OPEN_QUESTIONS.md "oetd: does an abort").
+( while /usr/sbin/oetd </dev/null >/dev/console 2>&1; [ $? -eq 134 ]; do sleep 2; done ) &
 # BusyBox nc has no -U: /bin/nc (first in PATH) is oetd, which serves `nc -U` and hands every other use to BusyBox.
 ln -sf /usr/sbin/oetd /bin/nc
 cat /etc/oet-release

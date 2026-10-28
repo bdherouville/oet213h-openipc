@@ -6,7 +6,7 @@ OET_S543_PLATFORM_LICENSE = GPL-2.0
 
 ifeq ($(BR2_PACKAGE_OET_S543_PLATFORM),y)
 ifeq ($(OET_S543_PLATFORM_SOURCE_ROOT),)
-$(error S543 requires verified sources from configure_s543_buildroot.py)
+$(error S543 requires verified sources from configure_platform.py)
 endif
 
 # The upstream external tree resets WGET; keep this local restoration offline.

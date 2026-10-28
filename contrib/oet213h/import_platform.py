@@ -73,8 +73,9 @@ def digest(path):
 
 def canonical(value, *, exists=True):
     path = Path(value)
+    # Only what breaks Buildroot (whitespace, `:`) or the Makefiles and shell the path lands in.
     if (not path.is_absolute() or '..' in path.parts or path.is_symlink()
-            or not re.fullmatch(r'/[A-Za-z0-9_./-]+', str(path))
+            or re.search(r'[\s:\'"$`\\;&|<>*?()\[\]{}]', str(path))
             or path.resolve(strict=exists) != path):
         raise ValueError('Require canonical absolute local paths without symlinks or shell syntax')
     return path

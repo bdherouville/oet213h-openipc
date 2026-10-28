@@ -113,6 +113,12 @@ class ImportTests(unittest.TestCase):
             source.archive_arguments(['unknown=/tmp/example'])
         with self.assertRaises(ValueError):
             source.relative('../escape')
+        base = Path(self.temp.name).resolve()
+        accented = base / 'jean-françois'
+        accented.mkdir()
+        self.assertEqual(source.canonical(accented), accented)
+        with self.assertRaises(ValueError):
+            source.canonical(base / 'Bob Smith', exists=False)
 
 
 class ConfigurationTests(unittest.TestCase):

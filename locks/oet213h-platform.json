@@ -5,7 +5,7 @@
   "files": {
     "br-ext-oet213h/imported/board/uniview/oet213h/reproducible/kernel.config": "7c248f7879bd5af22228e4f0460fa8029f8c4a4ab763bbbd13f57d1ebb6fe968",
     "br-ext-oet213h/imported/board/uniview/oet213h/reproducible/kernel.patch": "4ca29ae2a676264154357f5a063bc4a858abf68e98c9c3cfa9e5a10f4f46faa5",
-    "br-ext-oet213h/imported/board/uniview/oet213h/reproducible/ram-boot.dtsi": "fc1e3366f15417ec62985886fc7a9a1d7365a1dd7e5b7b644650b6d5d905aaf6",
+    "br-ext-oet213h/imported/board/uniview/oet213h/reproducible/ram-boot.dtsi": "4783a019c4f25bfb6fd630c946b3807f6bbb5296c51fd4619f2891d24119fb8e",
     "br-ext-oet213h/imported/board/uniview/oet213h/reproducible/busybox.config": "02dded2453601fc3f39c66512ae4c48dba018681a422514fe18dba6c70703c82",
     "br-ext-oet213h/imported/board/uniview/oet213h/reproducible/fb/Makefile": "11e2faaabc483424a7df13036290b5ba053bfff9c1b4e30f67ede5d2186196e9",
     "br-ext-oet213h/imported/kernel/oet_fb.c": "2b3c26cdfa5e742a5265a0b43ba473a4777624130a87ab91b42df1de0b3590fa",
@@ -44,8 +44,8 @@
     "tools/firmware/prepare_s543_media.py": "98b4fa963c9875c0ba928a3d485a651087e2b3214a5e4aa631849d9070a15f49",
     "tools/firmware/prepare_s543_isp.py": "d5c91886b2c39425ffb0a22756624ca233a64b10d2b656f18679d9f3e886e854",
     "br-ext-oet213h/package/oet-s543-platform/busybox-s543.config": "b5a16696ae5f6868133d4e5406202327214282ef8f021349d497f42dc6e33ff5",
-    "br-ext-oet213h/package/oet-s543-platform/Config.in": "fe1e5c8494d673f7185a1cb7d48162b06651eeda426f08f6855238fd46bff032",
-    "br-ext-oet213h/package/oet-s543-platform/oet-s543-platform.mk": "678c0c025e255d9128ede4f710ed22c1dab45c0a002b675573ab220b8213c6ff",
+    "br-ext-oet213h/package/oet-s543-platform/Config.in": "425d1d8eb8e70fefaeca743c1b2129235607349e315d24542947fed8e12ead19",
+    "br-ext-oet213h/package/oet-s543-platform/oet-s543-platform.mk": "8ae723632b15cef160dbed21a4d60dae5c64c328de08698181adee471cfaf5e3",
     "br-ext-oet213h/package/oet-s543-media/Config.in": "5f000b537be54242881192d3da855b3ec580fc3ab00469644fb70a8ff7232974",
     "br-ext-oet213h/package/oet-s543-media/oet-s543-media.mk": "5f6fc788383dee8b58d57738a3f9079314cdc74cad9d8fcd35dc4cba52318975",
     "br-ext-oet213h/package/oet-s543-isp/Config.in": "2893b7400cc36e1863e2d5541d8039129101b3576367e0fee8f847658796a7fd",
@@ -100,7 +100,12 @@
     "oetd/src/apps.rs": "24a6b1e031e69cf01a8bbb21dd71faddab55de4e8fd0bcfb7b886d201df9d377",
     "docs/spec/oetd-apps.md": "924322cce50e4536ef905d6cda6587e1c1e968c8afe7d732590dfe121d3c7e67",
     "docs/spec/oetd-ui.md": "b0787c052673350beed986df15a1c3a3068f9d13f2cb88fbedef41ef4a8aa1b0",
-    "oetd/src/mcp.rs": "c296a343c9eab88608ecbe0ba3499d3ec994fcab336e75a71c58623bfec66702"
+    "oetd/src/mcp.rs": "c296a343c9eab88608ecbe0ba3499d3ec994fcab336e75a71c58623bfec66702",
+    "contrib/oet213h/oet-start.sh": "cf1b146643a2f20a3caa789ec7118b111ec6c76cbaae2e2c9d39270b41bde925",
+    "contrib/oet213h/ram-admission-init.sh": "744400851f1007742815ddcdc4568cf50c9eecc49a25feeb49908aa92885c2d9",
+    "contrib/oet213h/flash-inittab": "d4f0a5219e35982b6cb6f36fb2311c8e0dbbb833c5b2409212e8ae5606adbf50",
+    "general/overlay/init": "0b43901aee939a96f92f67fe221a273e8e54b18eb2dfc0e04fc86293d2d80c5e",
+    "general/overlay/usr/sbin/sysupgrade": "d114966497efda47261846a6d4deb80a9eb629f828978f61a47558937b597345"
   },
   "archives": {
     "buildroot": {

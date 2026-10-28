@@ -22,7 +22,6 @@ import import_platform as files
 
 ROOT = files.ROOT
 REFERENCE_SHA = '1e224a7e80a1b8b5cdfd88b13f1a314a067fbcf1f408bad719fd29565f731d8a'
-DTB_SHA = '383806b1ce078587551a41a7134f37c3d56d2aa3a7882990f0807321c5c15271'
 INIT = Path(__file__).with_name('ram-admission-init.sh')
 EPOCH = 1789124434
 # The eMMC boot (docs/spec/oetd-flash.md): OpenIPC's own /init and sysupgrade, unchanged, over the
@@ -88,8 +87,10 @@ def member(name, content, mode):
     return raw + content + bytes(-len(content) % 4)
 
 
-# L3 app binaries the platform never runs; dropped to stay under U-Boot's 16 MiB bootm limit.
-REMOVED = ('usr/bin/oet-web',)
+# L3 app binaries the platform never runs (dropped to stay under U-Boot's 16 MiB bootm limit), and
+# the stock data-extent and USB helper scripts that oetd's storage and usb backends replaced.
+REMOVED = ('usr/bin/oet-capture-session', 'usr/bin/oet-jpeg', 'usr/bin/oet-store', 'usr/bin/oet-ui',
+    'usr/bin/oet-web', 'usr/sbin/oet-web-start', 'usr/sbin/oet-emmc', 'usr/sbin/oet-usb')
 
 
 def rewrite(data, init, added=None, removed=(), changed=None):
@@ -213,7 +214,7 @@ def build(reference, output, execute=False, platform=None):
     source = platform / 'output/build/linux-custom'
     host = platform / 'output/host'
     dtb = 'arch/arm/boot/dts/hi3516cv500-demb.dtb'
-    files.checked(source / dtb, DTB_SHA)
+    dtb_sha = files.digest(source / dtb)  # the DTS inputs are pinned in the lock; the DTB is recorded, not pinned
     config = files.regular(source / '.config').read_text()
     if config.splitlines().count('CONFIG_INITRAMFS_SOURCE=""') != 1:
         raise ValueError('Unexpected platform initramfs config')
@@ -224,7 +225,7 @@ def build(reference, output, execute=False, platform=None):
     data, release, count = rewrite(reference.read_bytes(), INIT.read_bytes(), added, REMOVED,
                                    {'etc/hostname': HOSTNAME, 'usr/lib/os-release': OS_RELEASE_RAM})
     report = {'status': 'offline_plan_no_device', 'reference_sha256': REFERENCE_SHA,
-        'dtb_sha256': DTB_SHA, 'release': release, 'preserved_entries': count,
+        'dtb_sha256': dtb_sha, 'release': release, 'preserved_entries': count,
         'changed_payloads': ['init', 'etc/oet-release', 'etc/hostname', 'usr/lib/os-release', *sorted(added)],
         'removed_payloads': list(REMOVED),
         'device_accessed': False,
@@ -262,7 +263,7 @@ def build(reference, output, execute=False, platform=None):
             'KBUILD_BUILD_VERSION': '1', 'KBUILD_BUILD_TIMESTAMP': 'Fri Sep 11 11:00:34 UTC 2026',
             'SOURCE_DATE_EPOCH': str(EPOCH), 'CCACHE_DISABLE': '1', 'GIT_DIR': '.',
             'XZ_DEFAULTS': '--threads=1'}
-        argv = ['make', '--no-print-directory', '-C', str(kernel), '-j6', 'ARCH=arm',
+        argv = ['make', '--no-print-directory', '-C', str(kernel), '-j' + str(os.cpu_count() or 2), 'ARCH=arm',
             'CROSS_COMPILE=' + str(host / 'bin/arm-openipc-linux-gnueabi-'),
             'HOSTCC=/usr/bin/gcc', 'HOSTCFLAGS=-O2 -fcommon -std=gnu17',
             'KCFLAGS=-Wno-attribute-alias', 'WERROR=0', 'REGENERATE_PARSERS=1', 'zImage']
@@ -278,7 +279,8 @@ def build(reference, output, execute=False, platform=None):
                 raise ValueError('Unexpected kernel configuration changes: ' + repr(delta))
             report['kernel_config_delta'] = delta
             subprocess.run(argv, env=env, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=1800)
-        files.checked(kernel / dtb, DTB_SHA)
+        if files.digest(kernel / dtb) != dtb_sha:
+            raise ValueError('DTB changed by the RAM relink')
         compressed = (kernel / 'usr/initramfs_data.cpio.xz').read_bytes()
         if lzma.decompress(compressed) != data:
             raise ValueError('Compiled initramfs differs from composed archive')

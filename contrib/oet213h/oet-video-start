@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+loaded=
+trap 'for module in $loaded; do rmmod "$module" || true; done' EXIT
+insmod /lib/modules/open_gdc.ko 
+loaded="open_gdc $loaded"
+insmod /lib/modules/open_chnl.ko 
+loaded="open_chnl $loaded"
+insmod /lib/modules/open_rc.ko 
+loaded="open_rc $loaded"
+insmod /lib/modules/open_vedu.ko 
+loaded="open_vedu $loaded"
+insmod /lib/modules/open_h264e.ko 
+loaded="open_h264e $loaded"
+insmod /lib/modules/open_venc.ko 
+loaded="open_venc $loaded"
+insmod /lib/modules/open_aio.ko 
+loaded="open_aio $loaded"
+insmod /lib/modules/open_acodec.ko 
+loaded="open_acodec $loaded"
+insmod /lib/modules/open_ai.ko 
+loaded="open_ai $loaded"
+insmod /lib/modules/open_ao.ko 
+loaded="open_ao $loaded"
+trap - EXIT
+echo OET_VIDEO_MODULES_READY

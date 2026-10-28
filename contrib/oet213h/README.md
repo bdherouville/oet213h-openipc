@@ -19,7 +19,9 @@ writes only when given `--execute`. Every output directory must be a new, immedi
 | Target ABI | ARMv7 Cortex-A7, EABI, glibc, soft-float calling convention |
 | Display and touch | `/dev/fb1`, ARGB1555, 600×1024 portrait; GT911 |
 
-Every build input under `br-ext-oet213h/` and `tools/firmware/` is listed with its sha256 in
+Every build input under `br-ext-oet213h/` and `tools/firmware/`, the oetd sources, and the scripts
+that go into the image as-is (`contrib/oet213h/{ram-admission-init.sh,oet-start.sh,flash-inittab}`,
+`general/overlay/init`, `general/overlay/usr/sbin/sysupgrade`) are listed with their sha256 in
 `locks/oet213h-platform.json`. When you edit one of those files, update its hash in the same change.
 
 `make BOARD=oet213h_s543_platform` runs both steps below into a fresh `build/oet213h-<timestamp>-*`.
@@ -27,7 +29,7 @@ Every build input under `br-ext-oet213h/` and `tools/firmware/` is listed with i
 ## Platform build (kernel and modules)
 
 ```sh
-python3 contrib/oet213h/configure_platform.py --output $PWD/build/oet213h-platform-<name> --execute --build --jobs 6
+python3 contrib/oet213h/configure_platform.py --output $PWD/build/oet213h-platform-<name> --execute --build --jobs 6 --cargo $(rustc --print sysroot)/bin/cargo
 ```
 
 Leave out `--build` to run only `defconfig` and `show-info`. The build is fully offline: the cache
@@ -49,6 +51,8 @@ This takes the kernel from `--platform` (default `build/oet213h-platform-first`)
 (sha256 `1e224a7e…`), and replaces only init with `ram-admission-init.sh`. To boot the result,
 copy it to `/var/lib/tftpboot/`; then, from U-Boot, `tftpboot 82000000 <host>:<file>; bootm 82000000`.
 Booting it is the user's step. Nothing is written to eMMC.
+`oet-camera-start` and `oet-video-start` are byte-identical reference copies of the rootfs module-load
+scripts (`/usr/sbin/`): the image keeps the cpio's own members, `rewrite()` never replaces an existing one.
 
 ## Toolchain SDK
 
@@ -59,13 +63,20 @@ python3 contrib/oet213h/sdk.py \
   --output $PWD/output-oet213h-sdk-<name> --execute
 ```
 
-`cxx_support.py` adds the GCC 13.3.0 C++ headers that the pinned toolchain archive is missing.
 oetd links with `output-oet213h-sdk-first/bin/arm-openipc-linux-gnueabi-gcc`.
+
+## Not in git
+
+| File | sha256 | Origin |
+| --- | --- | --- |
+| `build/oet213h-reference-rootfs.cpio` | `1e224a7e80a1b8b5cdfd88b13f1a314a067fbcf1f408bad719fd29565f731d8a` | the private reference rootfs: `build_ram_admission.py` composes the image from it and `oetd.mk` extracts `/opt/oet-camera` from it (`configure_platform.py` refuses to start without it); copy it from the bench host |
+| `build/oet213h-platform-cache/` | the 5 archives, each pinned in `locks/oet213h-platform.json` (`archives`) | filled once by `import_platform.py --cache-archives` |
+| `build/oet213h-platform-cache/host/` | the 18 host source archives, each pinned in the lock (`host_archives`) | the same import, from the qualified native offline cache |
 
 ## Tests
 
 ```sh
-cd contrib/oet213h && python3 -B -m unittest test_platform test_sdk test_cxx_support test_ram_admission
+cd contrib/oet213h && python3 -B -m unittest test_platform test_sdk test_ram_admission
 ```
 
 ## Limits

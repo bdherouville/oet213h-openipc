@@ -15,6 +15,7 @@ Settings: OET_SERIAL, OET_BAUD, OET_HOST_OPENIPC, OET_SSH_USER, OET_TFTP_SERVER,
 import argparse
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -23,13 +24,19 @@ SERIAL = os.environ.get("OET_SERIAL", "/dev/ttyUSB0")
 BAUD = int(os.environ.get("OET_BAUD", "115200"))
 HOST = os.environ.get("OET_HOST_OPENIPC")  # the board IP once OpenIPC runs; U-Boot uses another one
 USER = os.environ.get("OET_SSH_USER", "root")
-TFTP_SERVER = os.environ.get("OET_TFTP_SERVER", "192.168.0.116")
+TFTP_SERVER = os.environ.get("OET_TFTP_SERVER")  # this host's LAN IP: CLAUDE.local.md, never a default here
+UBOOT_IP = os.environ.get("OET_HOST_UBOOT")  # the board's IP for the TFTP transfer: `setenv ipaddr`, RAM only, never saveenv
 CONSOLE_PASSWORD = os.environ.get("OET_CONSOLE_PASSWORD")
 
-# Shared with .claude/hooks/flash_guard.py: one list of what may write flash.
+# Shared with .claude/hooks/flash_guard.py: one list of what may write flash. DEV is a flash device node
+# (the hook asks on any mention of one; here only a write to one is refused, so reads still run).
+DEV = r"['\"]?/dev/(block/)?(mmcblk|mtd)"
 FLASH = re.compile(
-    r"\bsf\s+(erase|write|update)\b|\bmmc\s+(write|erase)\b|\bsysupgrade\b|\bfw_setenv\b"
-    r"|\bsaveenv\b|\bflash_erase\b|\bflashcp\b|\bnandwrite\b|\bdd\b[^|;&]*\bof=/dev/(mmcblk|mtd)"
+    r"\bsf\s+(erase|write|update)\b|\bmmc\s+(write|erase)\b|\bnand\s+(erase|write)\b|\benv\s+save\b"
+    r"|\bsysupgrade\b|\bfw_setenv\b|\bsaveenv\b|\bflash_erase(all)?\b|\bflashcp\b|\bnandwrite\b"
+    r"|\bubiformat\b|\bmkfs\b|\bmtd_debug\s+(erase|write)\b"
+    r"|\bdd\b[^|;&]*\bof=" + DEV + r"|>\s*" + DEV + r"|\b(cp|tee|install)\b[^|;&]*\s" + DEV,
+    re.I,
 )
 PROMPT = re.compile(rb"(uboot # |[#$] |login: |@\S*>)$")  # last: stock "User@/root>"
 UBOOT = re.compile(rb"uboot # $")
@@ -53,8 +60,10 @@ def linux_prompt(port):
     try:
         seen = read_until(port, PROMPT, 3)
     except TimeoutError:
-        # The stock shell prints nothing on Ctrl-C. U-Boot always answers Ctrl-C, so an Enter is safe here.
-        port.write(b"\n")
+        # The stock shell prints nothing on Ctrl-C. A one-space line is a no-op at U-Boot's CLI and the
+        # shells still print a prompt; a bare Enter would repeat the last U-Boot command when Ctrl-C went
+        # unanswered because one is still running (a stuck tftpboot).
+        port.write(b" \n")
         seen = read_until(port, PROMPT, 3)
     if seen.endswith(b"login: "):  # stock firmware console
         if not CONSOLE_PASSWORD:
@@ -76,8 +85,13 @@ def uboot(port, cmd, timeout=15):
 
 
 def boot(port, filename, timeout=120, wait=0):
-    """RAM-boot only: tftpboot + bootm. Never touches the U-Boot environment or flash.
+    """RAM-boot only: [setenv ipaddr] + tftpboot + bootm. Never saves the U-Boot environment, never writes flash.
     `wait` > 0: no shell to reboot from (a kernel panic): wait that long for the user's power cycle."""
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", filename):  # it goes unquoted onto the U-Boot command line
+        raise PermissionError(f"refused, not a plain file name: {filename!r}")
+    server = tftp_server()
+    if UBOOT_IP and not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", UBOOT_IP):  # it goes unquoted onto the U-Boot command line
+        raise PermissionError(f"OET_HOST_UBOOT is not an IPv4 address: {UBOOT_IP!r}")
     port.reset_input_buffer()
     port.write(b"\x03")
     try:
@@ -108,8 +122,10 @@ def boot(port, filename, timeout=120, wait=0):
             if b"autoboot" in buf:  # the stock CLI drops a reboot that is followed by Ctrl-C
                 port.write(b"\x03")
             buf += port.read(port.in_waiting or 1)
+    if UBOOT_IP:  # the stock env says ipaddr=192.168.0.2 (the stock firmware's IP): use ours for this boot only
+        uboot(port, f"setenv ipaddr {UBOOT_IP}")
     print(uboot(port, "printenv ethaddr ipaddr serverip"), end="")
-    out = uboot(port, f"tftpboot 82000000 {TFTP_SERVER}:{filename}", 120)
+    out = uboot(port, f"tftpboot 82000000 {server}:{filename}", 120)
     print(out, end="")
     if "Bytes transferred" not in out:
         raise RuntimeError("TFTP transfer failed; the board stays at U-Boot")
@@ -132,10 +148,17 @@ def run(port, cmd, timeout=15, allow_flash=False):
     # the executed echoes print the contiguous __OET<pid>__ markers.
     port.write(f'echo __OET""{pid}__S; {cmd}; echo __OET""{pid}__$?\n'.encode())
     tag = f"__OET{pid}__".encode()
-    out = read_until(port, re.compile(tag + rb"(\d+)"), timeout)
-    m = re.search(tag + rb"(\d+)", out)
+    end = re.compile(tag + rb"(\d+)\r?\n")  # the terminator: "127" can arrive as "1" then "27\n"
+    out = read_until(port, end, timeout)
+    m = end.search(out)
     body = out[re.search(tag + rb"S\r?\n", out).end(): m.start()].replace(b"\r", b"")
     return body.decode(errors="replace").rstrip("\n"), int(m.group(1))
+
+
+def tftp_server():
+    if not TFTP_SERVER:
+        raise RuntimeError("OET_TFTP_SERVER is not set; see CLAUDE.local.md")
+    return TFTP_SERVER
 
 
 def open_port():
@@ -157,6 +180,8 @@ def main(argv=None):
     s = sub.add_parser("push")
     s.add_argument("file")
     s.add_argument("dest")
+    s.add_argument("-t", type=float, default=120)
+    s.add_argument("--allow-flash", action="store_true")
     sub.add_parser("reboot")
     b = sub.add_parser("boot")
     b.add_argument("file", help="file name inside the TFTP root")
@@ -165,15 +190,20 @@ def main(argv=None):
     fe = sub.add_parser("fetch")
     fe.add_argument("name", help="file name inside the TFTP root")
     fe.add_argument("dest")
+    fe.add_argument("--allow-flash", action="store_true")
     a = p.parse_args(argv)
 
+    # A destination under /dev/ is a device write, which FLASH cannot see in a file name.
+    if a.action in ("push", "fetch") and re.search(r"(^|/)dev/", os.path.normpath(a.dest)) and not a.allow_flash:
+        raise PermissionError(f"refused, writes a device node: {a.dest!r}; ask the user, then pass --allow-flash")
     if a.action == "push":
         if not HOST:
             raise RuntimeError("OET_HOST_OPENIPC is not set; see CLAUDE.local.md")
         # RAM boots regenerate host keys on every boot, so a known_hosts entry is always stale.
         with open(a.file, "rb") as f:
             return subprocess.call(["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-                                    "-o", "LogLevel=ERROR", f"{USER}@{HOST}", f"cat > '{a.dest}'"], stdin=f)
+                                    "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", f"{USER}@{HOST}",
+                                    f"cat > {shlex.quote(a.dest)}"], stdin=f, timeout=a.t)
     with open_port() as port:
         if a.action == "run":
             out, rc = run(port, a.cmd, a.t, a.allow_flash)
@@ -186,7 +216,8 @@ def main(argv=None):
                 sys.stdout.flush()
             return 0
         if a.action == "fetch":
-            out, rc = run(port, f"tftp -g -r '{a.name}' -l '{a.dest}' {TFTP_SERVER} && chmod +x '{a.dest}'", 120)
+            name, dest = shlex.quote(a.name), shlex.quote(a.dest)
+            out, rc = run(port, f"tftp -g -r {name} -l {dest} {tftp_server()} && chmod +x {dest}", 120)
             print(out)
             return rc
         if a.action == "boot":
@@ -201,5 +232,5 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (PermissionError, RuntimeError, TimeoutError) as e:
+    except (PermissionError, RuntimeError, TimeoutError, subprocess.TimeoutExpired) as e:
         sys.exit(f"oet: {e}")

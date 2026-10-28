@@ -10,4 +10,4 @@ config BR2_PACKAGE_OET_S543_PLATFORM_SOURCE
 	string "Verified S543 source staging root"
 	depends on BR2_PACKAGE_OET_S543_PLATFORM
 	help
-	  Isolated hash-verified inputs produced by configure_s543_buildroot.py.
+	  Isolated hash-verified inputs produced by configure_platform.py.

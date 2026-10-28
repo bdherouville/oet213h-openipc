@@ -59,6 +59,8 @@ class Admission(unittest.TestCase):
         self.assertNotEqual(release, plain[1])
         with self.assertRaises(ValueError):  # absent member
             ram.rewrite(data, b'new init', removed=('usr/bin/oet-web',))
+        for name in ram.REMOVED:  # the L3 binaries the reference cpio carries: nothing the platform starts names them
+            self.assertNotIn(name.rsplit('/', 1)[1], ram.OET_START.read_text() + ram.INIT.read_text())
 
     def test_malformed_traversal_duplicate_and_hardlink_delta_refused(self):
         for data in (b'bad', self.fixture()[:-3], entry('../init') + entry('TRAILER!!!'),
@@ -99,7 +101,7 @@ class Admission(unittest.TestCase):
         self.assertIn('udhcpc -i eth0', text)
         steps = ('/usr/sbin/oet-camera-start', '/usr/sbin/oet-video-start', 'insmod /lib/modules/oet_fb.ko',
             'echo "OET_MEDIA', 'insmod /lib/modules/fat.ko', 'insmod /lib/modules/vfat.ko', 'dmesg -n 1',
-            '/usr/sbin/oetd </dev/null >/dev/console 2>&1 &', 'ln -sf /usr/sbin/oetd /bin/nc')
+            'while /usr/sbin/oetd </dev/null >/dev/console 2>&1; [ $? -eq 134 ]; do sleep 2; done ) &', 'ln -sf /usr/sbin/oetd /bin/nc')
         positions = [text.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
         self.assertIn('on tmpfs /run', text)
