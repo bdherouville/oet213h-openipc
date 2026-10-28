@@ -17,7 +17,7 @@ Status: see [INDEX.md](../INDEX.md).
 | --- | --- |
 | Kernel module | `oet_fb.ko` (source `br-ext-oet213h/imported/kernel/oet_fb.c`, built by the platform build) |
 | Device node | `/dev/fb1`: 600×1024 ARGB1555, stride 1200, 2 frames (virtual 600×2048), DMA at 0x80800000. `/dev/fb0` is U-Boot's 256×153 simplefb |
-| Loaded by | `contrib/oet213h/ram-admission-init.sh` → `insmod /lib/modules/oet_fb.ko` |
+| Loaded by | `contrib/oet213h/oet-start.sh:28` (called by `ram-admission-init.sh`) → `insmod /lib/modules/oet_fb.ko` |
 
 ## Smoke test
 

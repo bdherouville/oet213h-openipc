@@ -19,7 +19,7 @@ Status: see [INDEX.md](../INDEX.md).
 | Kernel config / module | `hisi-femac`, built in |
 | DTS node | `/soc/ethernet@10010000`, `/soc/mdio@10011100` |
 | Device node | `eth0` |
-| Brought up by | `contrib/oet213h/ram-admission-init.sh`: copies the U-Boot `ethaddr` onto `eth0` (the driver would otherwise pick a random MAC), then `udhcpc -i eth0 -b` |
+| Brought up by | `contrib/oet213h/oet-start.sh:18-21` (called by `ram-admission-init.sh`): copies the U-Boot `ethaddr` onto `eth0` (the driver would otherwise pick a random MAC), then `udhcpc -i eth0 -b` |
 
 The driver never sees U-Boot's MAC, because the DTB is appended to the uImage and the command line is built in.
 That is why init copies it across. Without that step, a DHCP reservation could never match.

@@ -17,7 +17,7 @@ Status: see [INDEX.md](../INDEX.md).
 | --- | --- |
 | Modules | `open_aio`, `open_acodec`, `open_ao` (plus the open_osal/base/sys stack) |
 | Device node / API | `/dev/acodec` (ioctls), MPP `HI_MPI_AO_*` through `/opt/oet-camera/libmpi.so`; `/sys/class/gpio/gpio50` |
-| Loaded by | `/usr/sbin/oet-video-start` from `ram-admission-init.sh` |
+| Loaded by | `/usr/sbin/oet-video-start` from `contrib/oet213h/oet-start.sh:27` |
 | Sequence | VB pool 4096×12 → SYS_Init → acodec reset, I2S1 FS 48 kHz, DAC L/R power on and unmute → AO attr 48 kHz mono 16-bit, 960 samples/frame → AO_Enable, EnableChn, SetVolume → amplifier on → SendFrame… → amplifier off |
 
 ## Smoke test
@@ -54,7 +54,7 @@ Heard by the user: "Barres + bip OK" (and earlier "j'ai entendu le haut parleur"
 
 - Kind: output command
 - `get`: `{ "amp": bool, "volume_db": int, "level": 0-32767 }` (level = output RMS, which feeds the volume meter)
-- `set`: `tone <hz> <ms>`, `play <pcm-48k-mono>`, `volume <db>`
+- `set`: `tone <hz> <ms>`, `volume <db>` (oetd/src/backend/speaker.rs:48). PCM playback is `stream pcm play` on the socket ([oetd-services.md](../oetd-services.md)), not a `set`.
 - Screen tile: speaker icon with a live output volume meter
 
 ## Known limits

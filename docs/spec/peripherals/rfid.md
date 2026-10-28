@@ -60,7 +60,7 @@ Checksums: phone `20+04+08+f9+7c+8a = 0x22B → 2b`, and the badge's full frame 
 
 - Kind: input event
 - Event: `{ "id": "rfid", "uid": "44b9…", "len": 4, "random": bool }`. `random` is true when the UID starts with `0x08`; oetd de-duplicates the repeats sent while the card stays in the field
-- `set` (later, once verified): `led red|green`, `beep`, through `FF F1 …` frames
+- `set`: none, rfid is read-only (oetd/src/backend/mod.rs:75). The reader's LED and beep are the `status-led` and `buzzer` ids.
 - Screen tile: card icon showing the last UID (masked in the UI) and the time of the last read
 
 ## Known limits

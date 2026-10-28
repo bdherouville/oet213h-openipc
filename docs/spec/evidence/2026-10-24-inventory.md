@@ -120,7 +120,7 @@ That note gave a different symbol offset and size (0xe38, 1620 bytes), so its co
 On the live board, `gpiochip` 0–88 cover 12 PL061 banks of 8 lines each, at `0x120d0000`–`0x120db000`.
 
 **Second unit** (ethaddr `48:ea:63:xx:xx:aa`, still on stock firmware; the eMMC dump is in
-`../stock-firmwares/emmc-48ea63f940f2-20261024/`, hashes in its README). The `kernel` partition there holds a newer stock uImage
+`../stock-firmwares/emmc-48ea63xxxxxx-20261024/`, hashes in its README). The `kernel` partition there holds a newer stock uImage
 "Linux-4.9.37", built 2020-05-15 (sha256 `7e316b11…`, REA `inspect_firmware_regions`, evidence `ev_e4a6b5ec…`). Extracting it with
 REA `extract_firmware` (evidence `ev_21862f87…`) gives a `kgpio.ko` with sha256 `427afd5e…`. In that build
 `gstGpioQPTSV2R2B09` sits at `.data+0xe38` and is 1620 bytes long, which is the build the earlier RE note described. Decoding it gives

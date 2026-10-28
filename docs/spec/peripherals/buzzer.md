@@ -65,5 +65,5 @@ User: "Oui, le buzzer fonctionne".
 
 ## Known limits
 
-- Beep length is fixed by the firmware (~500 ms); no tone or duration control.
+- Beep length is fixed by the firmware (~500 ms); no tone or duration control. What data values other than `01` drive is unknown (the firmware copies the byte to an output).
 - `/dev/ttyAMA1` is shared with the reader and the LED: oetd must own it alone.

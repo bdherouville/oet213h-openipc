@@ -57,7 +57,7 @@ Sun Oct 25 10:01:44 UTC 2026
 
 - Kind: state
 - `get`: `{"time": "2026-10-25T10:01:44Z", "valid": true}`. `valid` is false while the year is before 2026, so an unset clock reads as invalid.
-- `set`: `{"time": "<ISO 8601 UTC>"}` → `date -u -s` plus `hwclock -u -w`. An app with network access can sync it.
+- `set`: an ISO time such as `2026-10-25T10:01:44Z` (oetd/src/backend/rtc.rs:42) → `date -u -s` plus `hwclock -u -w`. An app with network access can sync it.
 - Screen tile: the clock, greyed while `valid` is false
 
 ## Known limits

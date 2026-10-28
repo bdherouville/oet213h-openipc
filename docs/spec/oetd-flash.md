@@ -144,7 +144,7 @@ Files staged in `/tmp` match the host: `uImage.hi3516cv500` `5644beb9…` (2,201
    jffs2: ... Cowardly refusing to erase blocks on filesystem with no valid JFFS2 nodes
    mount: mounting /dev/mtdblock2 on /overlay failed: Input/output error
    Formatting flash...                          # OpenIPC /init, first boot: rootfs_data held old cache data
-   OET_NET mac=48:ea:63:f9:40:f2
+   OET_NET mac=48:ea:63:xx:xx:xx
    ```
    Two problems on this boot:
    - `/proc` was missing (`cat: can't open '/proc/sys/kernel/random/boot_id'`, storage `mounted:false`);
@@ -180,3 +180,12 @@ Files staged in `/tmp` match the host: `uImage.hi3516cv500` `5644beb9…` (2,201
    The `/etc` marker was still there after it. (From a RAM boot, sysupgrade says "Could not move into RAM;
    flashing in place instead": the initramfs cannot pivot_root. That is harmless there, since the eMMC
    rootfs is not in use.)
+6. **Update 2026-10-28** (review build: oetd abort handler + group kill, `panic=10`, lights DTS node dropped,
+   stock `oet-emmc`/`oet-usb` removed), from the RAM boot of the same build, files fetched by TFTP into `/tmp`
+   and checked: `uImage.hi3516cv500` `bb739b6a…` (2,200,244 B), `rootfs.squashfs.hi3516cv500` `ea22b247…`
+   (8,585,216 B). `sysupgrade -z --kernel=… --rootfs=…`: the board rebooted while `tools/oet run` waited, so the
+   script's own output was lost under the new system's `OETD` lines (read it with `tools/oet log` next time).
+   After: `head -c 2200244 /dev/mtdblock0` and `head -c 8585216 /dev/mtdblock1` hash exactly as the two files;
+   `/proc/mounts` has `/dev/mtdblock2 /overlay jffs2` and `overlay /`; `GITHUB_VERSION="9634c105185542174dfc"`
+   (no `-ram`); `panic=10` in `/proc/cmdline`; `/usr/sbin/oet-start` has the `[ $? -eq 134 ]` loop; oetd is its own
+   process group leader; `describe` answers; :80 and :22 listen. oet-data stayed `ro` at `/run/data`.

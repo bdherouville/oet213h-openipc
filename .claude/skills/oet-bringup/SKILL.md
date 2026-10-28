@@ -53,7 +53,7 @@ tools/oet run "cat /sys/kernel/debug/pinctrl/*/pinmux-pins 2>/dev/null | head"
 | DTS | `.../reproducible/ram-boot.dtsi`, appended to the in-tree `hi3516cv500-demb.dts` |
 | Kernel patch | `.../reproducible/kernel.patch`, kept minimal |
 | Kernel driver source | `br-ext-oet213h/imported/kernel/` (`oet_fb.c`, `oet_isp_i2c.c`) |
-| Module / init loading | `br-ext-oet213h/package/oet-s543-*/`, `tools/firmware/prepare_s543_*.py` |
+| Module / init loading | `contrib/oet213h/oet-start.sh` (network, media modules, vfat, oetd; called by `ram-admission-init.sh` and the eMMC inittab), plus the camera and video start scripts (`/usr/sbin/oet-camera-start`, `/usr/sbin/oet-video-start`) from the reference rootfs |
 
 Each of these files is hash-pinned in `locks/oet213h-platform.json`, so update its sha256 in the
 same change.

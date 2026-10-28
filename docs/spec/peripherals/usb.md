@@ -16,16 +16,16 @@ Status: see [INDEX.md](../INDEX.md).
 
 | Item | Value |
 | --- | --- |
-| Kernel config / module | xhci-hcd, usb-storage and usbhid built in. `fat.ko` and `vfat.ko` are in the image (`/lib/modules/`) but **not loaded at boot** (`CONFIG_VFAT_FS=m`); NLS cp437/iso8859-1/utf8 built in |
+| Kernel config / module | xhci-hcd, usb-storage and usbhid built in. `fat.ko` and `vfat.ko` are modules (`CONFIG_VFAT_FS=m`) in `/lib/modules/`, loaded at boot by `contrib/oet213h/oet-start.sh:31`; NLS cp437/iso8859-1/utf8 built in |
 | DTS node | in-tree `hi3516cv500-demb.dts` xHCI node |
 | Device node | `/dev/sdX`, `/dev/sdXN`; a stick shows up as `sd 0:0:0:0` |
-| Loaded by | the kernel at boot; vfat needs `insmod /lib/modules/fat.ko; insmod /lib/modules/vfat.ko` |
+| Loaded by | the kernel at boot; `fat.ko` and `vfat.ko` by `contrib/oet213h/oet-start.sh:31` |
 
 ## Smoke test
 
 ```sh
 # with a FAT32 stick plugged in
-tools/oet run -t 40 "lsusb; dmesg | grep -E 'usb 1-|sd 0:0:0:0'; insmod /lib/modules/fat.ko; insmod /lib/modules/vfat.ko; mkdir -p /run/usb; mount -t vfat -o ro /dev/sda1 /run/usb && df -h /run/usb && umount /run/usb"
+tools/oet run -t 40 "lsusb; dmesg | grep -E 'usb 1-|sd 0:0:0:0'; mkdir -p /run/usb; mount -t vfat -o ro /dev/sda1 /run/usb && df -h /run/usb && umount /run/usb"
 ```
 
 ## Evidence
@@ -46,7 +46,7 @@ sd 0:0:0:0: [sda] 59725824 512-byte logical blocks: (30.6 GB/28.5 GiB)
 sd 0:0:0:0: [sda] Attached SCSI removable disk
 ```
 
-Before `insmod`, `mount -o ro /dev/sda1` failed with `Invalid argument`, and `/proc/filesystems` listed no vfat. After it:
+At that date vfat was not loaded at boot: before `insmod /lib/modules/fat.ko; insmod /lib/modules/vfat.ko`, `mount -o ro /dev/sda1` failed with `Invalid argument`, and `/proc/filesystems` listed no vfat. After it:
 
 ```text
 /dev/sda1 on /run/usb type vfat (ro,relatime,fmask=0077,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,utf8,errors=remount-ro)
@@ -57,12 +57,11 @@ rc=0
 ## oetd
 
 - Kind: input event (plug/unplug) plus state
-- `get`: `{"devices": [{"port": "1-1.3", "id": "8564:1000", "block": "sda", "size_bytes": 30579621888}]}`
+- `get`: `{"devices":[{"block":"sda","size_bytes":30579621888}]}` (oetd/src/backend/usb.rs:23). The port and VID:PID are not reported yet (known gap, usb.rs:2).
 - `set`: none. Mounting is an application decision; oetd only reports devices.
 - Screen tile: a USB indicator, lit while a mass-storage device is present
 
 ## Known limits
 
-- vfat is not loaded at boot. Loading `fat.ko`/`vfat.ko` at init is an open L1 change.
 - No exFAT or NTFS in the kernel: sticks formatted exFAT (common above 32 GB) will not mount.
 - Only one stick on one hub port was tested. Hub power GPIO87 was not toggled.

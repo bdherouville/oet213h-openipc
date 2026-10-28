@@ -16,7 +16,7 @@ Status: see [INDEX.md](../INDEX.md).
 | --- | --- |
 | Modules | `open_aio`, `open_acodec`, `open_ai` |
 | Device node / API | `/dev/acodec` (`ACODEC_SET_MIXER_MIC` IN1, mic gain 7 L/R, input volume dB), MPP `HI_MPI_AI_*` |
-| Loaded by | `/usr/sbin/oet-video-start` from `ram-admission-init.sh` |
+| Loaded by | `/usr/sbin/oet-video-start` from `contrib/oet213h/oet-start.sh:27` |
 | Start-up | the ADC start-up transient reaches the rail; drop the first 15 frames (300 ms) |
 
 ## Smoke test

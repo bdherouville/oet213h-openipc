@@ -1,5 +1,7 @@
 # eMMC (`storage`)
 
+oetd id: `storage` (this page is `emmc.md`, not `storage.md`).
+
 Status: see [INDEX.md](../INDEX.md).
 
 ## Hardware
@@ -16,19 +18,19 @@ Status: see [INDEX.md](../INDEX.md).
 | --- | --- |
 | Kernel config / module | himci, built in; `blkdevparts` from the command line |
 | DTS node | in-tree `10100000.himci` |
-| Device node | `/dev/mmcblk0`; `/dev/mmcblk0p1` = `oet-data` (from 724.5 MiB to the end, `blkdevparts=mmcblk0:-@759693312(oet-data)`); `/dev/mmcblk0boot0`, `/dev/mmcblk0boot1` |
+| Device node | `/dev/mmcblk0`; `/dev/mmcblk0p4` = `oet-data` (from 724.5 MiB to the end, `blkdevparts=mmcblk0:16M@17825792(kernel),304M@122159104(rootfs),16M@440926208(rootfs_data),-@759693312(oet-data)`; [oetd-flash.md](../oetd-flash.md) §1; it was `p1` with the 2026-10-25 command line `blkdevparts=mmcblk0:-@759693312(oet-data)`); `/dev/mmcblk0boot0`, `/dev/mmcblk0boot1` |
 | Loaded by | the kernel at boot |
 
 ## Smoke test (read-only)
 
 ```sh
-tools/oet run -t 60 "dmesg | grep -E 'mmc0|mmcblk0'; dd if=/dev/mmcblk0 bs=1M count=16 2>/dev/null | md5sum; blkid /dev/mmcblk0p1"
-# compare the md5 with the same 16 MiB of the host dump ../stock-firmwares/emmc-48ea63f940f2-20261025-full/mmcblk0-full.bin
+tools/oet run -t 60 "dmesg | grep -E 'mmc0|mmcblk0'; dd if=/dev/mmcblk0 bs=1M count=16 2>/dev/null | md5sum; blkid /dev/mmcblk0p4"
+# compare the md5 with the same 16 MiB of the host dump ../stock-firmwares/emmc-48ea63xxxxxx-20261025-full/mmcblk0-full.bin
 ```
 
 ## Evidence
 
-2026-10-25, unit `48:ea:63:xx:xx:aa`, fresh RAM boot of `oet213h-ram-media.uImage` (boot_id `0d9f572f-b56d-4a3a-917c-63ccef1fffbb`). Nothing was written.
+2026-10-25, unit `48:ea:63:xx:xx:aa`, fresh RAM boot of `oet213h-ram-media.uImage` (boot_id `0d9f572f-b56d-4a3a-917c-63ccef1fffbb`). Nothing was written. The output below predates the 2026-10-27 flash layout: oet-data was then `mmcblk0p1`, it is `mmcblk0p4` now.
 
 ```text
 mmc0: new MMC card at address 0001
@@ -53,9 +55,9 @@ EG_Room_IP.xml  GUIFile  LangFlagEn  Log  PassRecord  TimeTemplate  ValidationTe
 ## oetd
 
 - Kind: state
-- `get`: `{"data": {"mounted": false, "fs": "ext4", "size_bytes": …, "used_bytes": …}}`
+- `get`: `{"mounted":true,"size_bytes":…,"oetd_dir":true,"writable":true,"reason":null}` (oetd/src/backend/storage.rs:28-33; `reason` is the string from `data::blocked()` when not writable)
+- Screen tile: size and mount mode (`ro`, `rw`, `unmounted`), storage.rs:27
 - `set`: none. oetd writes only its device configuration directory `oet-data/oetd/`, through the write sequence of [oetd-ui.md](../oetd-ui.md) §1 (user decision 2026-10-25: device config on `oet-data`, so it survives firmware upgrades).
-- Screen tile: none (shown only as a line in a diagnostics view)
 
 ## Known limits
 

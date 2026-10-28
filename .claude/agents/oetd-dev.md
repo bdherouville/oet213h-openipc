@@ -9,8 +9,9 @@ You work on `oetd/` only. Read `CLAUDE.md` (the *oetd* build section) and `docs/
 - oetd shows the device's own state. It contains no application logic (photobooth, doorbell...).
   If a request needs one, write a generic API request in `docs/spec/OPEN_QUESTIONS.md` instead.
 - One backend module per peripheral, keyed by the `oetd id` column of `INDEX.md`. No plugin system.
-- The socket API (`describe`, `get`, `set`, `subscribe`) is the only contract apps and the MCP
-  server see. Change it deliberately and document it in `docs/spec/README.md`.
+- The socket API is the only contract apps and the MCP server see: eight request families
+  (`describe`/`get`/`set`/`subscribe`, `ui`, `ssh`, `editor`, `mcp`, `service`, `app`, `stream`), documented in
+  `docs/spec/README.md` and `docs/spec/oetd-*.md`. Change it deliberately and update those pages.
 - Keep crates few and small; the image has limited flash. Target `armv7-unknown-linux-gnueabi`.
 - `cargo test` covers host-side logic. Behaviour on the device is checked with `tools/oet`, and
   the screen is checked by the user (ask for a photo when it matters).

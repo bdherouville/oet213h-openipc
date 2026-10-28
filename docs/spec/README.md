@@ -27,7 +27,7 @@ The source of truth for app developers and the oetd MCP server. Rules for editin
 | Bootloader | vendor U-Boot, prompt `uboot # ` | measured (screenlog.0) |
 | Development boot | `tools/oet boot <file>` = `tftpboot 82000000 <host>:<file>; bootm 82000000` (RAM only, no flash write). U-Boot env: `ipaddr=192.168.0.4`, `ethaddr=48:ea:63:xx:xx:bb` (measured) | ../oet213h-doorbell/from-openipc/contrib/oet213h/doorbell_ram.py |
 | RAM console | init from `build_ram_admission.py` prints `OET_OS_RAM_ADMISSION_ONLY`; the older photobooth-built image printed `OET_OPENIPC_RAM_CONSOLE_READY`. Then a shell on the serial console | contrib/oet213h/ram-admission-init.sh |
-| Kernel command line (DTB `bootargs`) | console, `rdinit=/init init=/init root=/dev/mtdblock1 rootfstype=squashfs`, blkdevparts and block2mtd for the flash layout, `mmz=anonymous,0,0x90000000,0x4000000`: full text in [oetd-flash.md](oetd-flash.md) | `ram-boot.dtsi` |
+| Kernel command line (DTB `bootargs`) | console, `rdinit=/init init=/init root=/dev/mtdblock1 rootfstype=squashfs`, blkdevparts and block2mtd for the flash layout, `mmz=anonymous,0,0x90000000,0x4000000`, `panic=10` (2026-10-28: a board halted in a panic stalls the LAN switch it is on, user-confirmed; it reboots instead): full text in [oetd-flash.md](oetd-flash.md) | `ram-boot.dtsi` |
 | Persistent boot | eMMC `kernel` + squashfs `rootfs` + jffs2 `rootfs_data`, installed with OpenIPC `sysupgrade` ([oetd-flash.md](oetd-flash.md)) | — |
 
 ## Flash / eMMC layout
@@ -61,8 +61,19 @@ written there (photobooth repo) is gone: on 2026-10-26 it held the stock kernel 
 ## oetd API
 
 The local socket `/run/oetd.sock` carries JSON lines. Commands: `describe`, `get <id>`,
-`set <id> <value>`, `subscribe`. Peripheral ids are the `oetd id` column of INDEX.md. Custom screen layouts and the web editor (spec, not implemented): [oetd-ui.md](oetd-ui.md).
+`set <id> <value>`, `subscribe`. Peripheral ids are the `oetd id` column of INDEX.md. Custom screen layouts and the web editor (implemented 2026-10-26): [oetd-ui.md](oetd-ui.md).
 Binary streams (`stream pcm …`, `stream h264`) and service binaries (`service …`): [oetd-services.md](oetd-services.md).
 - [oetd-apps.md](oetd-apps.md): installed apps (program, screen, web app), supervised by oetd.
 - [oetd-flash.md](oetd-flash.md): the eMMC layout (block2mtd `kernel`/`rootfs`/`rootfs_data`) and OpenIPC `sysupgrade`.
+- oetd lifecycle (`contrib/oet213h/oet-start.sh`, both boots): SIGTERM is the clean stop (exit 0, stays stopped).
+  SIGABRT/SIGSEGV/SIGBUS (every Rust panic ends in SIGABRT, `panic = "abort"`) run `on_fatal` (main.rs): the camera is
+  stopped under a 2 s bounded lock, then exit 134 = restart after 2 s, or 135 = lock busy, no restart. Restarting
+  oetd without that teardown panics the kernel in the VI interrupt (`gdc_get_node_from_free_list`, measured
+  2026-10-28). Evidence 2026-10-28, RAM image, camera streaming, `kill -6 $(pidof oetd)`: console
+  `OETD abort: camera stopped`, 2 s later `OETD data already mounted at /run/data` … `OETD ready`, new pid 915
+  (was 770), `describe` answers, uptime continuous. The abort also SIGTERMs oetd's process group (oetd is its
+  own group leader, `setpgid(0, 0)`) and the active app's group, so the restart can bind :80/:8080 again:
+  measured 2026-10-28, old `httpd` 785 gone, new `httpd` 838 child of the new oetd 833 on :80. `dropbear`
+  daemonises into its own session and survives; the old instance keeps serving :22 (harmless; `-F` would
+  keep it in the group, not done yet).
 - [oetd-mcp.md](oetd-mcp.md): the MCP server (`oetd mcp`, :8080/mcp, bearer token), every tool one socket request.

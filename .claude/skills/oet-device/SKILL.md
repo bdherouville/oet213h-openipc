@@ -14,8 +14,9 @@ two readers on one tty steal bytes from each other, and an ad-hoc script will no
 tools/oet run "uname -a; cat /proc/cmdline"   # stdout = output, exit code = the command's rc
 tools/oet run -t 120 "<slow cmd>"              # default timeout 15 s
 tools/oet log -t 40                            # passive: watch a boot, sends nothing
-tools/oet push target/armv7-unknown-linux-gnueabi/release/oetd /tmp/oetd
-tools/oet run "chmod +x /tmp/oetd && /tmp/oetd --version"
+tools/oet push build/x /run/x                  # over SSH (cat > dest)
+tools/oet fetch x /run/x                       # the board pulls x from the TFTP root; /tmp is noexec, so run binaries from /run
+tools/oet run "chmod +x /run/x && /run/x --version"
 tools/oet reboot
 tools/oet boot oet213h-ram-x.uImage            # RAM boot from TFTP; prints U-Boot env and the boot log
 ```
@@ -38,8 +39,8 @@ agent. Redirect to a file on the host and grep it rather than pasting it whole:
 
 ## Recovery limits
 
-- The device runs from RAM. A reboot loses everything pushed to `/tmp` and every loaded module.
-  Rebooting back into OpenIPC means a TFTP boot from U-Boot, which is the user's call: ask.
+- Since the eMMC install (2026-10-27) the platform boots from the eMMC; the RAM boot (`tools/oet boot`) is the dev path.
+  A reboot loses everything pushed to `/tmp` or `/run` and every loaded module. A RAM boot is a TFTP boot from U-Boot: only through `tools/oet boot`.
 - `run` interrupts any foreground process with Ctrl-C. Start long-running daemons with
   `cmd >/tmp/x.log 2>&1 &` (wrap them with `sh -c '...'`, because `cmd &; echo` is a syntax error).
 - No flash writes, ever, without the user saying so in this turn. See CLAUDE.md, *Device access and safety*.

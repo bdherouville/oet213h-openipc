@@ -51,9 +51,9 @@ User: "oui l'écran s'éteint à chaque bip".
 
 - Kind: output command
 - `get`: `{"on": true}`
-- `set`: `{"on": true|false}`
+- `set`: bare words `on`, `off`, `off <1-60>` (dark for that many seconds, then lit again) (oetd/src/backend/backlight.rs:27-31)
 - Screen tile: none (the screen itself shows it). oetd should switch it back on when the screen is touched, so a dark screen can always be woken.
 
 ## Known limits
 
-- On/off only. Whether the backlight can be dimmed (PWM or a driver chip) is unknown.
+- On/off only. Whether the backlight can be dimmed (PWM or a driver chip) is unknown. Inferred: no PWM channel is free for it, since pwmchip0 has 2 channels and stock uses PWM0/PWM1 for the lights (`PwmLightInit`, E#stock-boot).

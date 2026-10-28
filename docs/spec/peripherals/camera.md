@@ -98,8 +98,8 @@ coloured, wide-angle view of the room: a concrete-block wall and a pipe. The PNG
 ## oetd
 
 - Kind: input (stream)
-- `get`: `{ "streaming": bool, "fps": float, "width": 1920, "height": 1080 }`
-- `set`: `snapshot` (NV21 or JPEG later), `stream on|off`
+- `get`: `{"streaming":bool,"fps":float,"width":1920,"height":1080,"antiflicker":50|60|0}` (oetd/src/backend/camera.rs:25)
+- `set`: `stream on|off` (or bare `on|off`), `antiflicker 50|60|off|cycle` (camera.rs:76-92). No snapshot.
 - Screen tile: the live stream on the VO video layer under `/dev/fb1` (to be built in phase 4), with the fps shown in the tile
 
 ## Known limits

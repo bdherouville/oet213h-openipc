@@ -54,7 +54,7 @@
     "br-ext-oet213h/package/oetd/Config.in": "2d471817ddb745252a5c690fceb781660b19f557384b79d66e5495eaa958d43b",
     "br-ext-oet213h/package/oetd/oetd.mk": "c385c49d5a832fbcdcd0ed8c1194354a6cc54112af4ac68ab2230a8c7edac4c2",
     "br-ext-oet213h/package/oet-s543-media/0001-hifb-clamp-proc-write-memset.patch": "ec3b9216b5f858cf25a0ac22047c987bb61a68bb31c624e98a1b9ec92c65e925",
-    "docs/spec/INDEX.md": "8bcf3107a119bdd12455476496fc80ef862525dbccead17591ab6babbdb5a171",
+    "docs/spec/INDEX.md": "91b385ecf97f6c4b4041a3b95b8f6298942e31f7487fa04e8058d38880bf2c05",
     "oetd/Cargo.lock": "5f24fb57ab3662c0b5dbf85708a2a1b04a7e26fd2066d8c8d0d33b27176a18d8",
     "oetd/Cargo.toml": "57a0b627c485782779033c8821b791ce87f0a89f83d4bda2d513c05ee5e4e49d",
     "oetd/build.rs": "1940c4e623e07959dc3cbf8c9405897c43e62a9c4f62682205df731b9ead095f",
