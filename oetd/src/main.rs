@@ -11,6 +11,7 @@ mod editor;
 mod ffi;
 mod font;
 mod layout;
+mod sans;
 mod mcp;
 mod service;
 mod ssh;

@@ -1,7 +1,7 @@
 // Painter on a 600x1024 ARGB1555 buffer (bit 15 = opaque). It draws a `Layout`; the camera band,
 // which video.c writes 30 times per second, is left transparent (0) under the widgets, and what they
 // draw there is the overlay video.c puts over each frame.
-use crate::layout::{Align, Ctx, Kind, Layout, Text};
+use crate::layout::{Align, Ctx, Font, Kind, Layout, Text};
 
 pub const W: usize = 600;
 pub const H: usize = 1024;
@@ -69,20 +69,47 @@ fn boxed(fb: &mut [u16], ox: usize, oy: usize, w: usize, h: usize, bg: u16, bord
     }
 }
 
+/// `s` cut into lines no wider than `w`: at the `\n`s, then between words; a word wider than `w` alone is cut.
+fn wrap(s: &str, w: usize, width: &dyn Fn(&str) -> usize) -> Vec<String> {
+    let mut lines = vec![];
+    for para in s.split('\n') {
+        let mut cur = String::new();
+        for word in para.split(' ') {
+            let joined = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+            if width(&joined) <= w {
+                cur = joined;
+                continue;
+            }
+            if !cur.is_empty() {
+                lines.push(std::mem::take(&mut cur));
+            }
+            cur = word.to_string();
+            while width(&cur) > w && cur.chars().count() > 1 {
+                let fit = (1..cur.chars().count()).rev().find(|&n| width(&cur.chars().take(n).collect::<String>()) <= w).unwrap_or(1);
+                lines.push(cur.chars().take(fit).collect());
+                cur = cur.chars().skip(fit).collect();
+            }
+        }
+        lines.push(cur);
+    }
+    lines
+}
+
 /// Wrapped, aligned text inside (x, y, w, h); `middle` centres it vertically.
 fn block(fb: &mut [u16], (x, y, w, h): (usize, usize, usize, usize), t: &Text, s: &str, middle: bool) {
-    let (k, cols) = (t.size, (w / (8 * t.size)).max(1));
-    let mut lines = vec![];
-    for l in s.split('\n') {
-        let c: Vec<char> = l.chars().collect();
-        lines.extend(if c.is_empty() { vec![String::new()] } else { c.chunks(cols).map(|p| p.iter().collect()).collect() });
-    }
-    let lh = 10 * k;
+    let k = t.size;
+    let face = (t.font == Font::Sans).then(|| crate::sans::face(t.size).expect("checked by the parser"));
+    // Line pitch, inked height of a line, and the width of a string.
+    let (lh, ink, width): (usize, usize, Box<dyn Fn(&str) -> usize>) = match face {
+        None => (10 * k, 8 * k, Box::new(move |s: &str| s.chars().count() * 8 * k)),
+        Some(f) => (f.line_h, f.line_h, Box::new(move |s: &str| f.width(s))),
+    };
+    let mut lines = wrap(s, w, &*width);
     lines.truncate((h / lh).max(1));
-    let top = if middle { y + h.saturating_sub(lines.len() * lh - 2 * k) / 2 } else { y };
+    let top = if middle { y + h.saturating_sub(lines.len() * lh - (lh - ink)) / 2 } else { y };
     for (n, l) in lines.iter().enumerate() {
-        let (ly, lw) = (top + n * lh, l.chars().count() * 8 * k);
-        if ly + 8 * k > y + h {
+        let (ly, lw) = (top + n * lh, width(l));
+        if ly + ink > y + h && n > 0 {
             break;
         }
         let lx = match t.align {
@@ -90,7 +117,11 @@ fn block(fb: &mut [u16], (x, y, w, h): (usize, usize, usize, usize), t: &Text, s
             Align::Center => x + w.saturating_sub(lw) / 2,
             Align::Right => x + w.saturating_sub(lw),
         };
-        text(fb, lx, ly, l, k, t.color, x + w);
+        match face {
+            None if ly + 8 * k <= y + h => text(fb, lx, ly, l, k, t.color, x + w),
+            None => {}
+            Some(f) => f.draw(fb, lx, ly, l, t.color, x + w, y + h),
+        }
     }
 }
 
@@ -371,6 +402,22 @@ mod tests {
         assert_eq!((fb[97], fb[97 + 404], fb[97 + 405], fb[W + 97]), (0x801f, 0x801f, l.bg, l.bg));
         crate::layout::set_ram_image("photo", None).unwrap();
         assert!(crate::layout::set_ram_image("big", Some((600, 1024, vec![0; 600 * 1024 * 14]))).unwrap_err().contains("over 16 MiB"));
+    }
+
+    #[test]
+    fn word_wrap_and_sans() {
+        let mono = |s: &str| s.chars().count() * 8;
+        assert_eq!(wrap("Bonjour à tous les amis", 80, &mono), ["Bonjour à", "tous les", "amis"]);
+        assert_eq!(wrap("abcdefghijklmnop\n\nx", 64, &mono), ["abcdefgh", "ijklmnop", "", "x"]);
+        assert_eq!(wrap("", 64, &mono), [""]);
+        let src = "oetd-ui 1\nvideo none\nlabel x=0 y=0 w=600 h=200 text=\"Événement d'été\" font=sans size=48 align=center\n";
+        let l = parse(src, &[], &|_| None).unwrap();
+        let mut fb = vec![0u16; W * H];
+        render(&mut fb, &l, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: &Ctx::default() });
+        let row: Vec<u16> = fb[..200 * W].to_vec();
+        assert!(row.contains(&VALUE) && row.iter().any(|p| *p != VALUE && *p != l.bg), "white glyphs with blended edges");
+        assert!(parse(&src.replace("size=48", "size=30"), &[], &|_| None).unwrap_err().1.contains("font=sans has"));
+        assert!(parse(&src.replace("font=sans", "font=serif"), &[], &|_| None).unwrap_err().1.contains("expected mono or sans"));
     }
 
     #[test]

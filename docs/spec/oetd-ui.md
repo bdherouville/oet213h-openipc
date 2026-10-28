@@ -88,14 +88,19 @@ image  x=10 y=610 name=logo
 | `screen` | — | `bg` (#080a0e) | the background outside the video. At most one, before any other widget |
 | `video` | `x y`, or `video none` | `w h` (338 600) | the camera band, portrait, scaled to `w×h` (even sizes, at least 64). The camera's 9:16 picture is cropped, centred, to the band's aspect (cover), never stretched: `video x=0 y=0 w=600 h=1024` fills the screen, cutting a little off the sides. `none` hides the band, but the camera pipeline keeps running. Before the first page: every page's band; after a `page` line: that page's own (#6) |
 | `tile` | `id x y w h` | `title` (the peripheral name), `tap` | today's tile: the title, the published tile text, and the green "recent" highlight for 1.5 s after a change |
-| `value` | `id field x y w h` | `size` (2), `color` (#ffffff), `align` (left) | one top-level scalar field of `get <id>`, as text. `-` when the field is absent |
-| `label` | `text x y w h` | `size` (2), `color` (#ffffff), `align` (left) | static text |
-| `button` | `text tap x y w h` | `size` (2), `color` (#ffffff), `bg` (#1a1e28), `border` (#343a48) | a tappable label in a rounded box. It flashes the highlight colour for 150 ms when tapped |
+| `value` | `id field x y w h` | `font` (mono), `size` (2), `color` (#ffffff), `align` (left) | one top-level scalar field of `get <id>`, as text. `-` when the field is absent |
+| `label` | `text x y w h` | `font` (mono), `size` (2), `color` (#ffffff), `align` (left) | static text |
+| `button` | `text tap x y w h` | `font` (mono), `size` (2), `color` (#ffffff), `bg` (#1a1e28), `border` (#343a48) | a tappable label in a rounded box. It flashes the highlight colour for 150 ms when tapped |
 | `rect` | `x y w h color` | — | a filled rectangle |
 | `image` | `name x y` | `w h` | `images/<name>.img`, or the run-time image of that name (`ui image-ram`, #5), which wins. Drawn from the top-left corner, cut at `w×h` (default: the file's size). With `w h` and no file it is a slot that stays empty until the app sends the image |
 
-Text: an 8×8 font, scaled `size` = 1–8 (8 = 64 px, #8). It covers ASCII 0x20–0x7E plus Latin-1 0xA0–0xFF (é, è, à, ç, ô, ü, …; Latin-1 has no €).
-The Latin-1 glyphs come from `font8x8_ext_latin`, which is public domain like the current `font8x8_basic`. Text wraps at the widget width, and lines that do not fit in `h` are dropped. Any other character draws as `?`.
+Text: `font=mono` (default) is an 8×8 font, scaled `size` = 1–8 (8 = 64 px, #8). `font=sans` is Montserrat
+Medium (SIL OFL 1.1, `oetd/fonts/OFL.txt`), anti-aliased, with `size` in pixels: 16, 20, 24 (default), 32, 40, 48 or
+64 with the same characters as mono, 96 and 128 with digits and ` :!?.,-+%/` only (countdowns). The glyphs are
+pre-rasterised by `oetd/fonts/make_sans.py` into `oetd/fonts/sans.bin` (4-bit alpha, 545 KB, 96 KB once xz'd)
+and blended into what is under them; over the video band (no colour to blend with) a pixel is drawn from half
+coverage. Text wraps between words (a word wider than the box alone is cut), for both fonts. It covers ASCII 0x20–0x7E plus Latin-1 0xA0–0xFF (é, è, à, ç, ô, ü, …; Latin-1 has no €).
+The Latin-1 glyphs come from `font8x8_ext_latin`, which is public domain like the current `font8x8_basic`. Lines that do not fit in `h` are dropped. Any other character draws as `?`.
 
 Image format (`.img`): an 8-byte header (`w`, `h` as u32 little-endian), then `w×h` ARGB1555 pixels as u16 LE. Pixels with bit 15 at 0 are transparent.
 The editor converts PNG to this format, so the device has no image decoder.

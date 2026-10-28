@@ -25,10 +25,18 @@ pub enum Align {
     Right,
 }
 
+/// `mono`: the 8x8 font, `size` 1-8 times 8 px. `sans`: Montserrat, `size` in px (sans.rs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Font {
+    Mono,
+    Sans,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Text {
     pub text: String,
     pub size: usize,
+    pub font: Font,
     pub color: u16,
     pub align: Align,
 }
@@ -167,10 +175,17 @@ impl Keys {
         Ok(rgb555((n >> 16) as u16 & 0xff, (n >> 8) as u16 & 0xff, n as u16 & 0xff))
     }
     fn text(&mut self, text: String) -> Result<Text, String> {
-        let size = match self.0.remove("size").as_deref() {
-            None => 2,
-            Some(s @ ("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8")) => s.parse().unwrap(),
-            Some(s) => return Err(format!("size={s}: expected 1-8")),
+        let font = match self.0.remove("font").as_deref() {
+            None | Some("mono") => Font::Mono,
+            Some("sans") => Font::Sans,
+            Some(f) => return Err(format!("font={f}: expected mono or sans")),
+        };
+        let size = match (font, self.0.remove("size").as_deref()) {
+            (Font::Mono, None) => 2,
+            (Font::Mono, Some(s @ ("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8"))) => s.parse().unwrap(),
+            (Font::Mono, Some(s)) => return Err(format!("size={s}: expected 1-8")),
+            (Font::Sans, None) => 24,
+            (Font::Sans, Some(s)) => s.parse().ok().filter(|n| crate::sans::sizes().contains(n)).ok_or(format!("size={s}: font=sans has {:?} px", crate::sans::sizes()))?,
         };
         let align = match self.0.remove("align").as_deref() {
             None | Some("left") => Align::Left,
@@ -178,7 +193,7 @@ impl Keys {
             Some("right") => Align::Right,
             Some(a) => return Err(format!("align={a}: expected left, center or right")),
         };
-        Ok(Text { text, size, color: self.color("color", Some("#ffffff"))?, align })
+        Ok(Text { text, size, font, color: self.color("color", Some("#ffffff"))?, align })
     }
     fn done(self) -> Result<(), String> {
         match self.0.keys().next() {
