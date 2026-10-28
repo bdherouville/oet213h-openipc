@@ -219,7 +219,9 @@ def build(reference, output, execute=False, platform=None):
     if config.splitlines().count('CONFIG_INITRAMFS_SOURCE=""') != 1:
         raise ValueError('Unexpected platform initramfs config')
     oetd = files.regular(platform / 'output/target/usr/sbin/oetd')
-    added = {'usr/sbin/oetd': (oetd.read_bytes(), 0o755), 'usr/sbin/oet-start': (OET_START.read_bytes(), 0o755),
+    # The JPEG encoder for `stream jpeg`: the reference rootfs has no open_jpege, so the platform build's goes in.
+    jpege = files.regular(platform / 'output/target/lib/modules/4.9.37/extra/open_jpege.ko')
+    added = {'usr/sbin/oetd': (oetd.read_bytes(), 0o755), 'lib/modules/open_jpege.ko': (jpege.read_bytes(), 0o644), 'usr/sbin/oet-start': (OET_START.read_bytes(), 0o755),
         'usr/sbin/sysupgrade': (SYSUPGRADE.read_bytes(), 0o755), 'etc/inittab': (INITTAB.read_bytes(), 0o644),
         'overlay': (None, 0o755), 'rom': (None, 0o755)}  # OpenIPC's /init: the overlay, and the old root after pivot_root
     data, release, count = rewrite(reference.read_bytes(), INIT.read_bytes(), added, REMOVED,

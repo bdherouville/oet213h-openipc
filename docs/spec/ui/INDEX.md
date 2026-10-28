@@ -51,12 +51,12 @@ Layer L2, 2026-10-26. Every spec needed for a complete device UI, with where it 
 | G5 visibility, enabled, checked bound to variables | engine | exists ([../oetd-ui.md](../oetd-ui.md) §2, pages/events) | D5, P2, P7, P13, P18 | v2-P1 |
 | G16 tap on release | engine | exists ([../oetd-ui.md](../oetd-ui.md) §2, pages/events) | D7, P16 | v2-P1 |
 | G17 "first frame drawn" signal | engine + socket | exists ([../oetd-ui.md](../oetd-ui.md) §2, pages/events) | D8 | v2-P1 |
-| G4 run-time images (slot, fit) + JPEG decision | engine + socket | to write | D4, P5, P6, P7, P10 | v2-P2 |
-| G6 proportional anti-aliased fonts, UTF-8 subset beyond Latin-1 | engine | to write | D6, P12, P14 | v2-P2 |
+| G4 run-time images (slot, fit) + JPEG decision | engine + socket | done: `ui image-ram`, image slots `w h` (#5); JPEG = `stream jpeg` (#4); `fit` open | D4, P5, P6, P7, P10 | v2-P2 |
+| G6 proportional anti-aliased fonts, UTF-8 subset beyond Latin-1 | engine | partly: `size` up to 8 (#8); smooth font open, top ask from the photobooth (2026-10-28) | D6, P12, P14 | v2-P2 |
 | G7 rounded rects with border, gradients, circles | engine | to write | D4, D5, P2 | v2-P2 |
-| G8 video size and placement | engine (+ L1 VPSS/TDE limits) | to write | D4, P4 | v2-P2 |
+| G8 video size and placement | engine (+ L1 VPSS/TDE limits) | done: `video x y w h`, per page (#6) | D4, P4 | v2-P2 |
 | G13 theme palette (`color name=`, `@name`) | engine | to write | P2 | v2-P2 |
-| G9 overlays over the video (countdown ring, flash, red dot, progress) | engine (video path) | to write | P11 | v2-P3 |
+| G9 overlays over the video (countdown ring, flash, red dot, progress) | engine (video path) | done: any widget over the band is an overlay (#6) | P11 | v2-P3 |
 | G10 QR code widget | engine | to write | P8, P21 | v2-P3 |
 | G11 keyboards and text entry (from G1 + G3) | engine (+ app keeps the text) | to write | P13, P14, P19 | v2-P3 |
 | G12 GIF playback | engine | to write if an app asks | P10 | v2-P3 |

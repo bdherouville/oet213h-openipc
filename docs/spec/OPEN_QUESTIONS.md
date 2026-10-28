@@ -121,11 +121,27 @@ that are not screen components. Each is to become a generic oetd API.
 
   With oetd owning the camera, apps need `get camera frame` (a scaled still on request) or a
   shared-memory ring.
-- Next idea / who can answer: spec the request once an app moves onto oetd. The size and the format
-  (RGB1555, JPEG) depend on the app.
+- Done for JPEG: `stream jpeg [quality]` (issue #4, [oetd-services.md](oetd-services.md) §3b). Open: a
+  scaled RGB1555 frame for the doorbell preview.
+
+## oetd: SIGTERM with the camera running panicked the kernel
+- Symptom: 2026-10-28, `kill -TERM` of the installed oetd (photobooth app running, camera streaming):
+  `Internal error: Oops: 5` in interrupt context, `PC is at gdc_get_node_from_free_list [open_gdc]`,
+  `Kernel panic - not syncing: Fatal exception in interrupt`. With `set camera stream off` first, then
+  SIGTERM, it was clean twice.
+- Next idea: find what differs between the shutdown path (main.rs watcher) and `set camera stream off`.
 
 ## camera: auto-exposure point from a touch
 - Symptom / need: the legacy photobooth UI set the AE metering point from a press anywhere on the
   preview (components-from-apps P21). The generic form would be `set camera ae_point <x> <y>`.
 - Next idea / who can answer: check the vendor ISP API for a metering window (`HI_MPI_ISP_SetExposureAttr`
   weights).
+
+## oetd: app's `ui page` refused once after boot ("no page … in the current layout")
+- Symptom: 2026-10-28, build 313c3eb851da, once right after boot: the photobooth app's first `ui page format`
+  was refused while the current layout was still the app's splash `ui.conf` (no pages). In main.rs the boot
+  layout is shown before `apps::boot`, and `apps::start` shows the app's `ui.conf` before it spawns the app;
+  no other path replaces the layout.
+- Tried: the app now logs every `ui preview` reply and `ui get`'s source when a `ui page` fails. Reboot test on
+  581c5b0d5819: `ui preview home: {"ok":true}`, then `ui page format` worked. Not reproduced.
+- Next idea: if it comes back, the app's log gives `ui get`'s source at the failure.

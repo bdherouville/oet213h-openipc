@@ -147,12 +147,12 @@ pub fn reply(line: &str, st: &Arc<State>) -> String {
     }
 }
 
-/// The band at (vx, vy) read from the framebuffer, halved: u16 LE ARGB1555 pixels.
-fn video_band(fb: &fs::File, vx: usize, vy: usize) -> std::io::Result<Vec<u8>> {
+/// The band read from the framebuffer, halved: u16 LE ARGB1555 pixels.
+fn video_band(fb: &fs::File, (vx, vy, vw, vh): layout::Rect) -> std::io::Result<Vec<u8>> {
     use std::os::unix::fs::FileExt;
-    let mut row = vec![0u8; layout::VIDEO_W * 2];
-    let mut o = Vec::with_capacity(layout::VIDEO_W * layout::VIDEO_H / 2);
-    for y in (0..layout::VIDEO_H).step_by(2) {
+    let mut row = vec![0u8; vw * 2];
+    let mut o = Vec::with_capacity(vw * vh / 2);
+    for y in (0..vh).step_by(2) {
         fb.read_exact_at(&mut row, (((vy + y) * crate::ui::W + vx) * 2) as u64)?;
         o.extend(row.chunks(4).flat_map(|p| [p[0], p[1]]));
     }
@@ -213,9 +213,10 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
         }
         // The camera band as it is on /dev/fb1 (video.c writes it there), every 2nd pixel and row.
         ("video", None) => {
-            let Some((vx, vy)) = layout::current().1.video else { return "{\"ok\":true,\"px\":null}".into() };
-            return match fs::File::open("/dev/fb1").and_then(|f| video_band(&f, vx, vy)) {
-                Ok(b) => format!("{{\"ok\":true,\"w\":{},\"h\":{},\"px\":\"{}\"}}", layout::VIDEO_W / 2, layout::VIDEO_H / 2, base64(&b)),
+            let l = layout::current().1;
+            let Some(band) = l.video_at(&layout::ctx(&l)) else { return "{\"ok\":true,\"px\":null}".into() };
+            return match fs::File::open("/dev/fb1").and_then(|f| video_band(&f, band)) {
+                Ok(b) => format!("{{\"ok\":true,\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"px\":\"{}\"}}", band.0, band.1, band.2 / 2, band.3.div_ceil(2), base64(&b)),
                 Err(e) => err(&format!("/dev/fb1: {e}")),
             };
         }
@@ -266,6 +267,15 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
             },
             None => Err("usage: ui image <name> <base64>".into()),
         },
+        // A run-time image: RAM only, redrawn at once by every `image name=<name>`; no base64 drops it.
+        ("image-ram", Some(a)) => match a.split_once(' ').unwrap_or((a, "")) {
+            (n, _) if !layout::name_ok(n) => Err(format!("name {n}: expected [a-z0-9_-]{{1,32}}")),
+            (n, "") => layout::set_ram_image(n, None),
+            (n, b64) => match unbase64(b64).as_deref().and_then(layout::decode_image) {
+                Some(i) => layout::set_ram_image(n, Some(i)),
+                None => Err("not a base64 .img (u32 w, u32 h, w*h ARGB1555 pixels)".into()),
+            },
+        },
         ("image-delete", Some(n)) if !layout::name_ok(n) => Err(format!("name {n}: expected [a-z0-9_-]{{1,32}}")),
         ("image-delete", Some(n)) => {
             let texts = [Some(layout::source(false).text), fs::read_to_string(format!("{dir}/ui.conf")).ok(), fs::read_to_string(format!("{dir}/ui.conf.prev")).ok()];
@@ -275,7 +285,7 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
                 data::with_rw(|d| fs::remove_file(format!("{d}/{}", img(n))).map_err(|e| format!("{}: {e}", img(n))))
             }
         }
-        _ => Err("usage: ui get [prev] | check <text> | render [page=<p>] <text> | video | page [<name>] | var <name> <text> | vars | preview <text> | reset | save | images | image <name> <base64> | image-delete <name>".into()),
+        _ => Err("usage: ui get [prev] | check <text> | render [page=<p>] <text> | video | page [<name>] | var <name> <text> | vars | preview <text> | reset | save | images | image <name> <base64> | image-ram <name> [<base64>] | image-delete <name>".into()),
     };
     match r {
         Ok(()) => {

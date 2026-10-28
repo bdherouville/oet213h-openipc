@@ -98,8 +98,8 @@ pub fn mount() {
 
 /// Everything under oetd/ together, the AREAS apart; a write that would go past it is refused.
 const CAP: u64 = 8 << 20;
-/// Subdirectories with their own cap: service binaries (go2rtc is about 5 MB) and installed apps.
-const AREAS: [(&str, u64); 2] = [("services/", 64 << 20), ("apps/", 64 << 20)];
+/// Subdirectories with their own cap: service binaries (go2rtc is about 5 MB), installed apps and their data.
+const AREAS: [(&str, u64); 3] = [("services/", 64 << 20), ("apps/", 64 << 20), ("apps-data/", 16 << 20)];
 static WRITE: Mutex<()> = Mutex::new(());
 
 fn remount(mode: &str) -> bool {

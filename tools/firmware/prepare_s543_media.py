@@ -16,10 +16,10 @@ VERSION = '916e7677546120a275cad09a578df35f419293be'
 MODULES = ('open_osal', 'open_base', 'open_sys_config', 'open_sys',
            'open_openipc_frame_ts', 'open_isp', 'open_vi', 'open_vpss',
            'open_mipi_rx', 'open_tde', 'oet_isp_i2c', 'open_gdc', 'open_chnl', 'open_rc',
-           'open_vedu', 'open_h264e', 'open_venc', 'open_aio', 'open_acodec',
+           'open_vedu', 'open_h264e', 'open_jpege', 'open_venc', 'open_aio', 'open_acodec',
            'open_ai', 'open_ao')
 BINARY_MODULES = ('base', 'sys', 'vi', 'vpss', 'tde', 'gdc', 'chnl', 'rc',
-                  'vedu', 'h264e', 'venc', 'aio', 'acodec', 'ai', 'ao')
+                  'vedu', 'h264e', 'jpege', 'venc', 'aio', 'acodec', 'ai', 'ao')
 PATCH = 'tools/firmware/patches/sc2310-linear24/0005-hi3516cv500-sys-config-sc2310-empty-token.patch'
 INPUT_HASHES = {
     PATCH: '67cbe4cc8006f1232163780dc67afbded9dd6190b8f057168f67f97c9cc26033',
@@ -167,7 +167,7 @@ def prepare(sdk, inputs, build_root):
                 'source_hashes_after': {name: digest(sdk / name) for name in SOURCE_HASHES},
                 'staged_input_hashes': INPUT_HASHES, 'binary_objects': blobs,
                 'complete_firmware': False, 'board_validated': False, 'source_only': False,
-                'provenance_limit': 'Original SDK wrappers link fifteen pinned proprietary objects; '
+                'provenance_limit': 'Original SDK wrappers link sixteen pinned proprietary objects; '
                     'native Kbuild .cmd files and Module.symvers remain in this package. '
                     'Source-only closure, runtime and hardware acceptance are not established.'}
     with report.open('x') as stream:

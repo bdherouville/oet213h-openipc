@@ -72,6 +72,7 @@ pub fn set(id: &str, value: &str, st: &Arc<State>) -> Result<(), String> {
         backlight::ID => backlight::set(value, st),
         rtc::ID => rtc::set(value, st),
         display::ID => display::set(value, st),
+        usb::ID => usb::set(value, st),
         _ if has(id) => Err(format!("{id} is read-only")),
         _ => Err(format!("no backend for {id}")),
     }

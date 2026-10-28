@@ -58,7 +58,10 @@ rc=0
 
 - Kind: input event (plug/unplug) plus state
 - `get`: `{"devices":[{"block":"sda","size_bytes":30579621888}]}` (oetd/src/backend/usb.rs:23). The port and VID:PID are not reported yet (known gap, usb.rs:2).
-- `set`: none. Mounting is an application decision; oetd only reports devices.
+- `get`: each device also has `"mount":"/run/usb/sda1"` or `null`.
+- `set`: `mount` (first stick, vfat or ext4, rw,noexec,nosuid,nodev at `/run/usb/<partition>`) and `unmount`
+  ([oetd-apps.md](../oetd-apps.md) §2, issue #7). Always with an explicit `-t`: BusyBox autodetect reaches yaffs,
+  which mounted the eMMC `rootfs` MTD instead of the stick on 2026-10-28.
 - Screen tile: a USB indicator, lit while a mass-storage device is present
 
 ## Known limits

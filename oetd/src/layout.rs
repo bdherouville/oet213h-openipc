@@ -8,8 +8,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The camera band when `video` gives no size.
 pub const VIDEO_W: usize = 338;
 pub const VIDEO_H: usize = 600;
+/// The smallest band video.c scales to; sizes are even (TDE works on 4:2:0 pairs).
+const VIDEO_MIN: usize = 64;
 const MAX_WIDGETS: usize = 256;
 const MAX_FILE: usize = 64 << 10;
 const MAX_IMAGES: usize = 2 << 20;
@@ -37,8 +40,13 @@ pub enum Kind {
     Label(Text),
     Button { text: Text, bg: u16, border: u16 },
     Rect(u16),
-    Image { w: usize, h: usize, px: Vec<u16> },
+    /// `px` from images/ when the layout was read; a run-time image of the same name (`ui image-ram`)
+    /// is drawn instead. Drawn from the top-left corner, cut at the widget's w x h.
+    Image { name: String, w: usize, px: Option<Vec<u16>> },
 }
+
+/// x, y, w, h.
+pub type Rect = (usize, usize, usize, usize);
 
 /// `show=`, `enabled=` or `checked=`: true when the variable is set, not empty, not `0`/`false`
 /// (`!var` inverts it).
@@ -66,10 +74,12 @@ pub struct Widget {
 #[derive(Debug, PartialEq)]
 pub struct Layout {
     pub bg: u16,
-    /// Top-left corner of the 338x600 camera band; None = `video none`.
-    pub video: Option<(usize, usize)>,
+    /// The camera band of pages without a `video` line of their own; None = `video none`.
+    pub video: Option<Rect>,
     /// `page <name>` lines in file order; empty = one implicit page.
     pub pages: Vec<String>,
+    /// Per page: Some(band) when the page has its own `video` line.
+    pub page_video: Vec<Option<Option<Rect>>>,
     pub widgets: Vec<Widget>,
 }
 
@@ -159,8 +169,8 @@ impl Keys {
     fn text(&mut self, text: String) -> Result<Text, String> {
         let size = match self.0.remove("size").as_deref() {
             None => 2,
-            Some(s @ ("1" | "2" | "3" | "4")) => s.parse().unwrap(),
-            Some(s) => return Err(format!("size={s}: expected 1-4")),
+            Some(s @ ("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8")) => s.parse().unwrap(),
+            Some(s) => return Err(format!("size={s}: expected 1-8")),
         };
         let align = match self.0.remove("align").as_deref() {
             None | Some("left") => Align::Left,
@@ -221,10 +231,9 @@ pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
     if src.len() > MAX_FILE {
         return Err(Error(0, format!("file is over {} KiB", MAX_FILE >> 10)));
     }
-    let mut l = Layout { bg: rgb555(8, 10, 14), video: Some((131, 0)), pages: vec![], widgets: vec![] };
+    let mut l = Layout { bg: rgb555(8, 10, 14), video: Some((131, 0, VIDEO_W, VIDEO_H)), pages: vec![], page_video: vec![], widgets: vec![] };
     let mut page_taps = vec![]; // (line, page name) of every `tap="page …"`, checked at the end
     let (mut header, mut seen_screen, mut seen_video, mut image_bytes) = (false, false, false, 0);
-    let mut lines = vec![]; // line number of each widget
     for (n, raw) in src.lines().enumerate().map(|(n, s)| (n + 1, s)) {
         let e = |m: String| Error(n, m);
         if !header {
@@ -251,23 +260,35 @@ pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
                 continue;
             }
             "video" => {
-                if seen_video {
+                // Before the first page: every page's band. After a `page` line: that page's only.
+                let twice = match l.page_video.last() {
+                    Some(v) => v.is_some(),
+                    None => seen_video,
+                };
+                if twice {
                     return Err(e("video given twice".into()));
                 }
-                if !l.pages.is_empty() {
-                    return Err(e("video must come before the first page".into()));
-                }
-                seen_video = true;
-                l.video = if k.0.remove("none").is_some() {
+                let v = if k.0.remove("none").is_some() {
                     None
                 } else {
                     let (x, y) = (k.num("x").map_err(e)?, k.num("y").map_err(e)?);
-                    if x + VIDEO_W > W || y + VIDEO_H > H {
-                        return Err(e(format!("video at {x},{y} does not fit on the screen")));
+                    let (w, h) = match (k.0.contains_key("w"), k.0.contains_key("h")) {
+                        (false, false) => (VIDEO_W, VIDEO_H),
+                        _ => (k.num("w").map_err(e)?, k.num("h").map_err(e)?),
+                    };
+                    if w < VIDEO_MIN || h < VIDEO_MIN || w % 2 == 1 || h % 2 == 1 {
+                        return Err(e(format!("video size {w}x{h}: expected even sizes of at least {VIDEO_MIN}")));
                     }
-                    Some((x, y))
+                    if x + w > W || y + h > H {
+                        return Err(e(format!("video at {x},{y} size {w}x{h} does not fit on the screen")));
+                    }
+                    Some((x, y, w, h))
                 };
                 k.done().map_err(e)?;
+                match l.page_video.last_mut() {
+                    Some(p) => *p = Some(v),
+                    None => (seen_video, l.video) = (true, v),
+                }
                 continue;
             }
             "page" => {
@@ -280,6 +301,7 @@ pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
                 }
                 k.done().map_err(e)?;
                 l.pages.push(p);
+                l.page_video.push(None);
                 continue;
             }
             _ => {}
@@ -299,12 +321,24 @@ pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
                     if !name_ok(&n) {
                         return Err(format!("name={n}: expected [a-z0-9_-]{{1,32}}"));
                     }
-                    let (w, h, px) = images(&n).ok_or(format!("image {n} is missing or malformed"))?;
-                    image_bytes += px.len() * 2;
+                    // w= and h= make it a slot for a run-time image (`ui image-ram`); without them the
+                    // image must exist, and gives the size.
+                    let size = match (k.0.contains_key("w"), k.0.contains_key("h")) {
+                        (false, false) => None,
+                        _ => Some((k.num("w")?, k.num("h")?)),
+                    };
+                    let img = images(&n);
+                    let (iw, ih, px) = match (img, size) {
+                        (Some((iw, ih, px)), _) => (iw, ih, Some(px)),
+                        (None, Some((w, h))) => (w, h, None),
+                        (None, None) => return Err(format!("image {n} is missing or malformed (w= and h= make a slot for an app's run-time image)")),
+                    };
+                    image_bytes += px.as_ref().map_or(0, |p| p.len() * 2);
                     if image_bytes > MAX_IMAGES {
                         return Err(format!("images are over {} MiB", MAX_IMAGES >> 20));
                     }
-                    (Kind::Image { w, h, px }, w, h)
+                    let (w, h) = size.unwrap_or((iw, ih));
+                    (Kind::Image { name: n, w: iw, px }, w, h)
                 }
                 _ => {
                     let (w, h) = (k.num("w")?, k.num("h")?);
@@ -363,20 +397,12 @@ pub fn parse(src: &str, ids: &[&str], images: Images) -> Result<Layout, Error> {
             page_taps.push((n, p.to_string()));
         }
         l.widgets.push(w);
-        lines.push(n);
     }
     if !header {
         return Err(Error(0, "empty file (the first line must be \"oetd-ui 1\")".into()));
     }
     if let Some((n, p)) = page_taps.into_iter().find(|(_, p)| !l.pages.contains(p)) {
         return Err(Error(n, format!("tap to page {p}, which the file does not define")));
-    }
-    if let Some((vx, vy)) = l.video {
-        for (w, n) in l.widgets.iter().zip(&lines) {
-            if w.x < vx + VIDEO_W && vx < w.x + w.w && w.y < vy + VIDEO_H && vy < w.y + w.h {
-                return Err(Error(*n, "overlaps the video band".into()));
-            }
-        }
     }
     Ok(l)
 }
@@ -423,6 +449,11 @@ impl Layout {
     pub fn visible(&self, i: usize, c: &Ctx) -> bool {
         let w = &self.widgets[i];
         (w.page.is_none() || w.page == c.page) && c.truth(&w.show, true)
+    }
+
+    /// The camera band on the page of `c`.
+    pub fn video_at(&self, c: &Ctx) -> Option<Rect> {
+        c.page.and_then(|p| self.page_video[p]).unwrap_or(self.video)
     }
 
     /// The first page, the one shown when the layout is installed.
@@ -479,6 +510,7 @@ pub fn install(l: Layout) {
     let gen = g.as_ref().map_or(0, |c| c.0) + 1;
     RUNTIME.lock().unwrap().0 = l.pages.first().cloned().unwrap_or_default();
     *g = Some((gen, Arc::new(l)));
+    crate::backend::display::wake();
 }
 
 /// The page shown (by name, so it survives nothing but a layout change) and the apps' variables.
@@ -502,6 +534,7 @@ pub fn set_page(name: &str) -> Result<(), String> {
         return Err(format!("no page {name} in the current layout"));
     }
     RUNTIME.lock().unwrap().0 = name.into();
+    crate::backend::display::wake();
     Ok(())
 }
 
@@ -517,6 +550,8 @@ pub fn set_var(name: &str, text: &str) -> Result<(), String> {
         return Err(format!("more than {MAX_VARS} variables"));
     }
     r.1.insert(name.into(), text.into());
+    drop(r);
+    crate::backend::display::wake();
     Ok(())
 }
 
@@ -534,6 +569,35 @@ pub fn builtin() -> Layout {
 
 fn image_in(dir: &str, name: &str) -> Option<(usize, usize, Vec<u16>)> {
     decode_image(&fs::read(format!("{dir}/images/{name}.img")).ok()?)
+}
+
+/// Run-time images (`ui image-ram`): kept in RAM, never written to oet-data, drawn by every `image`
+/// widget of that name in place of its images/ file. The counter moves on at every change.
+type Img = Arc<(usize, usize, Vec<u16>)>;
+static RAM_IMAGES: Mutex<(u64, BTreeMap<String, Img>)> = Mutex::new((0, BTreeMap::new()));
+const MAX_RAM_IMAGES: usize = 16 << 20;
+
+pub fn ram_image(name: &str) -> Option<Img> {
+    RAM_IMAGES.lock().unwrap().1.get(name).cloned()
+}
+
+pub fn ram_images_gen() -> u64 {
+    RAM_IMAGES.lock().unwrap().0
+}
+
+/// Sets (Some) or drops (None) a run-time image.
+pub fn set_ram_image(name: &str, img: Option<(usize, usize, Vec<u16>)>) -> Result<(), String> {
+    let mut g = RAM_IMAGES.lock().unwrap();
+    let held: usize = g.1.iter().filter(|(n, _)| *n != name).map(|(_, i)| i.2.len() * 2).sum();
+    match img {
+        Some(i) if held + i.2.len() * 2 > MAX_RAM_IMAGES => return Err(format!("run-time images would be over {} MiB", MAX_RAM_IMAGES >> 20)),
+        Some(i) => g.1.insert(name.into(), Arc::new(i)),
+        None => g.1.remove(name),
+    };
+    g.0 += 1;
+    drop(g);
+    crate::backend::display::wake();
+    Ok(())
 }
 
 /// A layout text with its images taken from `dir`/images.
@@ -703,7 +767,7 @@ mod tests {
     fn builtin_parses() {
         let l = builtin();
         assert_eq!(l.widgets.len(), 15);
-        assert_eq!(l.video, Some((131, 0)));
+        assert_eq!(l.video, Some((131, 0, 338, 600)));
     }
 
     #[test]
@@ -777,7 +841,7 @@ mod tests {
         assert!(uses_image(&src.text, "dot") && !uses_image(&src.text, "do"));
         assert_eq!(notice().as_deref(), Some("ui.conf line 2: unknown widget circle"));
         fs::write(format!("{dir}/ui.conf"), "oetd-ui 1\nvideo x=0 y=0\n").unwrap();
-        assert_eq!(load(dir).0.video, Some((0, 0)));
+        assert_eq!(load(dir).0.video, Some((0, 0, 338, 600)));
         fs::remove_dir_all(dir).unwrap();
     }
 

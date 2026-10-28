@@ -1,4 +1,5 @@
 // Owns /dev/fb1 outside the camera band: draws the current layout from the state of the other backends.
+// Inside the band, what the widgets draw goes to video.c as the overlay of each frame.
 use super::publish;
 use crate::{
     layout::{self, Kind, Layout},
@@ -8,7 +9,7 @@ use crate::{
 use std::{
     fs::OpenOptions,
     os::unix::fs::FileExt,
-    sync::{atomic::{AtomicU32, Ordering}, Arc, Mutex},
+    sync::{atomic::{AtomicU32, Ordering}, Arc, Condvar, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -23,10 +24,41 @@ const RECENT: Duration = Duration::from_millis(1500);
 
 pub fn flash(i: usize) {
     *TAPPED.lock().unwrap() = Some((i, Instant::now()));
+    wake();
+}
+
+/// Set by anything that changes what the screen shows; the draw loop waits on it instead of polling.
+static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+/// Fallback for what changes with time alone: the tap flash, the "recent" highlight, the notice.
+const POLL: Duration = Duration::from_millis(50);
+/// After a wake, draw once the changes have stopped for SETTLE (an app sets dozens of variables and a page
+/// per tap), but no later than SETTLE_MAX after the first one.
+const SETTLE: Duration = Duration::from_millis(2);
+const SETTLE_MAX: Duration = Duration::from_millis(30);
+
+pub fn wake() {
+    *WAKE.0.lock().unwrap() = true;
+    WAKE.1.notify_one();
+}
+
+fn wait() {
+    let g = WAKE.0.lock().unwrap();
+    let mut g = WAKE.1.wait_timeout_while(g, POLL, |w| !*w).unwrap().0;
+    let woke = std::mem::take(&mut *g);
+    drop(g);
+    let first = Instant::now();
+    if woke {
+        loop {
+            thread::sleep(SETTLE);
+            if !std::mem::take(&mut *WAKE.0.lock().unwrap()) || first.elapsed() >= SETTLE_MAX {
+                break;
+            }
+        }
+    }
 }
 
 /// Everything a redraw depends on, so the loop redraws only on change.
-type Inputs = (Vec<(String, bool)>, Option<usize>, Option<String>, layout::Ctx);
+type Inputs = (Vec<(String, bool)>, Option<usize>, Option<String>, layout::Ctx, u64);
 fn inputs(st: &State, l: &Layout) -> Inputs {
     let vals = l.widgets.iter().filter_map(|w| match &w.kind {
         Kind::Tile { id, .. } => Some((st.tile(id), st.changed_at(id).is_some_and(|t| t.elapsed() < RECENT))),
@@ -34,7 +66,7 @@ fn inputs(st: &State, l: &Layout) -> Inputs {
         _ => None,
     });
     let flash = TAPPED.lock().unwrap().filter(|t| t.1.elapsed() < FLASH).map(|t| t.0);
-    (vals.collect(), flash, layout::notice(), layout::ctx(l))
+    (vals.collect(), flash, layout::notice(), layout::ctx(l), layout::ram_images_gen())
 }
 
 fn show(st: &State, tests: u32) {
@@ -63,12 +95,14 @@ pub fn spawn(st: &Arc<State>) {
         let mut last = None;
         let mut done = 0;
         let mut drawn = None; // (layout gen, page) last announced
+        let mut shown: Option<(Vec<u16>, Option<layout::Rect>)> = None; // what fb1 holds outside the band
 
         loop {
             let (gen, l) = layout::current();
             if ASKED.load(Ordering::SeqCst) != done {
                 done = ASKED.load(Ordering::SeqCst);
-                write(&fb, &vec![0xffffu16; ui::W * ui::H], &l);
+                write(&fb, &vec![0xffffu16; ui::W * ui::H], l.video_at(&layout::ctx(&l)), None);
+                shown = None;
                 thread::sleep(Duration::from_millis(1500));
                 show(&st, done);
                 last = None; // forces the redraw below
@@ -81,8 +115,13 @@ pub fn spawn(st: &Arc<State>) {
                 if let Some(n) = &now.1 .2 {
                     ui::banner(&mut px, n);
                 }
-                write(&fb, &px, &l);
-                crate::ffi::video_place(l.video);
+                // The band moves first: once video_place returns, no frame lands where the screen goes.
+                let band = l.video_at(&now.1 .3);
+                crate::ffi::video_place(band, &px);
+                // Only the rows that changed, unless the band moved (its old place must be repainted).
+                let prev = shown.as_ref().filter(|s| s.1 == band).map(|s| s.0.as_slice());
+                write(&fb, &px, band, prev);
+                shown = Some((px.clone(), band));
                 // Apps wait for this before they rely on what the screen shows.
                 let page = now.1 .3.page.map_or("", |p| l.pages[p].as_str()).to_string();
                 if drawn.as_ref() != Some(&(gen, page.clone())) {
@@ -91,19 +130,22 @@ pub fn spawn(st: &Arc<State>) {
                 }
                 last = Some(now);
             }
-            thread::sleep(Duration::from_millis(50));
+            wait();
         }
     });
 }
 
-/// Writes everything but the video band, which the camera owns.
-fn write(fb: &std::fs::File, px: &[u16], l: &Layout) {
+/// Writes everything but the video band, which the camera owns; with `prev`, only the rows that differ.
+fn write(fb: &std::fs::File, px: &[u16], band: Option<layout::Rect>, prev: Option<&[u16]>) {
     let bytes: Vec<u8> = px.iter().flat_map(|p| p.to_le_bytes()).collect();
     let row = ui::W * 2;
     for (y, r) in bytes.chunks(row).enumerate() {
+        if prev.is_some_and(|p| p[y * ui::W..(y + 1) * ui::W] == px[y * ui::W..(y + 1) * ui::W]) {
+            continue;
+        }
         // Rows that cross the video get the two segments beside it.
-        let segs = match l.video {
-            Some((vx, vy)) if (vy..vy + layout::VIDEO_H).contains(&y) => vec![(0, vx * 2), ((vx + layout::VIDEO_W) * 2, row)],
+        let segs = match band {
+            Some((vx, vy, vw, vh)) if (vy..vy + vh).contains(&y) => vec![(0, vx * 2), ((vx + vw) * 2, row)],
             _ => vec![(0, row)],
         };
         for (a, b) in segs.into_iter().filter(|(a, b)| a < b) {

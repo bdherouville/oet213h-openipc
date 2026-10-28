@@ -26,6 +26,8 @@ media=ok
 /usr/sbin/oet-camera-start || media="fail camera"
 [ "$media" = ok ] && { /usr/sbin/oet-video-start || media="fail video"; }
 [ "$media" = ok ] && { insmod /lib/modules/oet_fb.ko || media="fail fb"; }
+# JPEG encoder (oetd `stream jpeg`), after open_venc; without it VENC_CreateChn(PT_JPEG) oopses in venc_check_mpf.
+[ "$media" = ok ] && { insmod /lib/modules/open_jpege.ko || echo "OET_MEDIA jpege failed"; }
 echo "OET_MEDIA $media"
 # FAT/vfat modules only; nothing is mounted here. oetd is the platform daemon; its OETD lines are serial evidence.
 insmod /lib/modules/fat.ko; insmod /lib/modules/vfat.ko

@@ -69,8 +69,17 @@ Any other key is refused, so a typo is caught at install.
     `app msgs <name> web <after seq>`, which returns the current `seq` and the newer messages.
   - The last 200 messages are kept, 64 KiB each at most. The text uses the `ui` escapes.
 - State: `OETD app {"active":<name>|null,"pid":N|null}`.
-- The USB disk is not mounted by the platform. To install from it, mount it (read-only) and pass the
-  directory or `.tar` path.
+- **App data (#7).** An app keeps its own files (settings, small media) in `oet-data/oetd/apps-data/<name>/`,
+  written only by oetd through `app data` (own **16 MiB** cap, `data::with_rw`, `.tmp` + fsync + rename).
+  They survive reboots and app updates, are readable as plain files there, and go with `app remove`.
+  File names: `[A-Za-z0-9_.-]{1,64}`, no leading dot, no directories.
+- **USB media (#7).** `set usb mount` mounts the first stick's first partition (else the whole disk), **vfat
+  or ext4 only, always with an explicit `-t`**, rw with `noexec,nosuid,nodev,noatime`, at
+  `/run/usb/<partition>`; `get usb` shows it as `"mount"` per device. `set usb unmount` flushes and
+  unmounts. A stick pulled out while mounted is let go (`umount -l`). Large media go there.
+  Never `mount` a block device without `-t` on this board: BusyBox autodetect reaches yaffs, which mounts
+  the eMMC `rootfs` MTD read-write instead (it overwrote the installed rootfs on 2026-10-28).
+- To install an app from USB, `set usb mount` and pass the directory or `.tar` path under `/run/usb/`.
 
 ## 3. Requests (socket and editor CGI)
 
@@ -83,6 +92,10 @@ Any other key is refused, so a typo is caught at install.
 | `app logs <name>` | `{"ok":true,"lines":[…]}` |
 | `app msg <name> app\|web <text>` | §2 |
 | `app msgs <name> app\|web <after seq>` | `{"ok":true,"seq":N,"msgs":[{"seq","msg"}…]}` |
+| `app data <name> put <file> <base64>` | write `apps-data/<name>/<file>` (§2) |
+| `app data <name> get <file>` | `{"ok":true,"base64":"…"}` |
+| `app data <name> list` | `{"ok":true,"dir":"/run/data/oetd/apps-data/<name>","files":[{"file","bytes"}…]}` |
+| `app data <name> delete <file>` | a file that is not there is fine |
 
 The editor has an Apps section: the list with start, remove, logs and a link to each web app;
 install from a path; stop.
@@ -137,3 +150,13 @@ GET /apps/hello/   no auth: 401 · with the password: 200 (<title>Hello app</tit
 - **`app stop`.** No `hello.sh` process left; `ui get` → `"source":"/run/data/oetd/ui.conf","saved":true`;
   `app.active` removed; mount `ro`. The label rows of `/dev/fb1` hash to `7cd6c380…`, the saved
   platform screen ([oetd-ui.md](oetd-ui.md), step 4).
+
+### 2026-10-28: app data and USB media (#7)
+
+Build `5b4ecc6cc2dd` on the eMMC, fresh boot: `app data photobooth list` →
+`{"ok":true,"dir":"/run/data/oetd/apps-data/photobooth","files":[]}`; `set usb mount` →
+`/dev/sda1 on /run/usb/sda1 type vfat (rw,nosuid,nodev,noexec,noatime,…)`, `get usb` →
+`{"devices":[{"block":"sda","size_bytes":30579621888,"mount":"/run/usb/sda1"}]}`; `set usb unmount` → no
+`/run/usb` mount left; `mmcblk0p2` (rootfs) 0 writes. From `/run` the same day: `put settings.json` /
+`list` / `get` / `delete` round trip, the file readable at `apps-data/hello/settings.json`, `get ../ui.conf`
+refused by the name check, oet-data back to `ro`.

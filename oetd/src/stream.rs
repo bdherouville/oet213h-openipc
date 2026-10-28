@@ -28,10 +28,12 @@ pub enum Stream {
     /// S16LE mono at `rate`: `out` = the client's bytes go to the speaker, `inp` = the mic's to the client.
     Pcm { out: bool, inp: bool, frame: usize, _mpp: MutexGuard<'static, ()> },
     H264,
+    /// One JPEG of the full camera frame, written then the connection closes.
+    Jpeg(Vec<u8>),
 }
 
 pub fn usage() -> String {
-    "usage: stream pcm play|record|duplex 8000|16000|48000 | stream h264 [256..8192 kbps]".into()
+    "usage: stream pcm play|record|duplex 8000|16000|48000 | stream h264 [256..8192 kbps] | stream jpeg [1..99 quality]".into()
 }
 
 /// Parses `stream …` and takes the hardware, so that a refusal comes back as a JSON error.
@@ -66,6 +68,13 @@ pub fn open(arg: &str, st: &State) -> Result<Stream, String> {
                 if off { "h264: the camera is off".into() } else { "h264: encoder start failed".into() }
             })
         }
+        ["jpeg"] | ["jpeg", _] => {
+            let q: u32 = w.get(1).map_or(Some(90), |q| q.parse().ok().filter(|q| (1..=99).contains(q))).ok_or_else(usage)?;
+            let mut buf = vec![0u8; 4 << 20];
+            let n = ffi::jpeg(&mut buf, q).map_err(|off| if off { "jpeg: the camera is off" } else { "jpeg: encode failed" })?;
+            buf.truncate(n);
+            Ok(Stream::Jpeg(buf))
+        }
         _ => Err(usage()),
     }
 }
@@ -88,6 +97,9 @@ fn fill(r: &mut impl Read, b: &mut [u8]) -> usize {
 /// Runs the stream until the client goes away (or, for play, until its input ends).
 pub fn run(s: Stream, mut r: BufReader<UnixStream>, mut w: UnixStream, st: &State) {
     match s {
+        Stream::Jpeg(b) => {
+            let _ = w.write_all(&b);
+        }
         Stream::H264 => {
             let mut buf = vec![0u8; 1 << 20];
             while let Some(n) = ffi::h264_read(&mut buf) {
@@ -153,13 +165,14 @@ mod tests {
     #[test]
     fn refusals() {
         let st = State::default();
-        for a in ["", "pcm", "pcm play", "pcm play 44100", "pcm sing 8000", "h264 100", "h264 2048 x", "mjpeg"] {
+        for a in ["", "pcm", "pcm play", "pcm play 44100", "pcm sing 8000", "h264 100", "h264 2048 x", "mjpeg", "jpeg 0", "jpeg 100", "jpeg x"] {
             assert!(open(a, &st).err().is_some_and(|e| e.starts_with("usage: stream")), "{a}");
         }
         // The host has no MPP: valid requests fail at the hardware, and the h264 slot is given back.
         assert_eq!(open("pcm duplex 16000", &st).err().as_deref(), Some("audio open failed"));
         assert_eq!(open("h264", &st).err().as_deref(), Some("h264: encoder start failed"));
         assert!(!H264.load(Ordering::SeqCst));
+        assert_eq!(open("jpeg 80", &st).err().as_deref(), Some("jpeg: encode failed"));
     }
 
     #[test]

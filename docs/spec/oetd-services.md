@@ -87,10 +87,29 @@ There is no ALSA on the device (no `/dev/snd`, no libasound). Audio exists only 
 - The camera must be streaming (`set camera on`): otherwise `h264: the camera is off`.
   `set camera off` ends the H.264 stream first, then stops VPSS.
 
+## 3b. JPEG still (#4)
+
+`stream jpeg [quality]`, with `quality` 1..99, 90 by default:
+
+- One frame of VPSS group 0 chn 0 (the full 1920×1080 landscape frame, as `stream h264`) goes to a
+  VENC JPEG channel (chn 1, created and destroyed per picture; needs the `open_jpege` module, which
+  `oet-start` loads after the media stack). Works while `stream h264` runs.
+- On success oetd replies `{"ok":true}`, writes the JPEG (baseline, JFIF) and closes the connection.
+  Errors: `jpeg: the camera is off`, `jpeg: encode failed` (the MPI rc is on the console).
+- Not rotated: the app rotates for portrait (the screen shows the frame rotated 90° counter-clockwise).
+- Without `open_jpege`, `VENC_CreateChn(PT_JPEG)` oopses the kernel in `venc_check_mpf`, killing the
+  caller's thread while it holds the encoder lock (seen 2026-10-28). The JPEG buffer must be
+  1920×1088 (jpege: "buffer[2073600] not enough!at least 2088960").
+
+```sh
+oetd stream jpeg 90 > shot.jpg
+```
+
 ## Client: `oetd stream`
 
-`oetd stream <request>` sends `stream <request>`, drops the `{"ok":true}` line, then copies stdin to
-the socket and the socket to stdout. A refusal goes to stderr, with exit code 1. It is the form for
+`oetd stream <request>` sends `stream <request>`, drops the `{"ok":true}` line, then copies the socket to
+stdout and, for `pcm` only, stdin to the socket (other streams never read it, and unread bytes reset the
+connection when oetd closes). A refusal goes to stderr, with exit code 1. It is the form for
 pipes and `exec:` sources:
 
 ```sh
@@ -161,3 +180,17 @@ stream|codec_name=h264|width=1920|height=1080|nb_read_frames=180   format|durati
 go2rtc closed the `oetd stream h264` source after the last viewer left. `service disable go2rtc` stopped
 it (`args: null, pid: null`). SIGTERM to oetd during a `stream pcm record`: oetd exited after 2 s, the
 camera stopped cleanly, and the board stayed up.
+
+2026-10-28, `stream jpeg` (#4) on build `5b4ecc6cc2dd` installed on the eMMC, after a fresh boot
+(`up 0 min`), `open_jpege` loaded by `oet-start`:
+
+```text
+$ oetd stream jpeg 90 | wc -c
+992021
+$ oetd stream jpeg 90 | head -c 3 | hexdump -C
+00000000  ff d8 ff
+```
+Host: `file` → `JPEG image data, JFIF standard 1.01, baseline, precision 8, 1920x1080, components 3`.
+From `/run` the same day, q50 gave 372,890 B, and `stream jpeg 80` gave 669,231 B while `stream h264` ran
+(1,546,050 B in 6 s), no oops.
+

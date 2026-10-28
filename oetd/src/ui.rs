@@ -1,6 +1,7 @@
-// Painter on a 600x1024 ARGB1555 buffer (bit 15 = opaque). It draws a `Layout` everywhere but the
-// camera band, which video.c writes 30 times per second.
-use crate::layout::{Align, Ctx, Kind, Layout, Text, VIDEO_H, VIDEO_W};
+// Painter on a 600x1024 ARGB1555 buffer (bit 15 = opaque). It draws a `Layout`; the camera band,
+// which video.c writes 30 times per second, is left transparent (0) under the widgets, and what they
+// draw there is the overlay video.c puts over each frame.
+use crate::layout::{Align, Ctx, Kind, Layout, Text};
 
 pub const W: usize = 600;
 pub const H: usize = 1024;
@@ -35,10 +36,6 @@ fn dim(c: u16, bg: u16) -> u16 {
     0x8000 | ch(c, 10) | ch(c, 5) | ch(c, 0)
 }
 
-/// True inside the camera band of `l`.
-pub fn in_video(l: &Layout, x: usize, y: usize) -> bool {
-    l.video.is_some_and(|(vx, vy)| x >= vx && x < vx + VIDEO_W && y >= vy && y < vy + VIDEO_H)
-}
 
 /// Draws `s` with the 8x8 font enlarged `k` times; clips at `max_x`.
 fn text(fb: &mut [u16], x: usize, y: usize, s: &str, k: usize, col: u16, max_x: usize) {
@@ -105,17 +102,16 @@ pub fn banner(fb: &mut [u16], msg: &str) {
     text(fb, 4, H - 14, msg, 1, VALUE, W - 4);
 }
 
-/// Fills everything but the video with the background, then draws the widgets in file order.
+/// Fills the screen with the background and the video band with 0, then draws the widgets in file order.
 pub fn render(fb: &mut [u16], l: &Layout, live: &Live) {
     assert!(fb.len() >= W * H);
-    for y in 0..H {
-        for x in 0..W {
-            if !in_video(l, x, y) {
-                fb[y * W + x] = l.bg;
-            }
+    let c = live.ctx;
+    fb[..W * H].fill(l.bg);
+    if let Some((vx, vy, vw, vh)) = l.video_at(c) {
+        for y in vy..vy + vh {
+            fb[y * W + vx..y * W + vx + vw].fill(0);
         }
     }
-    let c = live.ctx;
     for (i, wd) in l.widgets.iter().enumerate() {
         if !l.visible(i, c) {
             continue;
@@ -159,10 +155,20 @@ pub fn render(fb: &mut [u16], l: &Layout, live: &Live) {
                     fb[y * W + wd.x..y * W + wd.x + wd.w].fill(*c);
                 }
             }
-            Kind::Image { w, px, .. } => {
+            Kind::Image { name, w, px } => {
+                let ram = crate::layout::ram_image(name);
+                let (iw, px) = match (&ram, px) {
+                    (Some(i), _) => (i.0, &i.2),
+                    (None, Some(px)) => (*w, px),
+                    (None, None) => continue, // a slot the app has not filled yet
+                };
                 for (n, p) in px.iter().enumerate() {
-                    if p & 0x8000 != 0 {
-                        fb[(wd.y + n / w) * W + wd.x + n % w] = *p;
+                    let (x, y) = (n % iw, n / iw);
+                    if y >= wd.h {
+                        break;
+                    }
+                    if x < wd.w && p & 0x8000 != 0 {
+                        fb[(wd.y + y) * W + wd.x + x] = *p;
                     }
                 }
             }
@@ -271,6 +277,8 @@ mod tests {
             let (mut old, mut new) = (vec![0x1234u16; W * H], vec![0x1234u16; W * H]);
             let tiles: Vec<legacy::Tile> = IDS.iter().zip(&t).map(|(id, (v, r))| legacy::Tile { title: id, value: v, recent: *r }).collect();
             legacy::draw(&mut old, &tiles);
+            let (vx, vy, vw, vh) = legacy::VIDEO;
+            (vy..vy + vh).for_each(|y| old[y * W + vx..y * W + vx + vw].fill(0)); // the band is transparent now
             let tile = |id: &str| t[IDS.iter().position(|i| *i == id).unwrap()].clone();
             render(&mut new, &l, &Live { tile: &tile, get: &|_| None, flash: None, ctx: &Ctx::default() });
             assert!(old == new, "pixels differ for sample {n}");
@@ -335,6 +343,34 @@ mod tests {
         assert_eq!(fb[220 * W + 50], RECENT, "flashed button");
         assert_eq!(fb[305 * W + 5], 0x8000 | 31 << 10);
         assert_eq!((fb[400 * W], fb[400 * W + 1]), (0x801f, 0x8000), "image: transparent pixel keeps the background");
+    }
+
+    #[test]
+    fn page_video_overlays_and_run_time_images() {
+        let _screen = crate::layout::TEST_SCREEN.lock().unwrap(); // run-time images are global too
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ui/ok/photobooth.conf")).unwrap();
+        let l = parse(&src, &crate::layout::ids(), &|_| None).unwrap();
+        let page = |p: usize, vars: &[(&str, &str)]| Ctx { page: Some(p), vars: vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        assert_eq!(l.video_at(&page(0, &[])), None);
+        assert_eq!(l.video_at(&page(1, &[])), Some((50, 0, 500, 888)));
+        let draw = |c: &Ctx| {
+            let mut fb = vec![0x1234u16; W * H];
+            render(&mut fb, &l, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: c });
+            fb
+        };
+        let fb = draw(&page(1, &[]));
+        assert!(fb[..888 * W].iter().enumerate().all(|(i, p)| (*p == 0) == (50..550).contains(&(i % W))), "band transparent, bg around it");
+        let fb = draw(&page(1, &[("count", "3")]));
+        assert!(fb[380 * W..508 * W].contains(&VALUE), "size 8 countdown drawn over the band");
+        let fb = draw(&page(1, &[("flash", "1")]));
+        assert!((0..888).all(|y| fb[y * W + 50..y * W + 550].iter().all(|p| *p == 0xffff)), "flash: the band is all overlay");
+        // An image slot draws nothing until the app sends it, then the app's pixels, cut to the widget.
+        assert_eq!(draw(&page(2, &[]))[97], l.bg);
+        crate::layout::set_ram_image("photo", Some((500, 1, vec![0x801f; 500]))).unwrap();
+        let fb = draw(&page(2, &[]));
+        assert_eq!((fb[97], fb[97 + 404], fb[97 + 405], fb[W + 97]), (0x801f, 0x801f, l.bg, l.bg));
+        crate::layout::set_ram_image("photo", None).unwrap();
+        assert!(crate::layout::set_ram_image("big", Some((600, 1024, vec![0; 600 * 1024 * 14]))).unwrap_err().contains("over 16 MiB"));
     }
 
     #[test]

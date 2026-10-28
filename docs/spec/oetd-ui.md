@@ -9,7 +9,7 @@ Layer L2. Status: **implemented, UI v1 complete** (2026-10-26; see "Evidence"). 
 - **Editor:** a WYSIWYG editor is served by the device (BusyBox httpd). It edits, previews on the real screen, and saves.
 - **Runtime API:** the same functions are on `/run/oetd.sock`, so L3 apps can show their own screens.
 
-Out of v1: resizing the video, multiple pages, animations, scripting, TLS, fonts other than the 8×8 one.
+Out of v1 (some came later, see §2): resizing the video, multiple pages, animations, scripting, TLS, fonts other than the 8×8 one.
 
 v2 scope: the gaps in [ui/INDEX.md](ui/INDEX.md), from the doorbell and photobooth screens. These come
 first (v2-P1): tap events to apps (G1), pages (G2), text variables (G3), visibility/enabled (G5),
@@ -86,15 +86,15 @@ image  x=10 y=610 name=logo
 | Widget | Required keys | Optional keys (default) | Draws |
 | --- | --- | --- | --- |
 | `screen` | — | `bg` (#080a0e) | the background outside the video. At most one, before any other widget |
-| `video` | `x y`, or `video none` | — | the camera band, 338×600 fixed in v1. `none` hides the band, but the camera pipeline keeps running |
+| `video` | `x y`, or `video none` | `w h` (338 600) | the camera band, portrait, scaled to `w×h` (even sizes, at least 64). The camera's 9:16 picture is cropped, centred, to the band's aspect (cover), never stretched: `video x=0 y=0 w=600 h=1024` fills the screen, cutting a little off the sides. `none` hides the band, but the camera pipeline keeps running. Before the first page: every page's band; after a `page` line: that page's own (#6) |
 | `tile` | `id x y w h` | `title` (the peripheral name), `tap` | today's tile: the title, the published tile text, and the green "recent" highlight for 1.5 s after a change |
 | `value` | `id field x y w h` | `size` (2), `color` (#ffffff), `align` (left) | one top-level scalar field of `get <id>`, as text. `-` when the field is absent |
 | `label` | `text x y w h` | `size` (2), `color` (#ffffff), `align` (left) | static text |
 | `button` | `text tap x y w h` | `size` (2), `color` (#ffffff), `bg` (#1a1e28), `border` (#343a48) | a tappable label in a rounded box. It flashes the highlight colour for 150 ms when tapped |
 | `rect` | `x y w h color` | — | a filled rectangle |
-| `image` | `name x y` | — | `images/<name>.img`, drawn at its own size |
+| `image` | `name x y` | `w h` | `images/<name>.img`, or the run-time image of that name (`ui image-ram`, #5), which wins. Drawn from the top-left corner, cut at `w×h` (default: the file's size). With `w h` and no file it is a slot that stays empty until the app sends the image |
 
-Text: an 8×8 font, scaled `size` = 1–4. It covers ASCII 0x20–0x7E plus Latin-1 0xA0–0xFF (é, è, à, ç, ô, ü, …; Latin-1 has no €).
+Text: an 8×8 font, scaled `size` = 1–8 (8 = 64 px, #8). It covers ASCII 0x20–0x7E plus Latin-1 0xA0–0xFF (é, è, à, ç, ô, ü, …; Latin-1 has no €).
 The Latin-1 glyphs come from `font8x8_ext_latin`, which is public domain like the current `font8x8_basic`. Text wraps at the widget width, and lines that do not fit in `h` are dropped. Any other character draws as `?`.
 
 Image format (`.img`): an 8-byte header (`w`, `h` as u32 little-endian), then `w×h` ARGB1555 pixels as u16 LE. Pixels with bit 15 at 0 are transparent.
@@ -102,7 +102,7 @@ The editor converts PNG to this format, so the device has no image decoder.
 
 Validation happens when the file is loaded. Any failure rejects the whole file, with `line N: <reason>`:
 - The first non-comment line must be exactly `oetd-ui 1`. An unknown widget, an unknown key, a missing required key or a duplicate key is an error.
-- Numbers are decimal integers, and every widget lies inside 600×1024. No widget other than `screen` may overlap the video band, because video.c rewrites it 30 times per second. A tile is at least 16×26 and a button at least 8×4, so the painter's margins fit; numbers are at most 1024.
+- Numbers are decimal integers, and every widget lies inside 600×1024. Widgets may overlap the video band: what they draw there is an overlay that video.c puts over every frame (opaque pixels replace the video's; a full-band `rect` is a flash, a big `label` a countdown). Overlays cost CPU per frame only on the rows they cover. A tile is at least 16×26 and a button at least 8×4, so the painter's margins fit; numbers are at most 1024.
 - `id` must be an enabled id in `describe`. `field` must be `[a-z_]+`.
 - `tap` must be one request of the form `set <id> <value>`, with a known id. It is checked when the file loads; the value is checked by the backend when the tap happens, and a failed tap is logged (`OETD tap error`). A tap never runs a shell.
 - Colours are `#rrggbb`, rounded to RGB555 (5 bits per channel).
@@ -140,7 +140,7 @@ close gaps G1, G2, G3, G5, G16 and G17 of [ui/components-oetd.md](ui/components-
 **Pages**
 - `page <name>` (`[a-z0-9_-]{1,32}`, unique) starts a page; the widgets after it belong to it.
 - Widgets before the first `page` line are on every page (a header, a background).
-- `screen` and `video` come before the first page and are the same on all pages.
+- `screen` comes before the first page. A `video` line before the first page is every page's band; one after a `page` line (at most one per page) is that page's own, e.g. `video none` on a welcome page and `video x=50 y=0 w=500 h=888` on the framing page, with no layout swap.
 - The first page is shown when a layout is installed. A file without `page` lines has one implicit
   page, as in v1.
 
@@ -212,6 +212,7 @@ Requests stay one line. Layout text and image data are sent escaped: the text wi
 | `ui save` | write the current layout to `oetd/ui.conf` (§1). Then `{"ok":true}`, or `{"ok":false,"error":"oet-data needs journal recovery"}` |
 | `ui images` | `{"ok":true,"images":[{"name":"logo","w":120,"h":40,"bytes":9608}]}` |
 | `ui image <name> <base64>` | check the header and size, then write `images/<name>.img` (§1) |
+| `ui image-ram <name> [<base64>]` | a run-time image (#5): same `.img` format, kept in RAM only (16 MiB for all of them), never written to oet-data. Every `image name=<name>` redraws with it at once, no layout reload, no page change. Without base64 it is dropped |
 | `ui image-delete <name>` | refused while the current layout uses the image |
 | `editor password <user> <password>` | write `httpd.conf` (§5) and start or restart httpd. **Socket only:** the CGI refuses it |
 | `editor off` | stop httpd and delete `httpd.conf` |
@@ -257,7 +258,7 @@ Implemented in step 4. The text below is the contract as built. Two changes from
 | --- | --- |
 | `ui check <text>` | the parser's verdict without applying: `{"ok":true}`, or `{"ok":false,"line":N,"error":…}` |
 | `ui render <text>` | the layout drawn by oetd's painter with live data: `{"ok":true,"rle":"<base64>"}`. RLE = (count, pixel) u16 LE pairs over 600×1024 ARGB1555; the video band is 0 (transparent) |
-| `ui video` | the camera band as it is on `/dev/fb1`, every 2nd pixel and row: `{"ok":true,"w":169,"h":300,"px":"<base64 u16 LE>"}`, or `"px":null` with `video none` |
+| `ui video` | the camera band of the page shown, as it is on `/dev/fb1` (overlays included), every 2nd pixel and row: `{"ok":true,"x":131,"y":0,"w":169,"h":300,"px":"<base64 u16 LE>"}`, or `"px":null` with `video none` |
 
 ### Editor (`oetd/www/index.html`, vanilla JS, no framework, no CDN: it works without internet)
 
@@ -555,3 +556,32 @@ The pixel at (70,850), inside Sonner, read from `/dev/fb1`, matches the expected
 | checked (`ringing=1`) | `8568` | highlight → `8568` |
 | disabled (`ring_ok=0`) | `8844` | halfway to the background → `8844` |
 
+
+### 2026-10-28: video size per page, overlays, size 8, run-time images (#5, #6, #8)
+
+Build `5b4ecc6cc2dd` installed on the eMMC, fresh boot. `ui preview` of
+`video x=0 y=0 w=600 h=1024`, a `label … size=8 text="{count}"`, a `button` at y=904 and
+`image x=150 y=200 w=300 h=300 name=photo`; `ui var count 3`, then `ui image-ram photo <405×720 red>`:
+`ui video` → `{"ok":true,"x":0,"y":0,"w":300,"h":512,…}`. The band read back from `/dev/fb1` shows the camera
+cropped to the screen (not stretched), the `3`, the button bar and the red slot cut at 300×300 over the
+live picture. `get camera` → `"fps":29.9`; `top`: oetd 40.8 % CPU. The same day from `/run`: a page with
+`video none` leaves the band area at the background colour (`8421`), an empty slot draws nothing, the
+dropped image restores the background, and oet-data stayed `ro` throughout `ui image-ram`.
+
+### 2026-10-28: redraw latency and video CPU (#11)
+
+The draw loop no longer polls every 50 ms: `st.set`, tiles, `ui var|page|image-ram`, a new layout and the
+tap highlight wake it (not its own `drawn`); it draws once the changes have stopped for 2 ms (30 ms at most, so a
+burst of `ui var` draws once: 73 vars on one connection in 43 ms), draws, and writes only the rows of `/dev/fb1` that
+changed (all of them when the band moved). 50 ms stays as the fallback for what changes with time alone.
+The band buffer is cached MMZ, invalidated after each TDE job (`HI_MPI_SYS_MmzFlushCache`); the CPU never
+writes it. Measured on the board from `/run`, the same script against the installed oetd (`b0238d194bea`)
+and the new one (20 `ui page` changes timed to their `drawn` event; `top` on a `video x=0 y=0 w=600 h=1024`
+page with a size-8 label and a button over it):
+
+| | page → drawn | oetd CPU, full-screen video | camera |
+| --- | --- | --- | --- |
+| before | 62 ms | 41.0 % | 30.4 fps |
+| after | 21 ms | 8.9 % | 30.4 fps |
+
+The band read back with `ui video` was live and clean before and after `set lights white 1`.

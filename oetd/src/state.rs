@@ -34,11 +34,16 @@ impl State {
         g.map.insert(id.into(), (json.into(), Instant::now()));
         println!("OETD {id} {json}");
         g.subs.retain(|s| s.send((id.into(), json.into())).is_ok());
+        drop(g);
+        if id != "drawn" {
+            crate::backend::display::wake(); // `drawn` comes from the draw loop itself: no redraw for it
+        }
     }
 
     /// What the screen tile of `id` shows: up to two lines of 12 characters.
     pub fn set_tile(&self, id: &str, text: &str) {
         self.0.lock().unwrap().tiles.insert(id.into(), text.into());
+        crate::backend::display::wake();
     }
 
     pub fn tile(&self, id: &str) -> String {

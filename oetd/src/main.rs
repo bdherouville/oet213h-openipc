@@ -83,11 +83,15 @@ fn stream(path: &str, req: &str) -> io::Result<bool> {
         eprint!("{head}");
         return Ok(false);
     }
-    let mut w = s.try_clone()?;
-    thread::spawn(move || {
-        let _ = io::copy(&mut io::stdin(), &mut w);
-        let _ = w.shutdown(std::net::Shutdown::Write);
-    });
+    // Only `pcm play|duplex` reads the client's bytes; any other stream would get stdin it never reads, and
+    // closing with unread data resets the connection under the client (a script's own text, for one).
+    if req.starts_with("pcm") {
+        let mut w = s.try_clone()?;
+        thread::spawn(move || {
+            let _ = io::copy(&mut io::stdin(), &mut w);
+            let _ = w.shutdown(std::net::Shutdown::Write);
+        });
+    }
     let (mut out, mut buf) = (io::stdout().lock(), vec![0u8; 64 << 10]);
     loop {
         let n = r.read(&mut buf)?;
@@ -167,6 +171,7 @@ fn main() {
         apps::shutdown();
         stream::shutdown(); // a PCM stream holds MPP, which the camera needs to stop
         backend::camera::shutdown();
+        ffi::kill(-unsafe { getpid() }, 15); // httpd, dropbear, `oetd mcp`: else a restart cannot bind :80
         exit(0);
     });
     data::mount();

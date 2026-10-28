@@ -92,12 +92,12 @@ textarea { resize:vertical; }
 "use strict";
 const W = 600, H = 1024, VW = 338, VH = 600;
 const SCHEMA = {
-  screen: ["bg"], video: ["x", "y"],
+  screen: ["bg"], video: ["x", "y", "w", "h"],
   tile: ["id", "x", "y", "w", "h", "title", "tap", "show", "enabled", "checked"],
   value: ["id", "field", "x", "y", "w", "h", "size", "color", "align", "show"],
   label: ["text", "x", "y", "w", "h", "size", "color", "align", "show"],
   button: ["text", "tap", "x", "y", "w", "h", "size", "color", "bg", "border", "show", "enabled", "checked"],
-  rect: ["x", "y", "w", "h", "color", "show"], image: ["name", "x", "y", "show"], page: [],
+  rect: ["x", "y", "w", "h", "color", "show"], image: ["name", "x", "y", "w", "h", "show"], page: [],
 };
 const DEFAULTS = {
   tile: () => [["id", ids[0] || "temp"], ["x", "0"], ["y", "600"], ["w", "131"], ["h", "120"]],
@@ -175,8 +175,8 @@ function set(l, k, v) {
 function rect(l) {
   if (!l || l.raw !== undefined || l.name === "screen" || l.name === "page" || l.none) return null;
   const n = k => parseInt(get(l, k), 10) || 0;
-  if (l.name === "video") return [n("x"), n("y"), VW, VH];
-  if (l.name === "image") { const i = images[get(l, "name")]; return [n("x"), n("y"), i ? i.w : 16, i ? i.h : 16]; }
+  if (l.name === "video") return [n("x"), n("y"), n("w") || VW, n("h") || VH];
+  if (l.name === "image") { const i = images[get(l, "name")]; return [n("x"), n("y"), n("w") || (i ? i.w : 16), n("h") || (i ? i.h : 16)]; }
   return [n("x"), n("y"), n("w"), n("h")];
 }
 
@@ -231,7 +231,7 @@ function decode(b64) {
 function draw() {
   cx.fillStyle = hatch; cx.fillRect(0, 0, W, H); // the camera band shows through (bit 15 = 0)
   const v = lines.find(l => l.name === "video"), vr = rect(v);
-  if (video && vr) { cx.imageSmoothingEnabled = false; cx.drawImage(video, vr[0], vr[1], VW, VH); }
+  if (video && vr) { cx.imageSmoothingEnabled = false; cx.drawImage(video, vr[0], vr[1], vr[2], vr[3]); }
   if (frame) cx.drawImage(frame, 0, 0); // transparent where the camera band is
   const r = onPage(sel) && rect(lines[sel]);
   if (r) {

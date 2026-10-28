@@ -330,6 +330,45 @@ fn list() -> String {
     format!("{{\"ok\":true,\"apps\":[{}]}}", l.join(","))
 }
 
+/// A file name in an app's data: `[A-Za-z0-9_.-]{1,64}`, not starting with a dot.
+fn data_name_ok(f: &str) -> bool {
+    (1..=64).contains(&f.len()) && !f.starts_with('.') && f.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
+/// `app data <name> …`: the app's own files in oet-data/oetd/apps-data/<name>/ (own cap, data.rs),
+/// kept across reboots and app updates, removed with the app. Also readable as plain files there.
+fn app_data(name: &str, rest: &str) -> String {
+    let dir = format!("{}/apps-data/{name}", data::DIR);
+    let mut w = rest.splitn(3, ' ');
+    let r = match (w.next().unwrap_or(""), w.next(), w.next()) {
+        ("list", None, _) => {
+            let l: Vec<String> = fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|e| {
+                let f = e.file_name().into_string().ok().filter(|f| data_name_ok(f) && !f.ends_with(".tmp"))?;
+                Some(format!("{{\"file\":{},\"bytes\":{}}}", esc(&f), e.metadata().ok()?.len()))
+            }).collect();
+            return format!("{{\"ok\":true,\"dir\":{},\"files\":[{}]}}", esc(&dir), l.join(","));
+        }
+        (_, Some(f), _) if !data_name_ok(f) => Err(format!("file {f}: expected [A-Za-z0-9_.-]{{1,64}}, not starting with a dot")),
+        ("get", Some(f), None) => match fs::read(format!("{dir}/{f}")) {
+            Ok(b) => return format!("{{\"ok\":true,\"base64\":\"{}\"}}", crate::api::base64(&b)),
+            Err(e) => Err(format!("{f}: {e}")),
+        },
+        ("put", Some(f), Some(b64)) => match crate::api::unbase64(b64) {
+            Some(b) => data::with_rw(|d| data::save_in(d, &format!("apps-data/{name}/{f}"), &b, false, 0o644)),
+            None => Err("not base64".into()),
+        },
+        ("delete", Some(f), None) => data::with_rw(|d| match fs::remove_file(format!("{d}/apps-data/{name}/{f}")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{f}: {e}")),
+            _ => Ok(()),
+        }),
+        _ => Err("usage: app data <name> list | get <file> | put <file> <base64> | delete <file>".into()),
+    };
+    match r {
+        Ok(()) => "{\"ok\":true}".into(),
+        Err(e) => crate::api::err(&e),
+    }
+}
+
 /// `app …` requests (docs/spec/oetd-apps.md §3).
 pub fn request(sub: &str, arg: Option<&str>, st: &Arc<State>) -> String {
     let (name, rest) = arg.map_or(("", None), |a| a.split_once(' ').map_or((a, None), |(n, r)| (n, Some(r))));
@@ -346,8 +385,13 @@ pub fn request(sub: &str, arg: Option<&str>, st: &Arc<State>) -> String {
             if ACTIVE.lock().unwrap().as_deref() == Some(name) {
                 stop(st, true);
             }
-            data::with_rw(|d| fs::remove_dir_all(format!("{d}/apps/{name}")).map_err(|e| format!("{name}: {e}"))).map(|_| link_web())
+            data::with_rw(|d| {
+                let _ = fs::remove_dir_all(format!("{d}/apps-data/{name}")); // its data goes with it
+                fs::remove_dir_all(format!("{d}/apps/{name}")).map_err(|e| format!("{name}: {e}"))
+            })
+            .map(|_| link_web())
         }),
+        ("data", Some(_)) if name_ok(name) => return app_data(name, rest.unwrap_or("")),
         ("logs", Some(_)) => {
             let l = LOGS.lock().unwrap().get(name).map(|q| q.iter().map(|s| esc(s)).collect::<Vec<_>>().join(",")).unwrap_or_default();
             return format!("{{\"ok\":true,\"lines\":[{l}]}}");
@@ -378,7 +422,7 @@ pub fn request(sub: &str, arg: Option<&str>, st: &Arc<State>) -> String {
             let l: Vec<String> = INBOX.lock().unwrap().iter().filter(|m| m.1 == name && m.2 == to && m.0 > after).map(|m| format!("{{\"seq\":{},\"msg\":{}}}", m.0, esc(&m.3))).collect();
             return format!("{{\"ok\":true,\"seq\":{},\"msgs\":[{}]}}", SEQ.load(Ordering::SeqCst), l.join(","));
         }
-        _ => Err("usage: app list | install <dir or .tar> | start <name> | stop | remove <name> | logs <name> | msg <name> app|web <text> | msgs <name> app|web <after seq>".into()),
+        _ => Err("usage: app list | install <dir or .tar> | start <name> | stop | remove <name> | logs <name> | msg <name> app|web <text> | msgs <name> app|web <after seq> | data <name> list|get <file>|put <file> <base64>|delete <file>".into()),
     };
     match r {
         Ok(()) => "{\"ok\":true}".into(),
@@ -389,6 +433,17 @@ pub fn request(sub: &str, arg: Option<&str>, st: &Arc<State>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_data_refusals() {
+        for f in ["../x", ".hidden", "a/b", "", "x y"] {
+            assert!(app_data("hello", &format!("get {f}")).contains("\"ok\":false"), "{f}");
+        }
+        assert!(app_data("hello", "put a.json !!!").contains("not base64"));
+        assert!(app_data("hello", "list").starts_with("{\"ok\":true,\"dir\":"));
+        assert!(app_data("hello", "bogus").contains("usage: app data"));
+        assert!(request("data", Some("../x list"), &Arc::new(State::default())).contains("usage: app"));
+    }
 
     #[test]
     fn conf_rules() {

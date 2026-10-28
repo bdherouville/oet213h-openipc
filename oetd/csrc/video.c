@@ -1,5 +1,6 @@
-/* Camera band of the oetd screen: VI (cam.c) -> VPSS channel 338x600 (VI rotated) -> TDE NV21 to ARGB1555 into an
- * MMZ buffer -> memcpy into the top rows of /dev/fb1 (TDE rejects fb1's DMA memory: it is not MMZ). No VO layer exists on this board. The patterns are the board-proven
+/* Camera band of the oetd screen: VI (cam.c) -> VPSS channel 1024x576 -> TDE NV21 to ARGB1555, cropped to the band's
+ * aspect and scaled to it (landscape) -> TDE rotate into an MMZ buffer -> memcpy into /dev/fb1 (TDE rejects fb1's DMA memory: it is not MMZ),
+ * with oetd's overlay (the widgets drawn over the band) on top. No VO layer exists on this board. The patterns are the board-proven
  * ones in br-ext-oet213h/imported/reference/package/oet-hwd/{vpss_native_preview.h,tde_nv21.h}.
  * H.264 for services: VPSS chn 0 (1920x1080, the sensor's landscape frame) bound to VENC chn 0, read by oetd's
  * `stream h264` (oet_h264_*). The encoder settings are the board-proven ones of oet-hwd/venc_native_capture.h.
@@ -21,26 +22,29 @@
 #include "mpi_vpss.h"
 #include <sys/select.h>
 
-#define BAND_W 338 /* the portrait video, centred at the top of the 600 wide screen */
-#define BAND_H 600
-#define SRC_W 600 /* the VPSS band, landscape: VI/VPSS rotation gave no frames, TDE rotates it */
-#define SRC_H 338
-#define SRC_STRIDE 1200
+#define SRC_W 1024 /* the VPSS band, landscape: VI/VPSS rotation gave no frames, TDE rotates it */
+#define SRC_H 576
 #define VIDEO_ROTATION TDE_ROTATE_CLOCKWISE_270 /* = 90 counter-clockwise; the single place to flip (CLOCKWISE_90) */
 #define SCREEN_W 600
+#define SCREEN_H 1024
 #define FB_STRIDE 1200 /* 600 pixels * 2 bytes */
-#define BUF_STRIDE 688 /* 338 * 2 bytes, aligned to 16 */
+#define STRIDE(px) (((px) * 2 + 15) & ~15)
 
 int oet_cam_start(void);
 int oet_cam_stop(void);
 
-/* Where the band goes on screen; oetd moves or hides it when the layout changes (oet_video_place). */
-static volatile int band_x = 131, band_y = 0, band_on = 1;
+/* Where the band goes on screen and its size; oetd moves, sizes or hides it when the layout or page changes
+ * (oet_video_place). The overlay is what oetd drew over the band: opaque pixels replace the video's. */
+static pthread_mutex_t place_lock = PTHREAD_MUTEX_INITIALIZER;
+static int band_x = 131, band_y = 0, band_w = 338, band_h = 600, band_on = 1;
+static unsigned short overlay[SCREEN_W * SCREEN_H];
+static unsigned char overlay_row[SCREEN_H]; /* 0 = clear, 1 = some opaque pixels, 2 = all opaque */
 static HI_U64 band_phys, tmp_phys;
 static void *band_virt, *tmp_virt;
 static unsigned char *fb_map;
-#define BAND_BYTES (BAND_H * BUF_STRIDE)
-#define FB_BYTES (1024 * FB_STRIDE) /* the whole screen: the band can sit at y up to 424 */
+#define BAND_BYTES (SCREEN_H * STRIDE(SCREEN_W)) /* the largest band, portrait */
+#define TMP_BYTES (SCREEN_W * STRIDE(SCREEN_H))  /* the same, landscape */
+#define FB_BYTES (SCREEN_H * FB_STRIDE)
 static pthread_t thread;
 static volatile int running;
 static volatile unsigned frames;
@@ -85,40 +89,72 @@ static int blit(const VIDEO_FRAME_INFO_S *f)
     TDE2_MB_S src = {.enMbFmt = TDE2_MB_COLOR_FMT_JPG_YCbCr420MBP, .YPhyAddr = f->stVFrame.u64PhyAddr[0],
                      .CbCrPhyAddr = f->stVFrame.u64PhyAddr[1], .u32YWidth = SRC_W, .u32YHeight = SRC_H,
                      .u32YStride = f->stVFrame.u32Stride[0], .u32CbCrStride = f->stVFrame.u32Stride[1]};
-    TDE2_RECT_S sr = {0, 0, SRC_W, SRC_H}, dr = {0, 0, SRC_W, SRC_H}, rr = {0, 0, BAND_W, BAND_H};
-    TDE2_SURFACE_S dst = {.PhyAddr = tmp_phys, .enColorFmt = TDE2_COLOR_FMT_ARGB1555, .u32Width = SRC_W,
-                          .u32Height = SRC_H, .u32Stride = SRC_STRIDE, .bAlphaMax255 = HI_TRUE};
-    TDE2_SURFACE_S rot = {.PhyAddr = band_phys, .enColorFmt = TDE2_COLOR_FMT_ARGB1555, .u32Width = BAND_W,
-                          .u32Height = BAND_H, .u32Stride = BUF_STRIDE, .bAlphaMax255 = HI_TRUE};
+    pthread_mutex_lock(&place_lock); /* held to the end: once oet_video_place returns, no frame lands at the old place */
+    int bx = band_x, by = band_y, bw = band_w, bh = band_h;
+    if (!band_on) {
+        pthread_mutex_unlock(&place_lock);
+        return 0;
+    }
+    /* Cover: the source is cropped (centred) to the band's aspect, so the picture is never stretched. The band
+     * is bw x bh portrait, so before the rotation it is bh wide and bw high. */
+    int sw = SRC_W, sh = SRC_H;
+    if (bh * SRC_H > bw * SRC_W) sh = (SRC_W * bw / bh) & ~1;
+    else sw = (SRC_H * bh / bw) & ~1;
+    TDE2_RECT_S sr = {(SRC_W - sw) / 2 & ~1, (SRC_H - sh) / 2 & ~1, sw, sh}, dr = {0, 0, bh, bw}, rr = {0, 0, bw, bh};
+    TDE2_SURFACE_S dst = {.PhyAddr = tmp_phys, .enColorFmt = TDE2_COLOR_FMT_ARGB1555, .u32Width = bh,
+                          .u32Height = bw, .u32Stride = STRIDE(bh), .bAlphaMax255 = HI_TRUE};
+    TDE2_SURFACE_S rot = {.PhyAddr = band_phys, .enColorFmt = TDE2_COLOR_FMT_ARGB1555, .u32Width = bw,
+                          .u32Height = bh, .u32Stride = STRIDE(bw), .bAlphaMax255 = HI_TRUE};
     TDE2_MBOPT_S opt = {.enResize = TDE2_MBRESIZE_QUALITY_LOW, .bSetOutAlpha = HI_TRUE, .u8OutAlpha = 255};
     TDE_HANDLE job = HI_TDE2_BeginJob();
-    if (job < 0) return job;
-    int rc = HI_TDE2_MbBlit(job, &src, &sr, &dst, &dr, &opt);
+    int rc = job < 0 ? job : HI_TDE2_MbBlit(job, &src, &sr, &dst, &dr, &opt);
     if (!rc) rc = HI_TDE2_EndJob(job, HI_FALSE, HI_TRUE, 100);
     if (!rc) {
         job = HI_TDE2_BeginJob();
-        if (job < 0) return job;
-        rc = HI_TDE2_Rotate(job, &dst, &dr, &rot, &rr, VIDEO_ROTATION);
+        rc = job < 0 ? job : HI_TDE2_Rotate(job, &dst, &dr, &rot, &rr, VIDEO_ROTATION);
         if (!rc) rc = HI_TDE2_EndJob(job, HI_FALSE, HI_TRUE, 100);
     }
     if (rc) {
-        HI_TDE2_CancelJob(job);
+        if (job >= 0) HI_TDE2_CancelJob(job);
         HI_TDE2_Reset();
+        pthread_mutex_unlock(&place_lock);
         return rc;
     }
-    int bx = band_x, by = band_y;
-    if (band_on)
-        for (int y = 0; y < BAND_H; y++) memcpy(fb_map + (by + y) * FB_STRIDE + bx * 2, (char *)band_virt + y * BUF_STRIDE, BAND_W * 2);
+    /* TDE wrote the band behind the cache: drop the stale lines (the CPU never writes them, nothing to clean). */
+    HI_MPI_SYS_MmzFlushCache(band_phys, band_virt, bh * STRIDE(bw));
+    for (int y = 0; y < bh; y++) {
+        unsigned short *d = (unsigned short *)(fb_map + (by + y) * FB_STRIDE) + bx, *o = overlay + y * bw;
+        if (overlay_row[y] == 2) {
+            memcpy(d, o, bw * 2);
+            continue;
+        }
+        memcpy(d, (char *)band_virt + y * STRIDE(bw), bw * 2);
+        if (overlay_row[y])
+            for (int x = 0; x < bw; x++)
+                if (o[x] & 0x8000) d[x] = o[x];
+    }
+    pthread_mutex_unlock(&place_lock);
     return 0; /* ponytail: one page, tearing possible; flip pages if it shows */
 }
 
-/* x, y: top-left of the 338x600 band, already checked by oetd to fit on the 600x1024 screen. */
-void oet_video_place(int x, int y, int on)
+/* The band (already checked by oetd: even sizes of at least 64, on the 600x1024 screen) and the whole screen
+ * oetd drew, whose opaque pixels inside the band become the overlay. */
+void oet_video_place(int x, int y, int w, int h, int on, const unsigned short *screen)
 {
-    if (x < 0 || y < 0 || x + BAND_W > SCREEN_W || y + BAND_H > 1024) return;
-    band_x = x;
-    band_y = y;
+    if (on && (x < 0 || y < 0 || w < 64 || h < 64 || x + w > SCREEN_W || y + h > SCREEN_H)) return;
+    pthread_mutex_lock(&place_lock);
     band_on = on;
+    if (on) {
+        band_x = x, band_y = y, band_w = w, band_h = h;
+        for (int r = 0; r < h; r++) {
+            const unsigned short *s = screen + (y + r) * SCREEN_W + x;
+            int n = 0;
+            for (int c = 0; c < w; c++) n += (s[c] & 0x8000) != 0;
+            overlay_row[r] = n == 0 ? 0 : n == w ? 2 : 1;
+            memcpy(overlay + r * w, s, w * 2);
+        }
+    }
+    pthread_mutex_unlock(&place_lock);
 }
 
 static void *loop(void *unused)
@@ -239,6 +275,72 @@ out:
     return n;
 }
 
+/* One JPEG of VPSS chn 0 (the full 1920x1080 frame) at `quality` 1-99 into buf: its size, -2 when the camera is
+ * off, -1 on any other failure (the MPI rc is printed). VENC chn 1, made and destroyed for each picture. */
+int oet_jpeg(unsigned char *buf, unsigned cap, unsigned quality)
+{
+    VENC_CHN_ATTR_S a = {0};
+    VENC_RECV_PIC_PARAM_S receive = {.s32RecvPicNum = 1};
+    VENC_JPEG_PARAM_S param;
+    VENC_PACK_S packs[16];
+    VENC_STREAM_S stream = {.pstPack = packs};
+    VENC_CHN_STATUS_S status = {0};
+    VIDEO_FRAME_INFO_S f = {0};
+    struct timeval wait = {.tv_sec = 2};
+    fd_set set;
+    int n = -1, made = 0, fd;
+    pthread_mutex_lock(&venc_lock); /* keeps video_stop from tearing VPSS down under the picture */
+    if (!vpss_run) {
+        n = -2;
+        goto out;
+    }
+    a.stVencAttr.enType = PT_JPEG;
+    a.stVencAttr.u32MaxPicWidth = a.stVencAttr.u32PicWidth = 1920;
+    a.stVencAttr.u32MaxPicHeight = a.stVencAttr.u32PicHeight = 1080;
+    a.stVencAttr.u32BufSize = 1920 * 1088; /* jpege wants the 16-aligned height: "at least 2088960" */
+    a.stVencAttr.bByFrame = HI_TRUE;
+    a.stVencAttr.stAttrJpege.enReceiveMode = VENC_PIC_RECEIVE_SINGLE;
+    a.stGopAttr.enGopMode = VENC_GOPMODE_NORMALP;
+    if (mpi("JPEG_CreateChn", HI_MPI_VENC_CreateChn(1, &a))) goto out;
+    made = 1;
+    if (mpi("JPEG_GetJpegParam", HI_MPI_VENC_GetJpegParam(1, &param))) goto out;
+    param.u32Qfactor = quality;
+    if (mpi("JPEG_SetJpegParam", HI_MPI_VENC_SetJpegParam(1, &param))) goto out;
+    if (mpi("JPEG_StartRecvFrame", HI_MPI_VENC_StartRecvFrame(1, &receive))) goto out;
+    made = 2;
+    if (mpi("JPEG_GetChnFrame", HI_MPI_VPSS_GetChnFrame(0, 0, &f, 1000))) goto out;
+    int sent = mpi("JPEG_SendFrame", HI_MPI_VENC_SendFrame(1, &f, 1000));
+    HI_MPI_VPSS_ReleaseChnFrame(0, 0, &f);
+    if (sent || (fd = HI_MPI_VENC_GetFd(1)) < 0 || fd >= FD_SETSIZE) goto out;
+    FD_ZERO(&set);
+    FD_SET(fd, &set);
+    if (select(fd + 1, &set, NULL, NULL, &wait) <= 0) {
+        printf("OET_VIDEO jpeg: no picture in 2 s\n");
+        goto out;
+    }
+    if (mpi("JPEG_QueryStatus", HI_MPI_VENC_QueryStatus(1, &status)) || !status.u32CurPacks || status.u32CurPacks > 16) goto out;
+    stream.u32PackCount = status.u32CurPacks;
+    if (mpi("JPEG_GetStream", HI_MPI_VENC_GetStream(1, &stream, HI_FALSE))) goto out;
+    unsigned len = 0, over = 0;
+    for (unsigned i = 0; i < stream.u32PackCount; i++) {
+        VENC_PACK_S *p = &packs[i];
+        unsigned k = p->u32Len - p->u32Offset;
+        if (p->u32Offset > p->u32Len || len + k > cap) {
+            over = 1;
+            break;
+        }
+        memcpy(buf + len, p->pu8Addr + p->u32Offset, k);
+        len += k;
+    }
+    mpi("JPEG_ReleaseStream", HI_MPI_VENC_ReleaseStream(1, &stream));
+    if (!over) n = len;
+out:
+    if (made > 1) mpi("JPEG_StopRecvFrame", HI_MPI_VENC_StopRecvFrame(1));
+    if (made) mpi("JPEG_DestroyChn", HI_MPI_VENC_DestroyChn(1));
+    pthread_mutex_unlock(&venc_lock);
+    return n;
+}
+
 int oet_video_stop(void)
 {
     int bad = 0;
@@ -271,8 +373,9 @@ int oet_video_start(void)
     if (oet_cam_start()) goto fail;
     if (mpi("TDE_Open", HI_TDE2_Open())) goto fail;
     tde_open = 1;
-    if (mpi("MmzAllocTmp", HI_MPI_SYS_MmzAlloc(&tmp_phys, &tmp_virt, "oetd-tmp", NULL, SRC_H * SRC_STRIDE))) goto fail;
-    if (mpi("MmzAlloc", HI_MPI_SYS_MmzAlloc(&band_phys, &band_virt, "oetd-band", NULL, BAND_BYTES))) goto fail;
+    if (mpi("MmzAllocTmp", HI_MPI_SYS_MmzAlloc(&tmp_phys, &tmp_virt, "oetd-tmp", NULL, TMP_BYTES))) goto fail;
+    /* Cached: the CPU reads every band pixel 30 times a second; uncached reads cost most of oetd's CPU. */
+    if (mpi("MmzAlloc", HI_MPI_SYS_MmzAlloc_Cached(&band_phys, &band_virt, "oetd-band", NULL, BAND_BYTES))) goto fail;
     group.u32MaxW = 1920;
     group.u32MaxH = 1080;
     group.enPixelFormat = PIXEL_FORMAT_YVU_SEMIPLANAR_420;
