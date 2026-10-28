@@ -222,11 +222,15 @@ fn corners(radius: usize, border_w: usize, w: usize, h: usize) -> Result<(), Str
     }
 }
 
-/// `#rrggbb` as RGB555 with bit 15 set.
+/// `#rrggbb` as RGB555 with bit 15 set, or `#rrggbbaa` with an alpha (sans::rgba; `ff` = opaque, `00` = none).
 pub fn parse_color(v: &str) -> Result<u16, String> {
-    let hex = v.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-    let n = u32::from_str_radix(hex.ok_or(format!("{v}: expected #rrggbb"))?, 16).unwrap();
-    Ok(rgb555((n >> 16) as u16 & 0xff, (n >> 8) as u16 & 0xff, n as u16 & 0xff))
+    let hex = v.strip_prefix('#').filter(|h| (h.len() == 6 || h.len() == 8) && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    let h = hex.ok_or(format!("{v}: expected #rrggbb or #rrggbbaa"))?;
+    let n = u32::from_str_radix(&h[..6], 16).unwrap();
+    let c = rgb555((n >> 16) as u16 & 0xff, (n >> 8) as u16 & 0xff, n as u16 & 0xff);
+    let a = h.get(6..).filter(|a| !a.is_empty()).map_or(255, |a| u16::from_str_radix(a, 16).unwrap());
+    let (r, g, b, _) = crate::sans::rgba(c);
+    Ok(crate::sans::pack(r, g, b, (a * 15 + 127) / 255))
 }
 
 fn id_ok(id: &str, ids: &[&str]) -> Result<String, String> {
@@ -531,11 +535,13 @@ impl Layout {
         self.hit_in(x, y, &self.first())
     }
 
-    /// The topmost visible tappable widget under (x, y): its index and its tap. A disabled widget,
-    /// like any opaque one, swallows the touch.
+    /// The topmost visible tappable widget under (x, y): its index and its tap. Only tiles, buttons and inks
+    /// take a touch; rects, labels, values and images are transparent to it (drawn over a button, they do
+    /// not block it). A disabled button, or a tile without a tap, swallows the touch.
     pub fn hit_in(&self, x: i32, y: i32, c: &Ctx) -> Option<(usize, &str)> {
         let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
-        self.widgets.iter().enumerate().rev().filter(|(i, _)| self.visible(*i, c)).find_map(|(i, w)| {
+        let touchable = |w: &Widget| matches!(w.kind, Kind::Tile { .. } | Kind::Button { .. } | Kind::Ink { .. });
+        self.widgets.iter().enumerate().rev().filter(|(i, w)| self.visible(*i, c) && touchable(w)).find_map(|(i, w)| {
             let inside = x >= w.x && x < w.x + w.w && y >= w.y && y < w.y + w.h;
             match (&w.kind, &w.tap) {
                 (Kind::Tile { .. } | Kind::Button { .. }, Some(t)) if inside && c.truth(&w.enabled, true) => Some((i, t.as_str())),

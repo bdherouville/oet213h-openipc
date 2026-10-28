@@ -83,14 +83,49 @@ impl Face {
     }
 }
 
-/// `col` over `bg` at alpha a/15, per RGB555 channel. Over a transparent pixel (the video band) there is
-/// nothing to blend with: the glyph is opaque from half coverage, else the pixel stays transparent.
-pub fn blend(bg: u16, col: u16, a: u16) -> u16 {
-    if bg & 0x8000 == 0 {
-        return if a >= 8 { col } else { bg };
+/// Pixels and colours: bit 15 set = opaque ARGB1555. Bit 15 clear = translucent: bits 14-12 the alpha in eighths
+/// (1-7), bits 11-0 RGB444; 0 = fully transparent. The video band starts at 0, and what is drawn over it ends up
+/// opaque or translucent; video.c mixes the translucent pixels into each frame (#6).
+pub fn rgba(c: u16) -> (u16, u16, u16, u16) {
+    match c {
+        _ if c & 0x8000 != 0 => (c >> 10 & 31, c >> 5 & 31, c & 31, 15),
+        0 => (0, 0, 0, 0),
+        _ => ((c >> 8 & 15) * 31 / 15, (c >> 4 & 15) * 31 / 15, (c & 15) * 31 / 15, (c >> 12 & 7) * 15 / 8),
     }
-    let ch = |s: u16| ((col >> s & 31) * a + (bg >> s & 31) * (15 - a) + 7) / 15 << s;
-    0x8000 | ch(10) | ch(5) | ch(0)
+}
+
+/// RGB555 channels and alpha 0-15 as a pixel (see rgba).
+pub fn pack(r: u16, g: u16, b: u16, a: u16) -> u16 {
+    match a {
+        15.. => 0x8000 | r << 10 | g << 5 | b,
+        0 => 0,
+        _ => ((a * 8 + 7) / 15).clamp(1, 7) << 12 | (r * 15 / 31) << 8 | (g * 15 / 31) << 4 | b * 15 / 31,
+    }
+}
+
+/// A colour as an opaque pixel, for what is drawn without blending (8x8 text, the v1 box, ink).
+pub fn opaque(c: u16) -> u16 {
+    let (r, g, b, _) = rgba(c);
+    0x8000 | r << 10 | g << 5 | b
+}
+
+/// `col` (with its own alpha) over `bg` at coverage a/15: the "over" operator, per RGB555 channel.
+pub fn blend(bg: u16, col: u16, a: u16) -> u16 {
+    if bg & col & 0x8000 != 0 {
+        // Opaque on opaque, the common case (text and corners on a background).
+        let ch = |s: u16| ((col >> s & 31) * a + (bg >> s & 31) * (15 - a) + 7) / 15 << s;
+        return 0x8000 | ch(10) | ch(5) | ch(0);
+    }
+    let (cr, cg, cb, ca) = rgba(col);
+    let a = ca * a / 15;
+    if a == 0 {
+        return bg;
+    }
+    let (br, bgr, bb, ba) = rgba(bg);
+    let keep = ba * (15 - a) / 15; // what shows of the background
+    let out = a + keep;
+    let ch = |c: u16, d: u16| (c * a + d * keep + out / 2) / out;
+    pack(ch(cr, br), ch(cg, bgr), ch(cb, bb), out)
 }
 
 #[cfg(test)]
@@ -106,7 +141,16 @@ mod tests {
         let (white, black) = (0xffff, 0x8000);
         assert_eq!((blend(black, white, 15), blend(black, white, 0)), (white, black));
         assert_eq!(blend(black, white, 8) & 31, 17); // (31 * 8 + 7) / 15
-        assert_eq!((blend(0, white, 8), blend(0, white, 7)), (white, 0));
+        // Over the transparent video band: translucent in eighths, opaque at full coverage.
+        assert_eq!((blend(0, white, 15), blend(0, white, 0)), (white, 0));
+        assert_eq!(rgba(blend(0, white, 8)), (31, 31, 31, 7));
+        let veil = pack(0, 0, 0, 7); // black at 7/15
+        assert_eq!(rgba(blend(white, veil, 15)), (17, 17, 17, 15), "a veil over white darkens it, opaque");
+        assert_eq!(rgba(blend(0, veil, 15)).3, 7, "over nothing it stays a veil (alpha kept in eighths: 4/8)");
+        assert_eq!(opaque(veil), 0x8000);
+        for c in [0xffffu16, 0x8000, 0x801f, pack(31, 0, 0, 10)] {
+            assert_eq!(pack(rgba(c).0, rgba(c).1, rgba(c).2, rgba(c).3), c, "{c:04x} round trips");
+        }
         let mut fb = vec![black; W * 100];
         f.draw(&mut fb, 10, 10, "Hé", white, W, 100);
         assert!(fb.contains(&white) && fb.iter().any(|p| *p != white && *p != black), "solid and anti-aliased pixels");

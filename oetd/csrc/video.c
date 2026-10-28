@@ -1,6 +1,6 @@
 /* Camera band of the oetd screen: VI (cam.c) -> VPSS channel 1024x576 -> TDE NV21 to ARGB1555, cropped to the band's
  * aspect and scaled to it (landscape) -> TDE rotate into an MMZ buffer -> memcpy into /dev/fb1 (TDE rejects fb1's DMA memory: it is not MMZ),
- * with oetd's overlay (the widgets drawn over the band) on top. No VO layer exists on this board. The patterns are the board-proven
+ * with oetd's overlay (the widgets drawn over the band, opaque or translucent) on top. No VO layer exists on this board. The patterns are the board-proven
  * ones in br-ext-oet213h/imported/reference/package/oet-hwd/{vpss_native_preview.h,tde_nv21.h}.
  * H.264 for services: VPSS chn 0 (1920x1080, the sensor's landscape frame) bound to VENC chn 0, read by oetd's
  * `stream h264` (oet_h264_*). The encoder settings are the board-proven ones of oet-hwd/venc_native_capture.h.
@@ -38,7 +38,10 @@ int oet_cam_stop(void);
 static pthread_mutex_t place_lock = PTHREAD_MUTEX_INITIALIZER;
 static int band_x = 131, band_y = 0, band_w = 338, band_h = 600, band_on = 1;
 static unsigned short overlay[SCREEN_W * SCREEN_H];
-static unsigned char overlay_row[SCREEN_H]; /* 0 = clear, 1 = some opaque pixels, 2 = all opaque */
+/* Translucent overlay pixels, premultiplied once in oet_video_place: alpha (eighths) << 24 | r*a << 16 | g*a << 8 | b*a,
+ * so that mixing a frame takes no division. */
+static unsigned int veil[SCREEN_W * SCREEN_H];
+static unsigned char overlay_row[SCREEN_H]; /* 0 = clear, 1 = some opaque or translucent pixels, 2 = all opaque */
 static HI_U64 band_phys, tmp_phys;
 static void *band_virt, *tmp_virt;
 static unsigned char *fb_map;
@@ -128,10 +131,26 @@ static int blit(const VIDEO_FRAME_INFO_S *f)
             memcpy(d, o, bw * 2);
             continue;
         }
-        memcpy(d, (char *)band_virt + y * STRIDE(bw), bw * 2);
-        if (overlay_row[y])
-            for (int x = 0; x < bw; x++)
-                if (o[x] & 0x8000) d[x] = o[x];
+        const unsigned short *vid = (const unsigned short *)((char *)band_virt + y * STRIDE(bw)); /* cached */
+        if (!overlay_row[y]) {
+            memcpy(d, vid, bw * 2);
+            continue;
+        }
+        /* Composed in a cached row, then one burst into fb1: single-pixel writes to fb1 (uncached) stall. */
+        unsigned short row[SCREEN_W];
+        for (int x = 0; x < bw; x++) {
+            unsigned short p = o[x], v = vid[x];
+            if (p & 0x8000) {
+                row[x] = p;
+            } else if (p) { /* translucent: see veil */
+                unsigned q = veil[y * bw + x], i = 8 - (q >> 24);
+                row[x] = 0x8000 | (((q >> 16 & 255) + (v >> 10 & 31) * i) >> 3) << 10 |
+                         (((q >> 8 & 255) + (v >> 5 & 31) * i) >> 3) << 5 | (((q & 255) + (v & 31) * i) >> 3);
+            } else {
+                row[x] = v;
+            }
+        }
+        memcpy(d, row, bw * 2);
     }
     pthread_mutex_unlock(&place_lock);
     return 0; /* ponytail: one page, tearing possible; flip pages if it shows */
@@ -148,9 +167,14 @@ void oet_video_place(int x, int y, int w, int h, int on, const unsigned short *s
         band_x = x, band_y = y, band_w = w, band_h = h;
         for (int r = 0; r < h; r++) {
             const unsigned short *s = screen + (y + r) * SCREEN_W + x;
-            int n = 0;
-            for (int c = 0; c < w; c++) n += (s[c] & 0x8000) != 0;
-            overlay_row[r] = n == 0 ? 0 : n == w ? 2 : 1;
+            int n = 0, any = 0;
+            for (int c = 0; c < w; c++) {
+                unsigned p = s[c], a = p >> 12 & 7;
+                n += (p & 0x8000) != 0, any |= p;
+                if (p && !(p & 0x8000)) /* oetd sans.rs: alpha in eighths, RGB444 */
+                    veil[r * w + c] = a << 24 | ((p >> 8 & 15) * 31 / 15 * a) << 16 | ((p >> 4 & 15) * 31 / 15 * a) << 8 | (p & 15) * 31 / 15 * a;
+            }
+            overlay_row[r] = !any ? 0 : n == w ? 2 : 1;
             memcpy(overlay + r * w, s, w * 2);
         }
     }

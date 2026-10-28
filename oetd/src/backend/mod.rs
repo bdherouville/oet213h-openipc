@@ -98,7 +98,8 @@ pub fn ink_begin(x: i32, y: i32, st: &Arc<State>) -> Option<(String, (i32, i32),
     let (ux, uy) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
     let i = (0..l.widgets.len()).rev().filter(|i| l.visible(*i, &c)).find(|&i| {
         let w = &l.widgets[i];
-        ux >= w.x && ux < w.x + w.w && uy >= w.y && uy < w.y + w.h
+        let touchable = matches!(w.kind, layout::Kind::Tile { .. } | layout::Kind::Button { .. } | layout::Kind::Ink { .. });
+        touchable && ux >= w.x && ux < w.x + w.w && uy >= w.y && uy < w.y + w.h
     })?;
     let w = &l.widgets[i];
     let layout::Kind::Ink { name, color, width } = &w.kind else { return None };

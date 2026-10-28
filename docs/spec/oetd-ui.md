@@ -111,10 +111,21 @@ Validation happens when the file is loaded. Any failure rejects the whole file, 
 - Numbers are decimal integers, and every widget lies inside 600×1024. Widgets may overlap the video band: what they draw there is an overlay that video.c puts over every frame (opaque pixels replace the video's; a full-band `rect` is a flash, a big `label` a countdown). Overlays cost CPU per frame only on the rows they cover. A tile is at least 16×26 and a button at least 8×4, so the painter's margins fit; numbers are at most 1024.
 - `id` must be an enabled id in `describe`. `field` must be `[a-z_]+`.
 - `tap` must be one request of the form `set <id> <value>`, with a known id. It is checked when the file loads; the value is checked by the backend when the tap happens, and a failed tap is logged (`OETD tap error`). A tap never runs a shell.
-- Colours are `#rrggbb`, rounded to RGB555 (5 bits per channel).
+- Colours are `#rrggbb`, rounded to RGB555 (5 bits per channel), or `#rrggbbaa` with an alpha (#6): a
+  translucent colour is blended over what is under it, and over the video band it stays translucent and is
+  mixed into every frame by video.c (a dark veil under a button bar, a soft flash). The alpha is kept in eighths
+  and the colour in RGB444 while translucent (`sans.rs` `rgba`/`pack`: bit 15 clear, bits 14–12 alpha,
+  bits 11–0 colour; 0 = transparent). It applies to `rect` (`color`, `border`), buttons with `radius`, and
+  `font=sans` text; the 8×8 font, the v1 chamfered button and `ink` draw the colour opaque. Cost over the video:
+  translucent pixels are mixed into every frame (premultiplied once per layout change, composed in a cached row,
+  then one copy to fb1). Measured on the board, full-screen video at 29.9 fps, oetd's video thread: no overlay
+  1 % user; two opaque bars (600×120 + 520×130) 7 %; the same bars translucent 30 %. Keep veils small, or
+  opaque, on pages that must stay light.
 - Limits: 64 widgets, 64 KiB per file, 2 MiB of images, and `name` matching `[a-z0-9_-]{1,32}`. Each image must fit on the screen at its position.
 
-Touch: hit-testing goes in reverse drawing order, and only `tile` (with a `tap`) and `button` react. A touch while the screen is dark only wakes it, as today.
+Touch: hit-testing goes in reverse drawing order over `tile`, `button` and `ink` only; `rect`, `label`, `value`
+and `image` are transparent to touch, so decoration drawn over a button does not block it (2026-10-28; before,
+any widget under the finger swallowed the touch). A disabled button or a tile without a `tap` swallows it. A touch while the screen is dark only wakes it, as today.
 
 Redraw: a change in a bound id redraws the screen, as `draw()` does today.
 

@@ -30,15 +30,16 @@ pub struct Live<'a> {
     pub ctx: &'a Ctx,
 }
 
-/// Halfway between `c` and `bg`: how a disabled widget is drawn.
+/// Halfway between `c` and `bg` (keeping the alpha of `c`): how a disabled widget is drawn.
 fn dim(c: u16, bg: u16) -> u16 {
-    let ch = |v: u16, s: u16| (((v >> s & 31) + (bg >> s & 31)) / 2) << s;
-    0x8000 | ch(c, 10) | ch(c, 5) | ch(c, 0)
+    let ((r, g, b, a), (br, bgr, bb, _)) = (crate::sans::rgba(c), crate::sans::rgba(bg));
+    crate::sans::pack((r + br) / 2, (g + bgr) / 2, (b + bb) / 2, a)
 }
 
 
 /// Draws `s` with the 8x8 font enlarged `k` times; clips at `max_x`.
 fn text(fb: &mut [u16], x: usize, y: usize, s: &str, k: usize, col: u16, max_x: usize) {
+    let col = crate::sans::opaque(col); // the 8x8 font has no anti-aliasing to blend
     for (n, c) in s.chars().enumerate() {
         let gx = x + n * 8 * k;
         if gx + 8 * k > max_x {
@@ -58,6 +59,7 @@ fn text(fb: &mut [u16], x: usize, y: usize, s: &str, k: usize, col: u16, max_x: 
 
 /// A rounded box with a 1 px border: the tile and button look.
 fn boxed(fb: &mut [u16], ox: usize, oy: usize, w: usize, h: usize, bg: u16, border: u16) {
+    let (bg, border) = (crate::sans::opaque(bg), crate::sans::opaque(border)); // translucency needs `radius`
     for y in 0..h {
         for x in 0..w {
             let (ex, ey) = (x.min(w - 1 - x), y.min(h - 1 - y));
@@ -97,7 +99,7 @@ fn wrap(s: &str, w: usize, width: &dyn Fn(&str) -> usize) -> Vec<String> {
 
 /// A polyline in box coordinates, `width` px thick with round ends, cut at the box (x, y, w, h).
 fn stroke(fb: &mut [u16], (x, y, w, h): (usize, usize, usize, usize), pts: &[(i32, i32)], col: u16, width: usize) {
-    let r = width as i32 / 2;
+    let (r, col) = (width as i32 / 2, crate::sans::opaque(col));
     let mut dot = |cx: i32, cy: i32| {
         for dy in -r..=r {
             for dx in -r..=r {
@@ -153,8 +155,10 @@ fn rounded(fb: &mut [u16], b: (usize, usize, usize, usize), rad: usize, bw: usiz
     // exactly 0 or 1), filled a row slice at a time.
     let c = rad.max(bw);
     let run = |fb: &mut [u16], py: usize, a: usize, z: usize, col: Option<u16>| {
-        if let (Some(col), true) = (col, a < z) {
-            fb[py * W + a..py * W + z].fill(col);
+        match (col, a < z) {
+            (Some(col), true) if col & 0x8000 != 0 => fb[py * W + a..py * W + z].fill(col),
+            (Some(col), true) => fb[py * W + a..py * W + z].iter_mut().for_each(|d| *d = crate::sans::blend(*d, col, 15)),
+            _ => {}
         }
     };
     for py in y..y + h {
@@ -216,7 +220,7 @@ pub fn banner(fb: &mut [u16], msg: &str) {
 pub fn render(fb: &mut [u16], l: &Layout, live: &Live) {
     assert!(fb.len() >= W * H);
     let c = live.ctx;
-    fb[..W * H].fill(l.bg);
+    fb[..W * H].fill(crate::sans::opaque(l.bg));
     if let Some((vx, vy, vw, vh)) = l.video_at(c) {
         for y in vy..vy + vh {
             fb[y * W + vx..y * W + vx + vw].fill(0);
@@ -566,6 +570,33 @@ mod tests {
                 println!("page {:10} {:?}", l.pages[p], t.elapsed() / 10);
             }
         }
+    }
+
+    #[test]
+    fn translucent_over_the_video_and_over_the_background() {
+        let src = "oetd-ui 1\nscreen bg=#ffffff\nvideo x=0 y=0 w=600 h=400\n\
+                   rect x=0 y=300 w=600 h=200 color=#00000080 radius=8\n\
+                   label x=0 y=320 w=600 h=60 text=\"Photo 2/4\" font=sans size=32 align=center color=#ffffff\n";
+        let l = parse(src, &[], &|_| None).unwrap();
+        let mut fb = vec![0x1234u16; W * H];
+        render(&mut fb, &l, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: &Ctx::default() });
+        let (veil_on_video, veil_on_bg) = (fb[350 * W + 10], fb[450 * W + 10]);
+        assert_eq!(crate::sans::rgba(veil_on_video), (0, 0, 0, 7), "over the band: a translucent overlay pixel for video.c");
+        assert_eq!(crate::sans::rgba(veil_on_bg), (17, 17, 17, 15), "over the white background: blended (80 = 4/8), opaque");
+        assert_eq!(fb[100 * W + 10], 0, "the rest of the band stays transparent");
+        assert!(fb[320 * W..380 * W].contains(&VALUE), "opaque text over the veil");
+        assert!(parse(&src.replace("#00000080", "#0000008"), &[], &|_| None).unwrap_err().1.contains("#rrggbbaa"));
+    }
+
+    #[test]
+    fn decoration_over_a_button_does_not_block_it() {
+        let src = "oetd-ui 1\nvideo none\nbutton x=0 y=0 w=200 h=100 text=Go tap=\"event go\"\n\
+                   rect x=10 y=10 w=60 h=60 border=#ffffff radius=8\nlabel x=100 y=10 w=90 h=30 text=x\n\
+                   button x=300 y=0 w=100 h=100 text=off tap=\"event off\" enabled=never\nrect x=300 y=0 w=50 h=50 color=#ffffff\n";
+        let l = parse(src, &[], &|_| None).unwrap();
+        assert_eq!(l.hit(20, 20), Some((0, "event go")), "through the rect");
+        assert_eq!(l.hit(120, 20), Some((0, "event go")), "through the label");
+        assert_eq!(l.hit(310, 10), None, "a disabled button still swallows, under a rect too");
     }
 
     #[test]
