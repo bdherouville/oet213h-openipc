@@ -40,8 +40,12 @@ Any other key is refused, so a typo is caught at install.
      `/tmp/oetd-app-install`.
   2. It is checked **before anything is written**: `app.conf`, the `exec` file present, `ui.conf`
      parsed (its line errors are reported), at most 512 files, file names as for `exec`, no symlinks.
-  3. The old version, if any, is removed and every file is written. Mode is 0755 for files with an
-     exec bit, 0644 otherwise.
+  3. The old version, if any, moves to `apps/.prev/<name>/` (the one before is dropped) and every file is
+     written. Mode is 0755 for files with an exec bit, 0644 otherwise. A failed write puts the old version
+     back. The app's data (`apps-data/<name>/`) is not touched.
+  4. If the app was the one running, it is stopped before the write and started again after (#13).
+- **Rollback** (`app rollback <name>`): swaps `apps/<name>/` with `apps/.prev/<name>/`, so a second rollback
+  undoes the first; the running app is restarted. `app list` says `"prev":true` when there is one.
 - **One app runs at a time.** `app start <name>`:
   - stops the running one;
   - puts its `ui.conf` on screen (`ui get` → `"source":"app:<name>"`);
@@ -85,10 +89,11 @@ Any other key is refused, so a typo is caught at install.
 
 | Request | Reply / effect |
 | --- | --- |
-| `app list` | `{"ok":true,"apps":[{"name","version","needs":[…],"web":"/apps/<name>/" or null,"active"}]}` |
+| `app list` | `{"ok":true,"apps":[{"name","version","needs":[…],"web":"/apps/<name>/" or null,"active","prev"}]}` |
 | `app install <dir or .tar>` | §2; `{"ok":false,"error":…}` names what is wrong |
 | `app start <name>` / `app stop` | §2 |
-| `app remove <name>` | stops it if it runs, deletes `apps/<name>/` |
+| `app remove <name>` | stops it if it runs, deletes `apps/<name>/`, its previous version and its data |
+| `app rollback <name>` | §2 |
 | `app logs <name>` | `{"ok":true,"lines":[…]}` |
 | `app msg <name> app\|web <text>` | §2 |
 | `app msgs <name> app\|web <after seq>` | `{"ok":true,"seq":N,"msgs":[{"seq","msg"}…]}` |
@@ -97,8 +102,8 @@ Any other key is refused, so a typo is caught at install.
 | `app data <name> list` | `{"ok":true,"dir":"/run/data/oetd/apps-data/<name>","files":[{"file","bytes"}…]}` |
 | `app data <name> delete <file>` | a file that is not there is fine |
 
-The editor has an Apps section: the list with start, remove, logs and a link to each web app;
-install from a path; stop.
+The editor has an Apps section: the list with start, rollback, remove, logs and a link to each web app;
+upload and install a `.tar` from the browser ([oetd-update.md](oetd-update.md)); install from a path; stop.
 
 ## 4. The hello test app (`oetd/tests/apps/hello/`)
 

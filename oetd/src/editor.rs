@@ -13,6 +13,7 @@ const WWW: &str = "/run/oetd/www";
 const CONF: &str = "httpd.conf";
 const INDEX: &[u8] = include_bytes!("../www/index.html");
 const CGI: &[u8] = include_bytes!("../www/oetd.cgi");
+const UPLOAD: &[u8] = include_bytes!("../www/upload.cgi");
 
 static HTTPD: Super = Super::new("editor");
 
@@ -50,9 +51,11 @@ fn hash(pw: &str) -> Result<String, String> {
 fn files() -> std::io::Result<()> {
     fs::create_dir_all(format!("{WWW}/cgi-bin"))?;
     fs::write(format!("{WWW}/index.html"), INDEX)?;
-    let cgi = format!("{WWW}/cgi-bin/oetd");
-    fs::write(&cgi, CGI)?;
-    fs::set_permissions(cgi, fs::Permissions::from_mode(0o755))?;
+    for (name, body) in [("oetd", CGI), ("upload", UPLOAD)] {
+        let cgi = format!("{WWW}/cgi-bin/{name}");
+        fs::write(&cgi, body)?;
+        fs::set_permissions(cgi, fs::Permissions::from_mode(0o755))?;
+    }
     crate::apps::link_web();
     Ok(())
 }
@@ -133,6 +136,6 @@ mod tests {
         let cgi = std::str::from_utf8(CGI).unwrap();
         let allow: Vec<&str> = cgi.lines().filter(|l| l.ends_with(") printf '%s\\n' \"$req\" | /bin/nc -U /run/oetd.sock ;;")).collect();
         assert_eq!(allow.len(), 1, "one allow-list line");
-        assert!(allow[0].starts_with("describe|get|set|ui|ssh|app)"), "editor must stay socket-only: {}", allow[0]);
+        assert!(allow[0].starts_with("describe|get|set|ui|ssh|app|update)"), "editor must stay socket-only: {}", allow[0]);
     }
 }

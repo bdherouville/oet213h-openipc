@@ -148,25 +148,71 @@ fn stage(path: &str) -> Result<PathBuf, String> {
     }
 }
 
-fn install(path: &str, st: &Arc<State>) -> Result<(), String> {
+/// The version an install replaced: `app rollback` swaps it back (#14). Not an app: its name starts with a dot.
+fn prev(d: &str, name: &str) -> String {
+    format!("{d}/apps/.prev/{name}")
+}
+
+/// Installs a checked app over the old version, which goes to `.prev`; its data stays. The app is restarted
+/// if it was the one running, and a failed write puts the old version back.
+pub fn install(path: &str, st: &Arc<State>) -> Result<(), String> {
     let root = stage(path)?;
     let r = check(&root).and_then(|(conf, list)| {
-        if ACTIVE.lock().unwrap().as_deref() == Some(conf.name.as_str()) {
+        let name = conf.name;
+        let was = ACTIVE.lock().unwrap().as_deref() == Some(name.as_str());
+        if was {
             stop(st, false);
         }
-        let name = conf.name;
-        data::with_rw(|d| {
-            let _ = fs::remove_dir_all(format!("{d}/apps/{name}"));
-            for (rel, exe) in &list {
-                let bytes = fs::read(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
-                data::save_in(d, &format!("apps/{name}/{rel}"), &bytes, false, if *exe { 0o755 } else { 0o644 })?;
+        let r = data::with_rw(|d| {
+            let (cur, old) = (format!("{d}/apps/{name}"), prev(d, &name));
+            let _ = fs::remove_dir_all(&old);
+            if Path::new(&cur).exists() {
+                fs::create_dir_all(format!("{d}/apps/.prev")).and_then(|_| fs::rename(&cur, &old)).map_err(|e| format!("{cur}: {e}"))?;
             }
-            Ok(())
-        })
+            let w = list.iter().try_for_each(|(rel, exe)| {
+                let bytes = fs::read(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
+                data::save_in(d, &format!("apps/{name}/{rel}"), &bytes, false, if *exe { 0o755 } else { 0o644 })
+            });
+            if w.is_err() && Path::new(&old).exists() {
+                let _ = fs::remove_dir_all(&cur);
+                let _ = fs::rename(&old, &cur);
+            }
+            w
+        });
+        if was {
+            start(&name, st, false)?;
+        }
+        r
     });
     let _ = fs::remove_dir_all(STAGE);
     link_web();
     r
+}
+
+/// Swaps an app with the version its last install replaced (so a second rollback undoes the first).
+fn rollback(name: &str, st: &Arc<State>) -> Result<(), String> {
+    let was = ACTIVE.lock().unwrap().as_deref() == Some(name);
+    let r = data::with_rw(|d| {
+        let (cur, old, tmp) = (format!("{d}/apps/{name}"), prev(d, name), format!("{d}/apps/.prev/.swap"));
+        if !Path::new(&old).is_dir() {
+            return Err(format!("{name}: no previous version"));
+        }
+        if was {
+            stop(st, false);
+        }
+        let _ = fs::remove_dir_all(&tmp);
+        fs::rename(&cur, &tmp).and_then(|_| fs::rename(&old, &cur)).and_then(|_| fs::rename(&tmp, &old)).map_err(|e| format!("{name}: {e}"))
+    });
+    if was {
+        start(name, st, false)?;
+    }
+    link_web();
+    r
+}
+
+/// Stops the app for an OS update, leaving it the one that starts at the next boot.
+pub fn pause(st: &State) {
+    stop(st, false);
 }
 
 /// /run/oetd/www/apps/<name> -> the app's www/, so the editor's httpd serves /apps/<name>/.
@@ -319,12 +365,13 @@ fn list() -> String {
         let Ok(c) = fs::read_to_string(format!("{}/app.conf", dir(&n))).map_err(|e| e.to_string()).and_then(|t| parse_conf(&t)) else { continue };
         let web = Path::new(&format!("{}/www", dir(&n))).is_dir();
         l.push(format!(
-            "{{\"name\":{},\"version\":{},\"needs\":[{}],\"web\":{},\"active\":{}}}",
+            "{{\"name\":{},\"version\":{},\"needs\":[{}],\"web\":{},\"active\":{},\"prev\":{}}}",
             esc(&c.name),
             esc(&c.version),
             c.needs.iter().map(|s| esc(s)).collect::<Vec<_>>().join(","),
             if web { esc(&format!("/apps/{n}/")) } else { "null".into() },
-            active.as_deref() == Some(n.as_str())
+            active.as_deref() == Some(n.as_str()),
+            Path::new(&prev(data::DIR, &n)).is_dir()
         ));
     }
     format!("{{\"ok\":true,\"apps\":[{}]}}", l.join(","))
@@ -377,6 +424,7 @@ pub fn request(sub: &str, arg: Option<&str>, st: &Arc<State>) -> String {
         ("list", None) => return list(),
         ("install", Some(path)) => install(path, st),
         ("start", Some(_)) => named(&|| start(name, st, true)),
+        ("rollback", Some(_)) => named(&|| rollback(name, st)),
         ("stop", None) => {
             stop(st, true);
             Ok(())
@@ -387,6 +435,7 @@ pub fn request(sub: &str, arg: Option<&str>, st: &Arc<State>) -> String {
             }
             data::with_rw(|d| {
                 let _ = fs::remove_dir_all(format!("{d}/apps-data/{name}")); // its data goes with it
+                let _ = fs::remove_dir_all(prev(d, name));
                 fs::remove_dir_all(format!("{d}/apps/{name}")).map_err(|e| format!("{name}: {e}"))
             })
             .map(|_| link_web())

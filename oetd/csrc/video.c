@@ -157,15 +157,17 @@ static int blit(const VIDEO_FRAME_INFO_S *f)
 }
 
 /* The band (already checked by oetd: even sizes of at least 64, on the 600x1024 screen) and the whole screen
- * oetd drew, whose opaque pixels inside the band become the overlay. */
-void oet_video_place(int x, int y, int w, int h, int on, const unsigned short *screen)
+ * oetd drew, whose opaque pixels inside the band become the overlay. Only band rows r0..r1 are taken again,
+ * unless the band moved or was switched (#12: a small change over a full-screen band). */
+void oet_video_place(int x, int y, int w, int h, int on, const unsigned short *screen, int r0, int r1)
 {
     if (on && (x < 0 || y < 0 || w < 64 || h < 64 || x + w > SCREEN_W || y + h > SCREEN_H)) return;
     pthread_mutex_lock(&place_lock);
+    if (on != band_on || x != band_x || y != band_y || w != band_w || h != band_h) r0 = 0, r1 = h;
     band_on = on;
     if (on) {
         band_x = x, band_y = y, band_w = w, band_h = h;
-        for (int r = 0; r < h; r++) {
+        for (int r = r0 < 0 ? 0 : r0; r < r1 && r < h; r++) {
             const unsigned short *s = screen + (y + r) * SCREEN_W + x;
             int n = 0, any = 0;
             for (int c = 0; c < w; c++) {

@@ -16,6 +16,7 @@ import shutil
 import stat
 import struct
 import subprocess
+import tarfile
 import zlib
 
 import import_platform as files
@@ -153,6 +154,17 @@ def flash_kernel(payload, version):
     rewrites the kernel only when the header time differs, so the time follows the payload."""
     stamp = EPOCH + int(hashlib.sha256(payload).hexdigest()[:5], 16)
     return uimage(payload, f'Linux-{version}-{SOC}', stamp)
+
+
+def os_tar(out, paths):
+    """The OS update asset (oetd update.rs, docs/spec/oetd-update.md): a plain ustar of the two sysupgrade
+    images, owner root and time 0, so the same images give the same bytes."""
+    with tarfile.open(out, 'w', format=tarfile.USTAR_FORMAT) as t:
+        for p in paths:
+            info = tarfile.TarInfo(p.name)
+            info.size, info.mode = p.stat().st_size, 0o644
+            with p.open('rb') as f:
+                t.addfile(info, f)
 
 
 def squashfs(data, files, out, tmp, mksquashfs='mksquashfs'):
@@ -299,6 +311,7 @@ def build(reference, output, execute=False, platform=None):
         squashfs(data, flash_files, rootfs, output / 'tmp', shutil.which('mksquashfs') or '/sbin/mksquashfs')
         if rootfs.stat().st_size > 304 << 20:
             raise ValueError('rootfs over the 304 MiB rootfs partition')
+        os_tar(output / 'images/oet213h-os.tar', [output / f'images/uImage.{SOC}', rootfs])
         if files.regular(source / '.config').read_text() != config:
             raise ValueError('Original kernel config changed')
         files.checked(reference, REFERENCE_SHA)

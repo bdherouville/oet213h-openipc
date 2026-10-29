@@ -18,6 +18,7 @@ mod ssh;
 mod state;
 mod stream;
 mod ui;
+mod update;
 
 mod spec {
     include!(concat!(env!("OUT_DIR"), "/spec.rs"));
@@ -184,6 +185,7 @@ fn main() {
     backend::spawn_all(&st);
     service::boot();
     apps::boot(&st);
+    update::boot(&st);
     println!("OETD ready");
     api::serve(l, st);
 }

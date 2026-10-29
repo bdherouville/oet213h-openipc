@@ -10,3 +10,7 @@ lto = true
 strip = true
 codegen-units = 1
 panic = "abort"
+
+# HTTPS for updates from GitHub releases (update.rs, #14): rustls with ring, Mozilla's roots built in.
+[dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"] }

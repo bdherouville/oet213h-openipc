@@ -67,8 +67,10 @@ OETD_INPUTS = (
     'oetd/src/state.rs',
     'oetd/src/stream.rs',
     'oetd/src/ui.rs',
+    'oetd/src/update.rs',
     'oetd/www/index.html',
     'oetd/www/oetd.cgi',
+    'oetd/www/upload.cgi',
     'tools/oet-probe/csrc/cam.c',
     'tools/oet-probe/csrc/camera.c',
     'tools/oet-probe/csrc/mpp_shim.c',
@@ -363,7 +365,10 @@ def configure(output, *, repository=ROOT, inputs=source.INPUTS,
         replacements = {'TOOLCHAIN': (ROOT / lock['archives']['toolchain']['path']).as_uri(),
             'LINUX': (ROOT / lock['archives']['linux']['path']).as_uri(),
             'OPENHISILICON': (ROOT / lock['archives']['openhisilicon']['path']).as_uri(),
-            'INPUTS': str(staged), 'CARGO': str(cargo_path), 'BUSYBOX_FRAGMENT': str(EXTERNAL / 'package/oet-s543-platform/busybox-s543.config')}
+            'INPUTS': str(staged), 'CARGO': str(cargo_path),
+            # oetd's crates (Cargo.lock pins their checksums) come from the host's cargo cache: the build has its own HOME.
+            'CARGO_HOME': os.environ.get('CARGO_HOME') or str(Path.home() / '.cargo'),
+            'BUSYBOX_FRAGMENT': str(EXTERNAL / 'package/oet-s543-platform/busybox-s543.config')}
         definition = PROFILE.read_text()
         for key, value in replacements.items():
             definition = definition.replace('@' + key + '@', value)

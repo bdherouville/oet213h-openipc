@@ -97,6 +97,21 @@ fn wrap(s: &str, w: usize, width: &dyn Fn(&str) -> usize) -> Vec<String> {
     lines
 }
 
+/// What `render` reads from the page and the variables: each visible widget with its enabled and checked
+/// state and its text after `{var}` substitution. Equal views draw the same screen, so setting a variable that
+/// nothing visible uses costs no redraw (#12).
+pub type View = (Option<usize>, Vec<(usize, bool, bool, String)>);
+pub fn view(l: &Layout, c: &Ctx) -> View {
+    let visible = l.widgets.iter().enumerate().filter(|(i, _)| l.visible(*i, c));
+    (c.page, visible.map(|(i, w)| {
+        let t = match &w.kind {
+            Kind::Label(t) | Kind::Button { text: t, .. } => c.subst(&t.text),
+            _ => String::new(),
+        };
+        (i, c.truth(&w.enabled, true), c.truth(&w.checked, false), t)
+    }).collect())
+}
+
 /// Points per stroke of every ink, as far as the screen shows them.
 pub type InkSeen = std::collections::BTreeMap<String, Vec<usize>>;
 
@@ -270,16 +285,30 @@ pub fn banner(fb: &mut [u16], msg: &str) {
 
 /// Fills the screen with the background and the video band with 0, then draws the widgets in file order.
 pub fn render(fb: &mut [u16], l: &Layout, live: &Live) {
+    render_rows(fb, l, live, 0..H);
+}
+
+/// The rows a change of view repaints: those of the widgets that appeared, went or changed, and of the
+/// button whose tap flash started or ended. None when that is nothing.
+pub fn dirty(l: &Layout, old: &View, new: &View, flash: [Option<usize>; 2]) -> Option<std::ops::Range<usize>> {
+    let changed = old.1.iter().filter(|e| !new.1.contains(e)).chain(new.1.iter().filter(|e| !old.1.contains(e))).map(|e| e.0);
+    let ys = changed.chain(flash.into_iter().flatten()).map(|i| (l.widgets[i].y, l.widgets[i].y + l.widgets[i].h));
+    ys.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map(|(a, b)| a..b.min(H))
+}
+
+/// `render` limited to `rows`: they are cleared and every widget that crosses them is drawn again, so pixels
+/// outside `rows` are garbage (a translucent widget blended twice) and are the caller's to discard (#12).
+pub fn render_rows(fb: &mut [u16], l: &Layout, live: &Live, rows: std::ops::Range<usize>) {
     assert!(fb.len() >= W * H);
     let c = live.ctx;
-    fb[..W * H].fill(crate::sans::opaque(l.bg));
+    fb[rows.start * W..rows.end * W].fill(crate::sans::opaque(l.bg));
     if let Some((vx, vy, vw, vh)) = l.video_at(c) {
-        for y in vy..vy + vh {
+        for y in vy.max(rows.start)..(vy + vh).min(rows.end) {
             fb[y * W + vx..y * W + vx + vw].fill(0);
         }
     }
     for (i, wd) in l.widgets.iter().enumerate() {
-        if !l.visible(i, c) {
+        if !l.visible(i, c) || wd.y >= rows.end || wd.y + wd.h <= rows.start {
             continue;
         }
         let r = (wd.x, wd.y, wd.w, wd.h);
@@ -641,6 +670,48 @@ mod tests {
                 }
                 println!("page {:10} {:?}", l.pages[p], t.elapsed() / 10);
             }
+        }
+    }
+
+    #[test]
+    fn view_changes_only_with_what_the_page_uses() {
+        let l = parse("oetd-ui 1\npage a\nrect x=0 y=0 w=20 h=20 color=#ffffff show=d0\nlabel x=0 y=40 w=200 h=20 text=\"{n}\"\npage b\nlabel x=0 y=0 w=200 h=20 text=\"{m}\"\n", &[], &|_| None).unwrap();
+        let mut c = l.first();
+        let v = view(&l, &c);
+        c.vars.insert("zz".into(), "1".into());
+        c.vars.insert("m".into(), "x".into()); // used on page b only
+        assert_eq!(view(&l, &c), v);
+        for (k, val) in [("d0", "1"), ("n", "2")] {
+            c.vars.insert(k.into(), val.into());
+            assert_ne!(view(&l, &c), v, "{k}");
+        }
+    }
+
+    #[test]
+    fn dirty_rows_repaint_what_a_full_render_draws() {
+        let l = parse("oetd-ui 1\npage frame\nvideo x=0 y=0 w=600 h=1024\nrect x=0 y=400 w=600 h=300 color=#0a080ea0\n\
+                       rect x=289 y=365 w=22 h=22 color=#0a080e radius=11 show=count\nrect x=289 y=365 w=22 h=22 color=#e8b54b radius=11 show=d0\n\
+                       rect x=433 y=476 w=22 h=22 color=#e8b54b radius=11 show=d5\n\
+                       label x=32 y=448 w=536 h=157 text=\"{count}\" font=sans size=128 color=#e8b54b align=center\n\
+                       button x=24 y=888 w=184 h=120 text=Back tap=\"event b\" font=sans size=32 radius=16\n", &[], &|_| None).unwrap();
+        let draw = |fb: &mut Vec<u16>, c: &Ctx, flash| render(fb, &l, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash, ctx: c });
+        let mut c = l.first();
+        let (mut px, mut flash) = (vec![0u16; W * H], None);
+        draw(&mut px, &c, flash);
+        for (k, v, f) in [("count", "3", None), ("d0", "1", None), ("d5", "1", None), ("d0", "", None), ("count", "2", Some(5)), ("zz", "1", None), ("count", "", None)] {
+            let old = view(&l, &c);
+            c.vars.insert(k.into(), v.into());
+            if let Some(r) = dirty(&l, &old, &view(&l, &c), [flash, f]) {
+                let mut s = px.clone();
+                render_rows(&mut s, &l, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: f, ctx: &c }, r.clone());
+                px[r.start * W..r.end * W].copy_from_slice(&s[r.start * W..r.end * W]);
+            } else {
+                assert_eq!(k, "zz", "only an unused variable repaints nothing");
+            }
+            flash = f;
+            let mut full = vec![0u16; W * H];
+            draw(&mut full, &c, f);
+            assert!(px == full, "{k}={v}");
         }
     }
 

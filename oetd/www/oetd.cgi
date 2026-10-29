@@ -10,6 +10,6 @@ req=$(head -c "${CONTENT_LENGTH:-0}")
 case $req in *"
 "*) no "one line only" ;; esac
 case ${req%% *} in
-describe|get|set|ui|ssh|app) printf '%s\n' "$req" | /bin/nc -U /run/oetd.sock ;;
+describe|get|set|ui|ssh|app|update) printf '%s\n' "$req" | /bin/nc -U /run/oetd.sock ;;
 *) no "not allowed" ;;
 esac

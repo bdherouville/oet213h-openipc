@@ -269,8 +269,11 @@ Implemented in step 4. The text below is the contract as built. Two changes from
 - POST only. The body is one request line, at most 3 MiB, read with `head -c $CONTENT_LENGTH`. It is
   sent to `/bin/nc -U /run/oetd.sock`, and the reply comes back as `application/json`.
 - A body with a newline is refused, so one HTTP request is exactly one socket request.
-- Allow-list on the first word: `describe`, `get`, `set`, `ui`, `ssh`. Anything else, including
+- Allow-list on the first word: `describe`, `get`, `set`, `ui`, `ssh`, `app`, `update`. Anything else, including
   `editor`, gets `{"ok":false,"error":"not allowed"}`. A host test checks the allow-list line.
+- `cgi-bin/upload?app|os` (`oetd/www/upload.cgi`) takes a file as the raw POST body (an app `.tar` up to
+  32 MiB, the OS tar up to 48 MiB) into `/tmp`, then sends `app install` or `update os-file` with its path
+  ([oetd-update.md](oetd-update.md), #13).
 
 ### Requests added for the editor (socket and CGI)
 
@@ -618,3 +621,27 @@ photobooth page (192 widgets) cost 1.1–2.5 s of CPU per redraw on `e69afb904fb
 corner squares are anti-aliased, in integers, and the rest are row fills: the same layout costs ~15 ms of CPU per
 redraw (oetd's ticks over 10 `ui page` changes, less its idle rate), 0.2–1.1 ms per page on the host
 (`cargo test --release -- --ignored render_cost`).
+
+### 2026-10-29: the cost of a variable change over the video (#12)
+
+The draw loop compares a **view** instead of the variables: per visible widget its index, enabled and checked
+state and its text after `{var}` substitution (`ui::view`). A variable nothing visible uses changes no view and
+draws nothing. When only the view or a tap flash changed, `ui::dirty` gives the rows of the widgets that appeared,
+went or changed, and only those rows are drawn again (`render_rows` into a scratch buffer: a widget that crosses
+them is drawn whole, and the rows outside are dropped, so a translucent one is never blended twice). The row
+compare, the `/dev/fb1` write and the overlay hand-off to video.c (`oet_video_place(…, r0, r1)`) cover those rows
+only; video.c takes the whole band again when it moved. A host test checks that the partial repaint gives the
+pixels of a full render (`dirty_rows_repaint_what_a_full_render_draws`).
+
+The issue's measurement, photobooth page `frame` (`video x=0 y=0 w=600 h=1024`, 235 widgets), 36 `ui var` changes
+83 ms apart, oetd ticks over 3 s:
+
+| | before (`c4452ddfd968`, #12) | view only (`e7cc719be4aa`) | partial render (`97cc6f7cb9fe`) | rows only end to end (`ae167a2a53b2`) |
+| --- | --- | --- | --- | --- |
+| idle | 157 | 68 | 70 | 69 |
+| `ui var zz` (unused) | 403 | 74 | 78 | 75 |
+| `ui var d5` (one 22×22 dot) | 411 | 336 | 169 | 80 |
+| `ui var count` (24 dots and the 128 px digit) | | 420 | 247 | 173 |
+
+A dot now costs about 3 ms of CPU (80 − 69 ticks over 36 changes), against about 70 ms before; the camera stays
+at 29.9 fps.

@@ -13,3 +13,10 @@ config BR2_PACKAGE_OETD_CARGO
 	  Absolute path of a rustup toolchain's bin/cargo (not the rustup
 	  proxy: the build runs with its own HOME). rustc is taken from the
 	  same directory.
+
+config BR2_PACKAGE_OETD_CARGO_HOME
+	string "Host CARGO_HOME holding oetd's crates"
+	depends on BR2_PACKAGE_OETD
+	help
+	  The host's cargo home (~/.cargo): the offline build takes the
+	  crates Cargo.lock pins (with their checksums) from its cache.

@@ -128,6 +128,20 @@ class Admission(unittest.TestCase):
         self.assertNotEqual(a[8:12], b[8:12])
         self.assertEqual(a[8:12], ram.flash_kernel(b'kernel one', '4.9.37')[8:12])
 
+    def test_os_tar_holds_the_two_images_and_is_deterministic(self):
+        import tarfile, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / 'uImage.hi3516cv500').write_bytes(b'kernel')
+            (d / 'rootfs.squashfs.hi3516cv500').write_bytes(b'rootfs')
+            paths = [d / 'uImage.hi3516cv500', d / 'rootfs.squashfs.hi3516cv500']
+            ram.os_tar(d / 'a.tar', paths)
+            ram.os_tar(d / 'b.tar', paths)
+            self.assertEqual((d / 'a.tar').read_bytes(), (d / 'b.tar').read_bytes())
+            with tarfile.open(d / 'a.tar') as t:
+                self.assertEqual(t.getnames(), ['uImage.hi3516cv500', 'rootfs.squashfs.hi3516cv500'])
+                self.assertEqual(t.extractfile('rootfs.squashfs.hi3516cv500').read(), b'rootfs')
+
     def test_squashfs_keeps_owners_devices_links_and_takes_the_init(self):
         import shutil, subprocess, tempfile
         tool = shutil.which('mksquashfs') or '/sbin/mksquashfs'

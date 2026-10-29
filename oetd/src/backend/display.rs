@@ -58,15 +58,15 @@ fn wait() {
 }
 
 /// Everything a redraw depends on, so the loop redraws only on change.
-type Inputs = (Vec<(String, bool)>, Option<usize>, Option<String>, layout::Ctx, (u64, u64));
-fn inputs(st: &State, l: &Layout) -> Inputs {
+type Inputs = (Vec<(String, bool)>, Option<usize>, Option<String>, ui::View, (u64, u64));
+fn inputs(st: &State, l: &Layout, c: &layout::Ctx) -> Inputs {
     let vals = l.widgets.iter().filter_map(|w| match &w.kind {
         Kind::Tile { id, .. } => Some((st.tile(id), st.changed_at(id).is_some_and(|t| t.elapsed() < RECENT))),
         Kind::Value { id, .. } => Some((st.get(id).unwrap_or_default(), false)),
         _ => None,
     });
     let flash = TAPPED.lock().unwrap().filter(|t| t.1.elapsed() < FLASH).map(|t| t.0);
-    (vals.collect(), flash, layout::notice(), layout::ctx(l), (layout::ram_images_gen(), layout::ink_gen()))
+    (vals.collect(), flash, layout::notice(), ui::view(l, c), (layout::ram_images_gen(), layout::ink_gen()))
 }
 
 fn show(st: &State, tests: u32) {
@@ -97,48 +97,83 @@ pub fn spawn(st: &Arc<State>) {
         let mut drawn = None; // (layout gen, page) last announced
         let mut shown: Option<(Vec<u16>, Option<layout::Rect>)> = None; // what fb1 holds outside the band
         let mut seen = ui::InkSeen::new(); // the ink points `shown` has
+        let mut scratch = vec![0u16; ui::W * ui::H]; // a partial repaint draws here, then its rows go to px
 
         loop {
             let (gen, l) = layout::current();
             if ASKED.load(Ordering::SeqCst) != done {
                 done = ASKED.load(Ordering::SeqCst);
-                write(&fb, &vec![0xffffu16; ui::W * ui::H], l.video_at(&layout::ctx(&l)), None);
+                write(&fb, &vec![0xffffu16; ui::W * ui::H], l.video_at(&layout::ctx(&l)), None, 0..ui::H);
                 shown = None;
                 thread::sleep(Duration::from_millis(1500));
                 show(&st, done);
                 last = None; // forces the redraw below
             }
-            let now = (gen, inputs(&st, &l));
+            let c = layout::ctx(&l);
+            let now = (gen, inputs(&st, &l, &c));
             // Only an ink grew: draw its new segments onto what is shown, not the whole screen.
             let only_ink = last.as_ref().is_some_and(|(g, i)| {
                 *g == now.0 && i.4 .1 != now.1 .4 .1 && (&i.0, i.1, &i.2, &i.3, i.4 .0) == (&now.1 .0, now.1 .1, &now.1 .2, &now.1 .3, now.1 .4 .0)
             });
             if let (true, Some((prev, band))) = (only_ink, &shown) {
                 let band = *band;
-                if let Some(s) = ui::ink_delta(&mut px, &l, &now.1 .3, &seen) {
-                    write(&fb, &px, band, Some(prev));
+                if let Some(s) = ui::ink_delta(&mut px, &l, &c, &seen) {
+                    write(&fb, &px, band, Some(prev), 0..ui::H);
                     (shown, seen, last) = (Some((px.clone(), band)), s, Some(now));
                     wait();
                     continue;
                 }
             }
             if last.as_ref() != Some(&now) {
-                seen = ui::ink_seen(&l, &now.1 .3);
+                seen = ui::ink_seen(&l, &c);
                 let tile = |id: &str| (st.tile(id), st.changed_at(id).is_some_and(|t| t.elapsed() < RECENT));
                 let get = |id: &str| st.get(id);
-                ui::render(&mut px, &l, &ui::Live { tile: &tile, get: &get, flash: now.1 .1, ctx: &now.1 .3 });
+                let live = ui::Live { tile: &tile, get: &get, flash: now.1 .1, ctx: &c };
+                // Only the view or a tap flash changed: repaint the rows of the widgets concerned (#12).
+                let part = last.as_ref().filter(|(g, i)| {
+                    shown.is_some() && *g == now.0 && now.1 .2.is_none() && (&i.0, &i.2, i.3 .0, i.4) == (&now.1 .0, &now.1 .2, now.1 .3 .0, now.1 .4)
+                });
+                // The rows of px that may now differ from what is shown.
+                let span = match part.map(|(_, i)| ui::dirty(&l, &i.3, &now.1 .3, [i.1, now.1 .1])) {
+                    Some(None) => 0..0,
+                    Some(Some(r)) => {
+                        ui::render_rows(&mut scratch, &l, &live, r.clone());
+                        px[r.start * ui::W..r.end * ui::W].copy_from_slice(&scratch[r.start * ui::W..r.end * ui::W]);
+                        r
+                    }
+                    None => {
+                        ui::render(&mut px, &l, &live);
+                        0..ui::H
+                    }
+                };
                 if let Some(n) = &now.1 .2 {
                     ui::banner(&mut px, n);
                 }
                 // The band moves first: once video_place returns, no frame lands where the screen goes.
-                let band = l.video_at(&now.1 .3);
-                crate::ffi::video_place(band, &px);
                 // Only the rows that changed, unless the band moved (its old place must be repainted).
+                let band = l.video_at(&c);
                 let prev = shown.as_ref().filter(|s| s.1 == band).map(|s| s.0.as_slice());
-                write(&fb, &px, band, prev);
-                shown = Some((px.clone(), band));
+                let differs = |y: &usize| prev.is_none_or(|p| p[y * ui::W..(y + 1) * ui::W] != px[y * ui::W..(y + 1) * ui::W]);
+                let rows = match band {
+                    Some((_, vy, _, vh)) => {
+                        let ys = span.start.max(vy)..span.end.min(vy + vh);
+                        match (ys.clone().find(differs), ys.rev().find(differs)) {
+                            (Some(a), Some(b)) => a - vy..b + 1 - vy,
+                            _ => 0..0,
+                        }
+                    }
+                    None => 0..0,
+                };
+                if prev.is_none() || !rows.is_empty() {
+                    crate::ffi::video_place(band, &px, rows);
+                }
+                write(&fb, &px, band, prev, span.clone());
+                match &mut shown {
+                    Some((s, b)) if *b == band => s[span.start * ui::W..span.end * ui::W].copy_from_slice(&px[span.start * ui::W..span.end * ui::W]),
+                    _ => shown = Some((px.clone(), band)),
+                }
                 // Apps wait for this before they rely on what the screen shows.
-                let page = now.1 .3.page.map_or("", |p| l.pages[p].as_str()).to_string();
+                let page = c.page.map_or("", |p| l.pages[p].as_str()).to_string();
                 if drawn.as_ref() != Some(&(gen, page.clone())) {
                     st.set("drawn", &format!("{{\"gen\":{gen},\"page\":{}}}", crate::api::esc(&page)));
                     drawn = Some((gen, page));
@@ -151,13 +186,14 @@ pub fn spawn(st: &Arc<State>) {
 }
 
 /// Writes everything but the video band, which the camera owns; with `prev`, only the rows that differ.
-fn write(fb: &std::fs::File, px: &[u16], band: Option<layout::Rect>, prev: Option<&[u16]>) {
-    let bytes: Vec<u8> = px.iter().flat_map(|p| p.to_le_bytes()).collect();
+/// Rows outside `span` are known to be unchanged.
+fn write(fb: &std::fs::File, px: &[u16], band: Option<layout::Rect>, prev: Option<&[u16]>, span: std::ops::Range<usize>) {
     let row = ui::W * 2;
-    for (y, r) in bytes.chunks(row).enumerate() {
-        if prev.is_some_and(|p| p[y * ui::W..(y + 1) * ui::W] == px[y * ui::W..(y + 1) * ui::W]) {
+    for (y, p) in px.chunks(ui::W).enumerate().take(span.end).skip(span.start) {
+        if prev.is_some_and(|q| q[y * ui::W..(y + 1) * ui::W] == *p) {
             continue;
         }
+        let r: Vec<u8> = p.iter().flat_map(|p| p.to_le_bytes()).collect();
         // Rows that cross the video get the two segments beside it.
         let segs = match band {
             Some((vx, vy, vw, vh)) if (vy..vy + vh).contains(&y) => vec![(0, vx * 2), ((vx + vw) * 2, row)],

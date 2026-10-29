@@ -25,7 +25,7 @@ mod c {
         fn oet_video_start() -> i32;
         fn oet_video_stop() -> i32;
         fn oet_video_frames() -> u32;
-        fn oet_video_place(x: i32, y: i32, w: i32, h: i32, on: i32, screen: *const u16);
+        fn oet_video_place(x: i32, y: i32, w: i32, h: i32, on: i32, screen: *const u16, r0: i32, r1: i32);
         fn oet_jpeg(buf: *mut u8, cap: u32, quality: u32) -> i32;
         fn oet_cam_antiflicker(hz: i32) -> i32;
         fn oet_ao_play(pcm: *const i16, samples: u32, volume_db: i32) -> i32;
@@ -52,11 +52,12 @@ mod c {
         unsafe { oet_video_frames() }
     }
     /// Moves and sizes the camera band, or hides it with None. `screen` is the whole 600x1024 frame
-    /// oetd drew: its opaque pixels inside the band are drawn over the video.
-    pub fn video_place(at: Option<(usize, usize, usize, usize)>, screen: &[u16]) {
+    /// oetd drew: its opaque pixels inside the band are drawn over the video. Only the band rows in `rows` are
+    /// taken again, unless the band moved.
+    pub fn video_place(at: Option<(usize, usize, usize, usize)>, screen: &[u16], rows: std::ops::Range<usize>) {
         assert!(screen.len() >= crate::ui::W * crate::ui::H);
         let (x, y, w, h) = at.unwrap_or((0, 0, 0, 0));
-        unsafe { oet_video_place(x as i32, y as i32, w as i32, h as i32, at.is_some() as i32, screen.as_ptr()) };
+        unsafe { oet_video_place(x as i32, y as i32, w as i32, h as i32, at.is_some() as i32, screen.as_ptr(), rows.start as i32, rows.end as i32) };
     }
     /// One JPEG of the camera's full frame into buf: Ok(len), Err(true) when the camera is off.
     pub fn jpeg(buf: &mut [u8], quality: u32) -> Result<usize, bool> {
@@ -133,7 +134,7 @@ mod c {
     pub fn video_frames() -> u32 {
         0
     }
-    pub fn video_place(_: Option<(usize, usize, usize, usize)>, _: &[u16]) {}
+    pub fn video_place(_: Option<(usize, usize, usize, usize)>, _: &[u16], _: std::ops::Range<usize>) {}
     pub fn jpeg(_: &mut [u8], _: u32) -> Result<usize, bool> {
         Err(false)
     }

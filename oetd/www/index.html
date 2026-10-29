@@ -65,8 +65,21 @@ textarea { resize:vertical; }
     <section>
       <h2>Apps</h2>
       <ul id="apps"></ul>
+      <div class="row"><input id="appFile" type="file" accept=".tar" style="flex:1"><button id="appUpload">Upload and install</button></div>
       <div class="row"><input id="appPath" placeholder="/tmp/hello.tar or a directory" style="flex:1"><button id="appInstall">Install</button><button id="appStop">Stop app</button></div>
       <pre id="appLogs" style="max-height:160px;overflow:auto;font-size:12px;margin:0;white-space:pre-wrap"></pre>
+    </section>
+    <section>
+      <h2>Updates</h2>
+      <p class="muted" id="updInfo"></p>
+      <div class="row"><button id="updCheck">Check</button><button id="updApp">Update app</button><button id="updOs">Update OS</button><button id="updUsb">From USB stick</button></div>
+      <ul id="usbFiles"></ul>
+      <div class="row"><label>OS file <input id="osFile" type="file" accept=".tar"></label><button id="osUpload">Upload and install OS</button></div>
+      <details><summary>Update source (GitHub releases)</summary>
+        <div class="row"><input id="updAppRepo" placeholder="app repo: owner/name" style="flex:1"><input id="updOsRepo" placeholder="OS repo: owner/name" style="flex:1"></div>
+        <div class="row"><input id="updToken" type="password" placeholder="read-only token (empty: keep)" style="flex:1"><input id="updTag" placeholder="tag (latest)" size="10"></div>
+        <div class="row"><label>Daily at (UTC hour, empty = off) <input id="updAuto" type="number" min="0" max="23" style="width:60px"></label><label><input id="updAutoOs" type="checkbox"> also the OS</label><button id="updSave">Save</button></div>
+      </details>
     </section>
     <section>
       <h2>Variables</h2>
@@ -459,11 +472,57 @@ async function refreshApps() {
     const lg = document.createElement("button"); lg.textContent = "Logs";
     lg.onclick = async () => { const r = await q("app logs " + a.name); $("appLogs").textContent = r.ok ? r.lines.join("\n") : r.error; };
     li.append(lg);
+    if (a.prev) b("Rollback", "app rollback " + a.name);
     b("Remove", "app remove " + a.name);
     $("apps").append(li);
   }
 }
 $("appInstall").onclick = () => act("Install", "app install " + $("appPath").value.trim(), refreshApps);
+
+// --- updates (docs/spec/oetd-update.md): uploads, a USB stick, GitHub releases ---
+async function upload(kind, file, label) {
+  if (!file) return say(label + ": pick a file first", "err");
+  say(label + ": uploading " + file.name + "…");
+  const r = await (await fetch("cgi-bin/upload?" + kind, { method: "POST", body: file })).json();
+  if (!r.ok) return say(label + ": " + r.error, "err");
+  say(label + ": " + (kind == "os" ? "installing, the device reboots in a few minutes" : "done"), "ok");
+  refreshApps(); refreshUpdate();
+}
+const osOk = () => confirm("Write the new OS to the flash and reboot? Apps, settings and photos are kept.");
+$("appUpload").onclick = () => upload("app", $("appFile").files[0], "Install");
+$("osUpload").onclick = () => osOk() && upload("os", $("osFile").files[0], "OS");
+async function refreshUpdate(v) {
+  if (!v) { const r = await q("update get"); if (!r.ok) return; v = r.value; }
+  const rel = (r, k) => r ? k + " release " + r.tag + (r.installed ? " (installed)" : " (not installed)") : "";
+  $("updInfo").textContent = ["OS " + v.os, rel(v.latest.app, "app"), rel(v.latest.os, "OS"),
+    v.checked ? "checked " + new Date(v.checked * 1000).toLocaleString() : "", v.busy ? "app busy" : "",
+    v.result || "", v.error || ""].filter(Boolean).join(" · ");
+  $("updAppRepo").value = v.app_repo || ""; $("updOsRepo").value = v.os_repo || ""; $("updTag").value = v.tag == "latest" ? "" : v.tag;
+  $("updToken").placeholder = v.token ? "token " + v.token + " (empty: keep)" : "read-only token";
+  $("updAuto").value = v.auto && v.auto != "off" ? v.auto : ""; $("updAutoOs").checked = v.auto_os;
+}
+const updAct = (label, req) => act(label, req, r => refreshUpdate(r.value)).then(r => r.ok || refreshUpdate());
+$("updCheck").onclick = () => updAct("Check", "update check");
+$("updApp").onclick = () => updAct("Update app", "update app").then(refreshApps);
+$("updOs").onclick = () => osOk() && updAct("Update OS", "update os");
+$("updSave").onclick = async () => {
+  const set = [["app_repo", $("updAppRepo").value], ["os_repo", $("updOsRepo").value], ["tag", $("updTag").value],
+    ["auto", $("updAuto").value || "off"], ["auto_os", $("updAutoOs").checked ? "1" : "0"]];
+  if ($("updToken").value) set.push(["token", $("updToken").value]);
+  for (const [k, v] of set) { const r = await act("Save " + k, "update set " + k + " " + v.trim()); if (!r.ok) return; }
+  $("updToken").value = ""; refreshUpdate();
+};
+$("updUsb").onclick = async () => {
+  const r = await act("USB", "update usb"); if (!r.ok) return;
+  $("usbFiles").innerHTML = r.files.length ? "" : "<li class=muted>no app or OS .tar at the top of the stick</li>";
+  for (const f of r.files) {
+    const li = document.createElement("li"), x = document.createElement("button");
+    li.textContent = f.path + " (" + f.kind + ", " + (f.bytes >> 10) + " KiB) ";
+    x.textContent = "Install";
+    x.onclick = () => f.kind == "os" ? osOk() && act("OS", "update os-file " + f.path) : act("Install", "app install " + f.path, refreshApps);
+    li.append(x); $("usbFiles").append(li);
+  }
+};
 $("appStop").onclick = () => act("Stop app", "app stop", async () => { await refreshApps(); checkpoint(); load((await q("ui get")).text); });
 
 // --- SSH (docs/spec/oetd-settings.md) ---
@@ -497,7 +556,7 @@ $("sshOff").onclick = () => act("SSH off", "ssh off", refreshSsh);
   const r = await q("ui get");
   load(r.text);
   say("Loaded from the device (" + r.source + (r.saved ? ", saved" : ", not saved") + ")", "ok");
-  refreshSsh(); refreshVars(); refreshApps(); grab();
+  refreshSsh(); refreshVars(); refreshApps(); refreshUpdate(); grab();
   const p = await q("ui page"); if (p.ok && p.page) { page = p.page; refreshPages(); render(); }
 })();
 </script>

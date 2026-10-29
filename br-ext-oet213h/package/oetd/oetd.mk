@@ -16,6 +16,7 @@ define OETD_BUILD_CMDS
 	rm -rf $(@D)/mpp && mkdir -p $(@D)/mpp
 	cd $(@D)/mpp && cpio -idm --quiet 'opt/oet-camera/*' < $(OETD_REFERENCE)
 	RUSTC=$(dir $(OETD_CARGO))rustc \
+	CARGO_HOME=$(call qstrip,$(BR2_PACKAGE_OETD_CARGO_HOME)) \
 	CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_LINKER=$(TARGET_CC) \
 	CC_armv7_unknown_linux_gnueabi=$(TARGET_CC) \
 	OET_SDK_INCLUDE=$(OET_S543_MEDIA_DIR)/kernel/include/hi3516cv500 \
