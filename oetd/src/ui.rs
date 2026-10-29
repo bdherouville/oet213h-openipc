@@ -97,6 +97,57 @@ fn wrap(s: &str, w: usize, width: &dyn Fn(&str) -> usize) -> Vec<String> {
     lines
 }
 
+/// Points per stroke of every ink, as far as the screen shows them.
+pub type InkSeen = std::collections::BTreeMap<String, Vec<usize>>;
+
+/// The visible inks of the page of `c`, by layout index.
+fn inks<'a>(l: &'a Layout, c: &'a Ctx) -> impl Iterator<Item = (usize, &'a crate::layout::Widget, &'a str)> {
+    l.widgets.iter().enumerate().filter(move |(i, _)| l.visible(*i, c)).filter_map(|(i, w)| match &w.kind {
+        Kind::Ink { name, .. } => Some((i, w, name.as_str())),
+        _ => None,
+    })
+}
+
+/// What the inks hold now: taken before a full render, so a point that lands during it is drawn twice, never lost.
+pub fn ink_seen(l: &Layout, c: &Ctx) -> InkSeen {
+    inks(l, c).map(|(_, _, n)| (n.to_string(), crate::layout::ink(n, false, |i| i.strokes.iter().map(|s| s.2.len()).collect()))).collect()
+}
+
+/// While a finger draws, only the new segments go onto `fb` (a full render redraws the photo, the bars and every
+/// stroke for each touch report). None when that is not enough: a stroke was undone or cleared, or a new
+/// segment passes under a widget drawn after its ink (a bar, a button) or over the video band.
+pub fn ink_delta(fb: &mut [u16], l: &Layout, c: &Ctx, seen: &InkSeen) -> Option<InkSeen> {
+    let mut todo = vec![]; // (ink box, colour, width, points from the last drawn one)
+    let mut now = InkSeen::new();
+    for (i, w, name) in inks(l, c) {
+        let strokes = crate::layout::ink(name, false, |k| k.strokes.clone());
+        let old = seen.get(name).map_or(&[][..], |v| v.as_slice());
+        if strokes.len() < old.len() || strokes.iter().zip(old).any(|(s, n)| s.2.len() < *n) {
+            return None;
+        }
+        for (j, (col, width, pts)) in strokes.iter().enumerate() {
+            let from = old.get(j).map_or(0, |n| n.saturating_sub(1));
+            if pts.len() <= from + (old.get(j).is_some() as usize) {
+                continue; // nothing new in this stroke
+            }
+            let part = &pts[from..];
+            let r = *width as i32 / 2 + 1;
+            let (x0, x1) = (part.iter().map(|p| p.0).min()? - r + w.x as i32, part.iter().map(|p| p.0).max()? + r + w.x as i32);
+            let (y0, y1) = (part.iter().map(|p| p.1).min()? - r + w.y as i32, part.iter().map(|p| p.1).max()? + r + w.y as i32);
+            let hits = |(x, y, ww, hh): (usize, usize, usize, usize)| x0 < (x + ww) as i32 && (x as i32) < x1 && y0 < (y + hh) as i32 && (y as i32) < y1;
+            if l.video_at(c).is_some_and(hits) || l.widgets.iter().enumerate().skip(i + 1).any(|(k, o)| l.visible(k, c) && hits((o.x, o.y, o.w, o.h))) {
+                return None;
+            }
+            todo.push(((w.x, w.y, w.w, w.h), *col, *width, part.to_vec()));
+        }
+        now.insert(name.to_string(), strokes.iter().map(|s| s.2.len()).collect());
+    }
+    for (b, col, width, pts) in todo {
+        stroke(fb, b, &pts, col, width);
+    }
+    Some(now)
+}
+
 /// A polyline in box coordinates, `width` px thick with round ends, cut at the box (x, y, w, h).
 fn stroke(fb: &mut [u16], (x, y, w, h): (usize, usize, usize, usize), pts: &[(i32, i32)], col: u16, width: usize) {
     let (r, col) = (width as i32 / 2, crate::sans::opaque(col));
@@ -558,6 +609,26 @@ mod tests {
             }
             println!("{name:10} {:?} per render", t.elapsed() / 10);
         }
+        // The photobooth's draw page: a full-screen photo, ink over it with 600 points drawn, translucent bars.
+        let draw = "oetd-ui 1\nvideo none\npage draw\nimage name=bench-canvas x=12 y=0 w=576 h=1024\n\
+                    ink name=bench-ink x=12 y=0 w=576 h=1024 color=#f6f1e8 width=8\n\
+                    rect x=0 y=0 w=600 h=104 color=#000000a0\n\
+                    button x=16 y=20 w=240 h=64 text=Annuler tap=\"event c\" font=sans size=32 align=center bg=#00000040 border=#ffffffcc radius=26\n\
+                    rect x=110 y=916 w=380 h=88 color=#000000a0 radius=44\n";
+        let l = parse(draw, &[], &|_| None).unwrap();
+        crate::layout::set_ram_image("bench-canvas", Some((576, 1024, (0..576 * 1024).map(|i| 0x8000 | (i % 0x7fff) as u16).collect()))).unwrap();
+        crate::layout::ink("bench-ink", true, |i| i.strokes.clear());
+        for k in 0..600 {
+            crate::layout::ink_point("bench-ink", k % 100 == 0, ((k * 7) % 560, 120 + (k * 13) % 780), (0xffff, 8));
+        }
+        let mut fb = vec![0u16; W * H];
+        let c = l.first();
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            render(&mut fb, &l, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: &c });
+        }
+        println!("draw page, 600 ink points: {:?} per render", t.elapsed() / 10);
+        crate::layout::set_ram_image("bench-canvas", None).unwrap();
         // OETD_LAYOUT=<file>: a real layout, page by page.
         if let Ok(src) = std::fs::read_to_string(std::env::var("OETD_LAYOUT").unwrap_or_default()) {
             let l = parse(&src, &crate::layout::ids(), &|_| None).unwrap();
@@ -602,6 +673,33 @@ mod tests {
         }
         // Inside the corner squares the fill is the same as in the middle of the button (no border under it).
         assert_eq!(fb[24 * W + 40], fb[24 * W + 150], "corner square inside the arc = the fill");
+    }
+
+    #[test]
+    fn ink_delta_matches_a_full_render() {
+        let _screen = crate::layout::TEST_SCREEN.lock().unwrap(); // the ink store is global
+        let src = "oetd-ui 1\nscreen bg=#102030\nvideo none\nink name=delta x=12 y=0 w=576 h=1024 color=#ffffff width=8\n\
+                   rect x=0 y=0 w=600 h=104 color=#000000a0\n";
+        let l = parse(src, &[], &|_| None).unwrap();
+        let (c, live) = (l.first(), |fb: &mut Vec<u16>, l: &Layout| render(fb, l, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: &l.first() }));
+        crate::layout::ink("delta", true, |i| i.strokes.clear());
+        crate::layout::ink_point("delta", true, (100, 300), (0xffff, 8));
+        crate::layout::ink_point("delta", false, (150, 340), (0xffff, 8));
+        let mut fb = vec![0u16; W * H];
+        let seen = ink_seen(&l, &c);
+        live(&mut fb, &l);
+        crate::layout::ink_point("delta", false, (220, 400), (0xffff, 8));
+        crate::layout::ink_point("delta", true, (300, 500), (0xffff, 8)); // a new stroke
+        let seen = ink_delta(&mut fb, &l, &c, &seen).expect("clear of the bar: drawn incrementally");
+        let mut full = vec![0u16; W * H];
+        live(&mut full, &l);
+        assert!(fb == full, "the delta draws what a full render draws");
+        assert_eq!(seen["delta"], [3, 1]);
+        crate::layout::ink_point("delta", false, (300, 60), (0xffff, 8)); // under the translucent bar
+        assert!(ink_delta(&mut fb, &l, &c, &seen).is_none(), "under a later widget: full render");
+        crate::layout::ink("delta", true, |i| i.strokes.pop());
+        assert!(ink_delta(&mut fb, &l, &c, &seen).is_none(), "undo: full render");
+        crate::layout::ink("delta", true, |i| i.strokes.clear());
     }
 
     #[test]

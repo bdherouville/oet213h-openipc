@@ -92,10 +92,11 @@ pub fn spawn(st: &Arc<State>) {
     thread::spawn(move || {
         // The video region is never written here (the camera owns it).
         let mut px = vec![0x8000u16; ui::W * ui::H];
-        let mut last = None;
+        let mut last: Option<(u64, Inputs)> = None;
         let mut done = 0;
         let mut drawn = None; // (layout gen, page) last announced
         let mut shown: Option<(Vec<u16>, Option<layout::Rect>)> = None; // what fb1 holds outside the band
+        let mut seen = ui::InkSeen::new(); // the ink points `shown` has
 
         loop {
             let (gen, l) = layout::current();
@@ -108,7 +109,21 @@ pub fn spawn(st: &Arc<State>) {
                 last = None; // forces the redraw below
             }
             let now = (gen, inputs(&st, &l));
+            // Only an ink grew: draw its new segments onto what is shown, not the whole screen.
+            let only_ink = last.as_ref().is_some_and(|(g, i)| {
+                *g == now.0 && i.4 .1 != now.1 .4 .1 && (&i.0, i.1, &i.2, &i.3, i.4 .0) == (&now.1 .0, now.1 .1, &now.1 .2, &now.1 .3, now.1 .4 .0)
+            });
+            if let (true, Some((prev, band))) = (only_ink, &shown) {
+                let band = *band;
+                if let Some(s) = ui::ink_delta(&mut px, &l, &now.1 .3, &seen) {
+                    write(&fb, &px, band, Some(prev));
+                    (shown, seen, last) = (Some((px.clone(), band)), s, Some(now));
+                    wait();
+                    continue;
+                }
+            }
             if last.as_ref() != Some(&now) {
+                seen = ui::ink_seen(&l, &now.1 .3);
                 let tile = |id: &str| (st.tile(id), st.changed_at(id).is_some_and(|t| t.elapsed() < RECENT));
                 let get = |id: &str| st.get(id);
                 ui::render(&mut px, &l, &ui::Live { tile: &tile, get: &get, flash: now.1 .1, ctx: &now.1 .3 });
