@@ -10,6 +10,7 @@ mod data;
 mod editor;
 mod ffi;
 mod font;
+mod http;
 mod layout;
 mod sans;
 mod mcp;

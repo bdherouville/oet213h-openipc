@@ -116,19 +116,8 @@ fn tag() -> String {
     Some(conf("tag")).filter(|t| !t.is_empty()).unwrap_or_else(|| "latest".into())
 }
 
-fn agent() -> ureq::Agent {
-    // Redirects drop the Authorization header (ureq's default): the signed asset URL must not get the token.
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(15)))
-        .timeout_recv_body(Some(Duration::from_secs(300)))
-        .user_agent("oetd")
-        .build()
-        .into()
-}
-
 fn get(url: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
-    let mut rq = agent().get(url).header("Accept", accept).header("X-GitHub-Api-Version", "2022-11-28");
+    let mut rq = crate::http::agent().get(url).header("Accept", accept).header("X-GitHub-Api-Version", "2022-11-28");
     let token = conf("token");
     if !token.is_empty() {
         rq = rq.header("Authorization", format!("Bearer {token}"));

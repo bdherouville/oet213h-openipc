@@ -146,6 +146,7 @@ pub fn reply(line: &str, st: &Arc<State>) -> String {
         ("service", Some(sub), arg) => crate::service::request(sub, arg),
         ("app", Some(sub), arg) => crate::apps::request(sub, arg, st),
         ("update", Some(sub), arg) => crate::update::request(sub, arg, st),
+        ("http", Some(m), arg) => crate::http::request(m, arg),
         ("stream", ..) => err(&crate::stream::usage()),
         ("get" | "set", Some(id), _) if !known(id) => err(&format!("unknown id {id}")),
         ("get" | "set", ..) => err("usage: get <id> | set <id> <value>"),

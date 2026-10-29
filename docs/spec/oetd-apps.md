@@ -94,6 +94,7 @@ Any other key is refused, so a typo is caught at install.
 | `app start <name>` / `app stop` | §2 |
 | `app remove <name>` | stops it if it runs, deletes `apps/<name>/`, its previous version and its data |
 | `app rollback <name>` | §2 |
+| `http get\|post\|put <https-url> <file or -> [<headers>]` | an HTTPS request made by oetd (#15), so an app needs no TLS code: `<file>` is the body, streamed with its length (`-` = none; `get` takes none); `<headers>` are `Name: value` lines in the `ui` escapes (`\n` between them). Reply `{"ok":true,"status":N,"body":"<first 64 KiB, as text>"}`. `https://` only, the certificate checked against Mozilla's roots built into oetd; an `Authorization` header is dropped on a redirect. Socket only (not the editor CGI, not MCP). Uploading a 10 MB file takes one socket connection for its whole duration |
 | `app logs <name>` | `{"ok":true,"lines":[…]}` |
 | `app msg <name> app\|web <text>` | §2 |
 | `app msgs <name> app\|web <after seq>` | `{"ok":true,"seq":N,"msgs":[{"seq","msg"}…]}` |

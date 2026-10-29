@@ -120,3 +120,16 @@ the device reboots"}`; the camera stopped, sysupgrade wrote and rebooted, `OETD 
 held the tar's images (kernel `46418beedd04659b…`, rootfs `31f3e536a062af45…`, sha256 of `mtdblock0/1` to the image
 sizes), the camera streamed and the photobooth was running again. A download from a private release (`update app`,
 `update os` with a token) was not run: it needs a release and a token from the repo owner.
+
+### 2026-10-29: `http` for apps (#15), build `d2b9cdd39e6c`
+
+```
+http get https://api.github.com/zen -                    {"ok":true,"status":200,"body":"Accessible for all."}
+http post http://httpbin.org/post /tmp/t15.bin           {"ok":false,"error":"https:// only"}
+http post https://expired.badssl.com/ /tmp/t15.bin       {"ok":false,"error":"…: invalid peer certificate: certificate expired: …"}
+http post https://httpbin.org/post /tmp/t15.bin Content-Type: application/octet-stream\nX-Test: oetd
+                                                         {"ok":true,"status":200,…  echo: "Content-Length": "200000", "Content-Type": "application/octet-stream", "X-Test": "oetd"
+http put https://httpbin.org/put /tmp/t15.bin            {"ok":true,"status":200,…  echo: "Content-Length": "200000"
+```
+
+(`/tmp/t15.bin`: 200 000 random bytes.)

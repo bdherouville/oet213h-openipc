@@ -58,6 +58,7 @@ OETD_INPUTS = (
     'oetd/src/editor.rs',
     'oetd/src/ffi.rs',
     'oetd/src/font.rs',
+    'oetd/src/http.rs',
     'oetd/src/layout.rs',
     'oetd/src/mcp.rs',
     'oetd/src/main.rs',
