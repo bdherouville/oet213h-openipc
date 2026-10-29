@@ -204,6 +204,25 @@ static void *loop(void *unused)
 
 unsigned oet_video_frames(void) { return frames; }
 
+/* The camera picture of the band, without oetd's overlay (the editor's preview: what /dev/fb1 holds there is the
+ * app's whole screen when its video is full-screen), every 2nd pixel and row into out (SCREEN_W/2 * SCREEN_H/2
+ * pixels). Returns w | h << 16, or 0 when there is no picture. */
+unsigned oet_video_grab(unsigned short *out)
+{
+    unsigned r = 0;
+    pthread_mutex_lock(&place_lock); /* blit holds it while TDE writes the band */
+    if (band_on && band_virt && frames) {
+        int w = band_w / 2, h = (band_h + 1) / 2;
+        for (int y = 0; y < h; y++) {
+            const unsigned short *s = (const unsigned short *)((char *)band_virt + 2 * y * STRIDE(band_w));
+            for (int x = 0; x < w; x++) out[y * w + x] = s[2 * x];
+        }
+        r = (unsigned)w | (unsigned)h << 16;
+    }
+    pthread_mutex_unlock(&place_lock);
+    return r;
+}
+
 /* One H.264 reader at a time; the lock also keeps video_stop from tearing VPSS down under a read. */
 static pthread_mutex_t venc_lock = PTHREAD_MUTEX_INITIALIZER;
 static int venc; /* 1 = created, 2 = receiving, 3 = bound to VPSS chn 0 */

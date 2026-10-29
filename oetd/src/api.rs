@@ -155,18 +155,6 @@ pub fn reply(line: &str, st: &Arc<State>) -> String {
     }
 }
 
-/// The band read from the framebuffer, halved: u16 LE ARGB1555 pixels.
-fn video_band(fb: &fs::File, (vx, vy, vw, vh): layout::Rect) -> std::io::Result<Vec<u8>> {
-    use std::os::unix::fs::FileExt;
-    let mut row = vec![0u8; vw * 2];
-    let mut o = Vec::with_capacity(vw * vh / 2);
-    for y in (0..vh).step_by(2) {
-        fb.read_exact_at(&mut row, (((vy + y) * crate::ui::W + vx) * 2) as u64)?;
-        o.extend(row.chunks(4).flat_map(|p| [p[0], p[1]]));
-    }
-    Ok(o)
-}
-
 fn ui_json(s: &Source, saved: bool) -> String {
     format!("\"source\":{},\"saved\":{saved}", esc(&s.path))
 }
@@ -219,14 +207,14 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
                 }
             };
         }
-        // The camera band as it is on /dev/fb1 (video.c writes it there), every 2nd pixel and row.
+        // The camera picture of the band shown, without the widgets drawn over it, every 2nd pixel and row.
         ("video", None) => {
             let l = layout::current().1;
-            let Some(band) = l.video_at(&layout::ctx(&l)) else { return "{\"ok\":true,\"px\":null}".into() };
-            return match fs::File::open("/dev/fb1").and_then(|f| video_band(&f, band)) {
-                Ok(b) => format!("{{\"ok\":true,\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"px\":\"{}\"}}", band.0, band.1, band.2 / 2, band.3.div_ceil(2), base64(&b)),
-                Err(e) => err(&format!("/dev/fb1: {e}")),
+            let (Some(band), Some((w, h, px))) = (l.video_at(&layout::ctx(&l)), crate::ffi::video_grab()) else {
+                return "{\"ok\":true,\"px\":null}".into();
             };
+            let b: Vec<u8> = px.iter().flat_map(|p| p.to_le_bytes()).collect();
+            return format!("{{\"ok\":true,\"x\":{},\"y\":{},\"w\":{w},\"h\":{h},\"px\":\"{}\"}}", band.0, band.1, base64(&b));
         }
         ("page", None) => return format!("{{\"ok\":true,\"page\":{},\"pages\":[{}]}}", esc(&layout::page()),
             layout::current().1.pages.iter().map(|p| esc(p)).collect::<Vec<_>>().join(",")),

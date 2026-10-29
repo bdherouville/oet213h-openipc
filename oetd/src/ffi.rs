@@ -25,6 +25,7 @@ mod c {
         fn oet_video_start() -> i32;
         fn oet_video_stop() -> i32;
         fn oet_video_frames() -> u32;
+        fn oet_video_grab(out: *mut u16) -> u32;
         fn oet_video_place(x: i32, y: i32, w: i32, h: i32, on: i32, screen: *const u16, r0: i32, r1: i32);
         fn oet_jpeg(buf: *mut u8, cap: u32, quality: u32) -> i32;
         fn oet_cam_antiflicker(hz: i32) -> i32;
@@ -50,6 +51,13 @@ mod c {
     }
     pub fn video_frames() -> u32 {
         unsafe { oet_video_frames() }
+    }
+    /// The camera picture of the band without the overlay, halved: (w, h, pixels), None without a picture.
+    pub fn video_grab() -> Option<(usize, usize, Vec<u16>)> {
+        let mut px = vec![0u16; crate::ui::W / 2 * crate::ui::H / 2];
+        let r = unsafe { oet_video_grab(px.as_mut_ptr()) } as usize;
+        let (w, h) = (r & 0xffff, r >> 16);
+        (r != 0).then(|| (w, h, px[..w * h].to_vec()))
     }
     /// Moves and sizes the camera band, or hides it with None. `screen` is the whole 600x1024 frame
     /// oetd drew: its opaque pixels inside the band are drawn over the video. Only the band rows in `rows` are
@@ -133,6 +141,9 @@ mod c {
     pub fn video_stop() {}
     pub fn video_frames() -> u32 {
         0
+    }
+    pub fn video_grab() -> Option<(usize, usize, Vec<u16>)> {
+        None
     }
     pub fn video_place(_: Option<(usize, usize, usize, usize)>, _: &[u16], _: std::ops::Range<usize>) {}
     pub fn jpeg(_: &mut [u8], _: u32) -> Result<usize, bool> {

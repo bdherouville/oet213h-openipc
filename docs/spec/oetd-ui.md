@@ -281,7 +281,7 @@ Implemented in step 4. The text below is the contract as built. Two changes from
 | --- | --- |
 | `ui check <text>` | the parser's verdict without applying: `{"ok":true}`, or `{"ok":false,"line":N,"error":…}` |
 | `ui render <text>` | the layout drawn by oetd's painter with live data: `{"ok":true,"rle":"<base64>"}`. RLE = (count, pixel) u16 LE pairs over 600×1024 ARGB1555; the video band is 0 (transparent) |
-| `ui video` | the camera band of the page shown, as it is on `/dev/fb1` (overlays included), every 2nd pixel and row: `{"ok":true,"x":131,"y":0,"w":169,"h":300,"px":"<base64 u16 LE>"}`, or `"px":null` with `video none` |
+| `ui video` | the camera picture of the band of the page shown, **without** the widgets drawn over it (video.c's band buffer; 2026-10-29: the read-back of `/dev/fb1` showed a running app's whole screen inside the editor's band), every 2nd pixel and row: `{"ok":true,"x":131,"y":0,"w":169,"h":300,"px":"<base64 u16 LE>"}`, or `"px":null` with `video none` |
 
 ### Editor (`oetd/www/index.html`, vanilla JS, no framework, no CDN: it works without internet)
 
@@ -645,3 +645,12 @@ The issue's measurement, photobooth page `frame` (`video x=0 y=0 w=600 h=1024`, 
 
 A dot now costs about 3 ms of CPU (80 − 69 ticks over 36 changes), against about 70 ms before; the camera stays
 at 29.9 fps.
+
+### 2026-10-29: `ui video` is the camera, not the screen
+
+Reported by the user: with the photobooth running, the editor's camera band showed the photobooth's whole screen
+inside the stock layout. `ui video` read the band back from `/dev/fb1`, where video.c composes the overlay; the
+photobooth's band is the whole screen. It now copies video.c's band buffer (the rotated camera picture, before the
+overlay) under `place_lock` (`oet_video_grab`). Build `00223005fb78`, photobooth on page `home` (full-screen video
+under its title and buttons): `ui video` → `{"ok":true,"x":0,"y":0,"w":300,"h":512,…}`, and the picture decoded from
+`px` is the camera alone, no widget in it.
