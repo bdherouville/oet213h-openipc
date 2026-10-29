@@ -133,3 +133,22 @@ http put https://httpbin.org/put /tmp/t15.bin            {"ok":true,"status":200
 ```
 
 (`/tmp/t15.bin`: 200 000 random bytes.)
+
+### 2026-10-29: end to end from the private repos, build `00223005fb78`
+
+Releases `app-e38829a8` (bdherouville/oet213h-photobooth, `photobooth.tar`) and `os-00223005fb78`
+(bdherouville/oet213h-openipc, `oet213h-os.tar`); the user's fine-grained read-only token entered in the editor.
+
+```
+update check   "latest":{"app":{"tag":"app-e38829a8","asset":"photobooth.tar","sha256":"ea2688c2…","installed":true},
+                         "os":{"tag":"os-00223005fb78","asset":"oet213h-os.tar","sha256":"ab5e7383…","installed":false}}
+update app     {"ok":true,"result":"installed photobooth.tar app-e38829a8",…}   2.27 s; oet-booth pid 858 → 8486,
+               apps-data/photobooth/{settings.json,stats.jsonl} kept, /tmp/oetd-download.tar gone
+update os      {"ok":true,"result":"installing OS os-00223005fb78: the device reboots",…}
+               → Starting kernel … OET_MEDIA ok, OETD ready; GITHUB_VERSION="00223005fb78848eaf46", camera streaming,
+               photobooth active; mtdblock1 sha256 = the release's rootfs (bd1d1a46…)
+update.state   app=ea2688c2…  os=ab5e7383…
+```
+
+The latest-release status is kept in RAM: after a reboot `update get` shows `"latest":{"app":null,"os":null}` until
+the next check.
