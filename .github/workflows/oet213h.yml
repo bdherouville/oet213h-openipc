@@ -18,5 +18,5 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
       - run: python3 tools/test_oet.py
       - run: cd contrib/oet213h && python3 -m unittest test_platform test_sdk test_ram_admission
-      - run: cd oetd && cargo test --offline
-      - run: cd oetd && cargo clippy --offline --all-targets -- -D warnings
+      - run: cd oetd && cargo test --locked
+      - run: cd oetd && cargo clippy --locked --all-targets -- -D warnings
