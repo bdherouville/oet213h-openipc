@@ -175,6 +175,9 @@ jobs:
               'init': Path('general/overlay/init').read_bytes(),
           }
           extra = {
+              'run/.keep': (b'', 0o644),
+              'overlay/.keep': (b'', 0o644),
+              'rom/.keep': (b'', 0o644),
               'etc/hostname': (bra.HOSTNAME, 0o644),
               'etc/os-release': (bra.OS_RELEASE.replace(b'@RELEASE@', tag.encode()), 0o644),
               'usr/sbin/oet-start': (Path('contrib/oet213h/oet-start.sh').read_bytes(), 0o755),
