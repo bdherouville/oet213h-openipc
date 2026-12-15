@@ -13,7 +13,7 @@ pub const VIDEO_W: usize = 338;
 pub const VIDEO_H: usize = 600;
 /// The smallest band video.c scales to; sizes are even (TDE works on 4:2:0 pairs).
 const VIDEO_MIN: usize = 64;
-const MAX_WIDGETS: usize = 256;
+const MAX_WIDGETS: usize = 512;
 const MAX_FILE: usize = 64 << 10;
 const MAX_IMAGES: usize = 2 << 20;
 pub const BUILTIN: &str = include_str!("../default.ui");
@@ -585,7 +585,7 @@ pub fn install(l: Layout) {
 
 /// The page shown (by name, so it survives nothing but a layout change) and the apps' variables.
 static RUNTIME: Mutex<(String, BTreeMap<String, String>)> = Mutex::new((String::new(), BTreeMap::new()));
-const MAX_VARS: usize = 128;
+const MAX_VARS: usize = 256;
 const MAX_VAR_LEN: usize = 1024;
 
 /// The page and variables for drawing `l`.

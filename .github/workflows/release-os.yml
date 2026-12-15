@@ -1,0 +1,244 @@
+name: Build & Release OET-213H OS (L1 + L2)
+
+on:
+  push:
+    tags: ["os-v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version label for manual OS build (e.g. os-v1.1.0)"
+        required: false
+        default: "os-dev"
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Platform & oetd tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y python3-serial
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - run: python3 tools/test_oet.py
+      - run: cd contrib/oet213h && python3 -m unittest test_platform test_sdk test_ram_admission
+      - run: cd oetd && cargo test --offline
+      - run: cd oetd && cargo clippy --offline --all-targets -- -D warnings
+
+  build-os:
+    name: Build Linux 4.9 + Wi-Fi + oetd + oet213h-os.tar
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release label
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="${{ github.event.inputs.tag }}"
+            TAG="${TAG:-os-dev}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify private reference rootfs secret
+        env:
+          REF_ROOTFS_URL: ${{ secrets.REF_ROOTFS_URL }}
+        run: |
+          if [ -z "$REF_ROOTFS_URL" ]; then
+            echo "::error::Missing secret REF_ROOTFS_URL (URL to private oet213h-reference-rootfs.cpio, e.g. on Cloudflare R2). Add REF_ROOTFS_URL (and optional REF_ROOTFS_TOKEN) in GitHub repo Settings -> Secrets."
+            exit 1
+          fi
+
+      - name: Install build dependencies & wireless firmwares
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison flex libssl-dev libelf-dev cpio xz-utils squashfs-tools linux-firmware
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add armv7-unknown-linux-gnueabi
+
+      - name: Cache upstream sources & toolchain
+        id: cache-src
+        uses: actions/cache@v4
+        with:
+          path: ~/oet-cache
+          key: oet-os-sources-v1
+
+      - name: Fetch OpenIPC toolchain, Linux 4.9.37, OpenHisilicon & wpa_supplicant
+        if: steps.cache-src.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/oet-cache/tc
+          curl -fsSL -o /tmp/tc.tgz \
+            https://github.com/OpenIPC/toolchains/releases/latest/download/toolchain.hisilicon-hi3516cv500.tgz
+          tar -xzf /tmp/tc.tgz -C ~/oet-cache/tc --strip-components=1
+          rm -f /tmp/tc.tgz
+          curl -fsSL -o ~/oet-cache/linux.tar.gz \
+            https://github.com/OpenIPC/linux/archive/ed1fe330a28e3a59d6c15627766a68fab5c62c88.tar.gz
+          curl -fsSL -o ~/oet-cache/openhisilicon.tar.gz \
+            https://github.com/OpenIPC/openhisilicon/archive/916e7677546120a275cad09a578df35f419293be.tar.gz
+          curl -fsSL -o ~/oet-cache/wpa_supplicant-2.10.tar.gz \
+            https://w1.fi/releases/wpa_supplicant-2.10.tar.gz
+
+      - name: Download & verify reference rootfs CPIO
+        env:
+          REF_ROOTFS_URL: ${{ secrets.REF_ROOTFS_URL }}
+          REF_ROOTFS_TOKEN: ${{ secrets.REF_ROOTFS_TOKEN }}
+        run: |
+          mkdir -p build
+          if [ -n "$REF_ROOTFS_TOKEN" ]; then
+            curl -fsSL -H "Authorization: Bearer ${REF_ROOTFS_TOKEN}" \
+              -o build/oet213h-reference-rootfs.cpio "$REF_ROOTFS_URL"
+          else
+            curl -fsSL -o build/oet213h-reference-rootfs.cpio "$REF_ROOTFS_URL"
+          fi
+          echo "1e224a7e80a1b8b5cdfd88b13f1a314a067fbcf1f408bad719fd29565f731d8a  build/oet213h-reference-rootfs.cpio" | sha256sum -c -
+
+      - name: Build Linux 4.9.37 kernel + Wi-Fi trio (ath9k_htc, mt7601u, rt2800usb)
+        run: |
+          mkdir -p /tmp/os-build/linux /tmp/os-build/openhisilicon
+          tar -xzf ~/oet-cache/linux.tar.gz -C /tmp/os-build/linux --strip-components=1
+          tar -xzf ~/oet-cache/openhisilicon.tar.gz -C /tmp/os-build/openhisilicon --strip-components=1
+          cd /tmp/os-build/linux
+          patch -p1 < "${GITHUB_WORKSPACE}/br-ext-oet213h/imported/board/uniview/oet213h/reproducible/kernel.patch"
+          cp "${GITHUB_WORKSPACE}/br-ext-oet213h/imported/board/uniview/oet213h/reproducible/kernel.config" .config
+          CROSS=~/oet-cache/tc/bin/arm-openipc-linux-gnueabi-
+          make ARCH=arm CROSS_COMPILE="$CROSS" olddefconfig
+          make -j"$(nproc)" ARCH=arm CROSS_COMPILE="$CROSS" zImage dtbs modules
+
+      - name: Cross-compile static wpa_supplicant & wpa_cli
+        run: |
+          mkdir -p /tmp/os-build/wpa
+          tar -xzf ~/oet-cache/wpa_supplicant-2.10.tar.gz -C /tmp/os-build/wpa
+          cd /tmp/os-build/wpa/wpa_supplicant-2.10/wpa_supplicant
+          cat > .config << 'EOF'
+          CONFIG_DRIVER_WEXT=y
+          CONFIG_CTRL_IFACE=y
+          CONFIG_CTRL_IFACE_UNIX=y
+          CONFIG_BACKEND=file
+          CONFIG_TLS=internal
+          CONFIG_INTERNAL_LIBTOMMATH=y
+          CONFIG_INTERNAL_LIBTOMMATH_FAST=y
+          CONFIG_NO_CONFIG_BLOBS=y
+          CONFIG_NO_ROAMING=y
+          CONFIG_NO_RANDOM_POOL=y
+          CONFIG_IEEE80211N=y
+          EOF
+          make -j"$(nproc)" \
+            CC=~/oet-cache/tc/bin/arm-openipc-linux-gnueabi-gcc \
+            LDFLAGS="-static" \
+            wpa_supplicant wpa_cli
+          ~/oet-cache/tc/bin/arm-openipc-linux-gnueabi-strip wpa_supplicant wpa_cli
+
+      - name: Cross-compile oetd (ARMv7 release)
+        run: |
+          mkdir -p /tmp/os-build/mpp
+          (cd /tmp/os-build/mpp && cpio -idmu < "${GITHUB_WORKSPACE}/build/oet213h-reference-rootfs.cpio" "opt/oet-camera/*" "./opt/oet-camera/*")
+          cd oetd
+          OET_SDK_INCLUDE=/tmp/os-build/openhisilicon/kernel/include/hi3516cv500 \
+          OET_MPP_LIBS=/tmp/os-build/mpp/opt/oet-camera \
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_LINKER=~/oet-cache/tc/bin/arm-openipc-linux-gnueabi-gcc \
+          CC_armv7_unknown_linux_gnueabi=~/oet-cache/tc/bin/arm-openipc-linux-gnueabi-gcc \
+          cargo build --release --locked --target armv7-unknown-linux-gnueabi
+
+      - name: Assemble uImage, rootfs.squashfs & oet213h-os.tar
+        run: |
+          python3 - << 'EOF'
+          import os, shutil, stat, subprocess, sys, tempfile
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path('contrib/oet213h').resolve()))
+          import build_ram_admission as bra
+
+          tag = "${{ steps.ver.outputs.tag }}"
+          dist = Path('dist')
+          dist.mkdir(exist_ok=True)
+          linux = Path('/tmp/os-build/linux')
+          wpa = Path('/tmp/os-build/wpa/wpa_supplicant-2.10/wpa_supplicant')
+          tc = Path.home() / 'oet-cache/tc'
+
+          # 1. Kernel uImage (zImage + DTB)
+          zimg = (linux / 'arch/arm/boot/zImage').read_bytes()
+          dtb = (linux / 'arch/arm/boot/dts/hi3516cv500-demb.dtb').read_bytes()
+          uimg_path = dist / 'uImage.hi3516cv500'
+          uimg_path.write_bytes(bra.flash_kernel(zimg + dtb, '4.9.37'))
+
+          # 2. RootFS SquashFS with oetd, Wi-Fi trio modules, firmwares, wpa_supplicant, glibc runtime
+          ref = Path('build/oet213h-reference-rootfs.cpio').read_bytes()
+          changed = {
+              'init': Path('general/overlay/init').read_bytes(),
+              'etc/hostname': bra.HOSTNAME,
+              'etc/os-release': bra.OS_RELEASE.replace(b'@RELEASE@', tag.encode()),
+          }
+          extra = {
+              'usr/sbin/oet-start': (Path('contrib/oet213h/oet-start.sh').read_bytes(), 0o755),
+              'etc/inittab': (Path('contrib/oet213h/flash-inittab').read_bytes(), 0o644),
+              'usr/sbin/sysupgrade': (Path('general/overlay/usr/sbin/sysupgrade').read_bytes(), 0o755),
+              'usr/sbin/oetd': (Path('oetd/target/armv7-unknown-linux-gnueabi/release/oetd').read_bytes(), 0o755),
+              'usr/sbin/wpa_supplicant': ((wpa / 'wpa_supplicant').read_bytes(), 0o755),
+              'usr/sbin/wpa_cli': ((wpa / 'wpa_cli').read_bytes(), 0o755),
+          }
+
+          mods = [
+              'crypto/arc4.ko', 'crypto/ctr.ko', 'crypto/ccm.ko', 'lib/crc-ccitt.ko',
+              'net/wireless/cfg80211.ko', 'net/mac80211/mac80211.ko',
+              'drivers/net/wireless/ath/ath.ko', 'drivers/net/wireless/ath/ath9k/ath9k_hw.ko',
+              'drivers/net/wireless/ath/ath9k/ath9k_common.ko', 'drivers/net/wireless/ath/ath9k/ath9k_htc.ko',
+              'drivers/net/wireless/mediatek/mt7601u/mt7601u.ko',
+              'drivers/net/wireless/ralink/rt2x00/rt2x00lib.ko', 'drivers/net/wireless/ralink/rt2x00/rt2x00usb.ko',
+              'drivers/net/wireless/ralink/rt2x00/rt2800lib.ko', 'drivers/net/wireless/ralink/rt2x00/rt2800usb.ko',
+          ]
+          for m in mods:
+              p = linux / m
+              extra[f'lib/modules/{p.name}'] = (p.read_bytes(), 0o644)
+
+          def read_fw(rel):
+              p = Path('/lib/firmware') / rel
+              if p.exists():
+                  return p.read_bytes()
+              z = Path('/lib/firmware') / (rel + '.xz')
+              return subprocess.check_output(['xz', '-dc', str(z)])
+
+          extra['lib/firmware/ath9k_htc/htc_9271-1.4.0.fw'] = (read_fw('ath9k_htc/htc_9271-1.4.0.fw'), 0o644)
+          extra['lib/firmware/htc_9271.fw'] = (read_fw('htc_9271.fw'), 0o644)
+          extra['lib/firmware/mt7601u.bin'] = (read_fw('mediatek/mt7601u.bin'), 0o644)
+          extra['lib/firmware/rt2870.bin'] = (read_fw('rt2870.bin'), 0o644)
+
+          # Include libgcc_s.so.1 & ld-linux.so.3 from toolchain sysroot if missing in CPIO
+          sysroot = tc / 'arm-openipc-linux-gnueabi/sysroot/lib'
+          for libname in ('ld-linux.so.3', 'libgcc_s.so.1'):
+              lp = sysroot / libname
+              if lp.exists():
+                  extra[f'lib/{libname}'] = (lp.read_bytes(), 0o755)
+
+          sq_path = dist / 'rootfs.squashfs.hi3516cv500'
+          with tempfile.TemporaryDirectory() as td:
+              bra.squashfs(ref, changed, sq_path, Path(td), extra=extra)
+
+          os_tar = dist / 'oet213h-os.tar'
+          bra.os_tar(os_tar, [uimg_path, sq_path])
+          shutil.copy2(os_tar, dist / f'oet213h-os-{tag}.tar')
+          EOF
+          (cd dist && sha256sum oet213h-os.tar "oet213h-os-${{ steps.ver.outputs.tag }}.tar" uImage.hi3516cv500 rootfs.squashfs.hi3516cv500 > SHA256SUMS.txt)
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload OS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: oet213h-os-${{ steps.ver.outputs.tag }}
+          path: dist/*
+
+      - name: Publish GitHub Release (on os-v* tag)
+        if: startsWith(github.ref, 'refs/tags/os-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/oet213h-os.tar
+            dist/oet213h-os-${{ steps.ver.outputs.tag }}.tar
+            dist/SHA256SUMS.txt

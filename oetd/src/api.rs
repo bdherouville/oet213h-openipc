@@ -141,17 +141,52 @@ pub fn reply(line: &str, st: &Arc<State>) -> String {
         },
         ("ui", Some(sub), arg) => ui(sub, arg, st),
         ("ssh", Some(sub), arg) => crate::ssh::request(sub, arg, st),
+        ("wifi", Some(sub), arg) => crate::wifi::request(sub, arg, st),
         ("editor", Some(sub), arg) => crate::editor::request(sub, arg, st),
         ("mcp", Some(sub), arg) => crate::mcp::request(sub, arg, st),
         ("service", Some(sub), arg) => crate::service::request(sub, arg),
         ("app", Some(sub), arg) => crate::apps::request(sub, arg, st),
         ("update", Some(sub), arg) => crate::update::request(sub, arg, st),
+        ("system", sub, arg) => system(sub, arg, st),
         ("http", Some(m), arg) => crate::http::request(m, arg),
         ("stream", ..) => err(&crate::stream::usage()),
         ("get" | "set", Some(id), _) if !known(id) => err(&format!("unknown id {id}")),
         ("get" | "set", ..) => err("usage: get <id> | set <id> <value>"),
         ("", ..) => err("empty request"),
         (c, ..) => err(&format!("unknown request {c}")),
+    }
+}
+
+static REBOOTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Safe `system reboot`: refuses while an update is running, replies `{"ok":true}`, then tears down
+/// the app, streams and camera (MPP must be idle before reboot), syncs and reboots.
+fn system(sub: Option<&str>, arg: Option<&str>, st: &Arc<State>) -> String {
+    match (sub, arg) {
+        (Some("reboot"), None) => {
+            if crate::update::running() {
+                return err("an update is currently running");
+            }
+            if REBOOTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return err("reboot already in progress");
+            }
+            #[cfg(not(test))]
+            {
+                let st = st.clone();
+                thread::spawn(move || {
+                    thread::sleep(std::time::Duration::from_millis(150));
+                    crate::apps::pause(&st);
+                    crate::stream::shutdown();
+                    crate::backend::camera::shutdown();
+                    let _ = std::process::Command::new("sync").status();
+                    let _ = std::process::Command::new("reboot").status();
+                });
+            }
+            #[cfg(test)]
+            let _ = st;
+            "{\"ok\":true}".into()
+        }
+        _ => err("usage: system reboot"),
     }
 }
 
@@ -513,5 +548,22 @@ mod tests {
         let _ = std::io::Read::read_to_string(&mut &big, &mut rest);
         assert!(rest.contains("over 16 MiB"), "{rest}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn system_reboot_refusal_and_dispatch() {
+        let st = Arc::new(State::default());
+        assert!(reply("system", &st).contains("usage: system reboot"));
+        assert!(reply("system bogus", &st).contains("usage: system reboot"));
+        assert!(reply("system reboot now", &st).contains("usage: system reboot"));
+        {
+            let _guard = crate::update::lock_for_test();
+            let r = reply("system reboot", &st);
+            assert!(r.contains("\"ok\":false") && r.contains("update"), "{r}");
+        }
+        REBOOTING.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(reply("system reboot", &st), "{\"ok\":true}");
+        assert!(reply("system reboot", &st).contains("already in progress"));
+        REBOOTING.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 }

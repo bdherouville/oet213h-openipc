@@ -18,6 +18,7 @@ on tmpfs /run nosuid,nodev,mode=755
 mac=$(dd if=/dev/mmcblk0 bs=64k skip=8 count=1 2>/dev/null | tr '\0' '\n' |
     sed -n 's/^ethaddr=\([0-9a-fA-F:]\{17\}\)$/\1/p')
 [ -n "$mac" ] && ip link set eth0 address "$mac"
+ip link set lo up
 ip link set eth0 up && udhcpc -i eth0 -b >/dev/null 2>&1
 echo "OET_NET mac=$(cat /sys/class/net/eth0/address)"
 # Media stack for display, camera and audio, in the load order the rootfs scripts already proved.
@@ -29,8 +30,11 @@ media=ok
 # JPEG encoder (oetd `stream jpeg`), after open_venc; without it VENC_CreateChn(PT_JPEG) oopses in venc_check_mpf.
 [ "$media" = ok ] && { insmod /lib/modules/open_jpege.ko || echo "OET_MEDIA jpege failed"; }
 echo "OET_MEDIA $media"
-# FAT/vfat modules only; nothing is mounted here. oetd is the platform daemon; its OETD lines are serial evidence.
+# FAT/vfat and optional USB Wi-Fi modules (ath9k_htc, mt7601u, rt2800usb); nothing is mounted here.
 insmod /lib/modules/fat.ko; insmod /lib/modules/vfat.ko
+for m in arc4 ctr ccm crc-ccitt cfg80211 mac80211 ath ath9k_hw ath9k_common ath9k_htc mt7601u rt2x00lib rt2x00usb rt2800lib rt2800usb; do
+    [ -f "/lib/modules/$m.ko" ] && insmod "/lib/modules/$m.ko" 2>/dev/null || true
+done
 dmesg -n 1
 # oetd supervises the apps, services, httpd and MCP. Restart it only after an abort that stopped the
 # camera (exit 134, main.rs on_fatal). A clean exit (0, SIGTERM) stays stopped; 135 (camera not stopped)

@@ -33,6 +33,16 @@ const KEYS: [&str; 6] = ["app_repo", "os_repo", "token", "tag", "auto", "auto_os
 static BUSY: AtomicBool = AtomicBool::new(false);
 /// One update at a time.
 static RUNNING: Mutex<()> = Mutex::new(());
+
+/// Whether an update is currently running.
+pub fn running() -> bool {
+    RUNNING.try_lock().is_err()
+}
+
+#[cfg(test)]
+pub fn lock_for_test() -> std::sync::MutexGuard<'static, ()> {
+    RUNNING.lock().unwrap()
+}
 #[derive(Default)]
 struct Status {
     checked: Option<u64>,

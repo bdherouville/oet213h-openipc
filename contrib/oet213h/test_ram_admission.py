@@ -176,6 +176,65 @@ class Admission(unittest.TestCase):
         self.assertRegex(row('init'), r'^-rwxr-xr-x 0/0 ')
         self.assertIn('-> busybox', row('bin/sh'))
 
+    def test_preinstall_app_injects_into_squashfs_only(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t).resolve()
+            tar_a = t / 'demo.tar'
+            tar_a.write_bytes(b'tar-payload-a')
+            bad_ext = t / 'demo.txt'
+            bad_ext.write_bytes(b'nope')
+            dup_dir = t / 'sub'
+            dup_dir.mkdir()
+            tar_dup = dup_dir / 'demo.tar'
+            tar_dup.write_bytes(b'tar-payload-dup')
+
+            # Validation: must be absolute existing .tar with unique basenames.
+            with self.assertRaises(ValueError):
+                ram.preinstall_entries([Path('relative.tar')])
+            with self.assertRaises(FileNotFoundError):
+                ram.preinstall_entries([t / 'missing.tar'])
+            with self.assertRaises(ValueError):
+                ram.preinstall_entries([bad_ext])
+            with self.assertRaises(ValueError):
+                ram.preinstall_entries([tar_a, tar_dup])
+
+            extra = ram.preinstall_entries([tar_a])
+            self.assertEqual(extra, {'usr/share/oetd/preinstall/demo.tar': (b'tar-payload-a', 0o644)})
+
+            # RAM CPIO does not receive preinstall apps.
+            data = (entry('init', b'ram init', stat.S_IFREG | 0o755) +
+                entry('etc', mode=stat.S_IFDIR | 0o755) +
+                entry('etc/oet-release', b'old') +
+                entry('usr', mode=stat.S_IFDIR | 0o755) +
+                entry('usr/share', mode=stat.S_IFDIR | 0o755) +
+                entry('TRAILER!!!'))
+            ram_cpio, _, _ = ram.rewrite(data, b'new init')
+            ram_names = [r[0] for r in ram.records(ram_cpio)[0]]
+            self.assertFalse(any('preinstall' in n for n in ram_names))
+
+            # SquashFS staging + pseudo file receive the preinstall tar as 0644 root:root.
+            tmp = t / 'tmp'
+            tmp.mkdir()
+            captured = {}
+
+            def fake_mksquashfs(cmd, **kwargs):
+                staged = Path(cmd[1]) / 'usr/share/oetd/preinstall/demo.tar'
+                captured['bytes'] = staged.read_bytes()
+                captured['mode'] = stat.S_IMODE(staged.stat().st_mode)
+                captured['pseudo'] = (tmp / 'pseudo').read_text().splitlines()
+
+            with patch.object(ram.subprocess, 'run', side_effect=fake_mksquashfs):
+                ram.squashfs(ram_cpio, {'init': b'flash init'}, t / 'out.sqfs', tmp, extra=extra)
+
+            self.assertEqual(captured['bytes'], b'tar-payload-a')
+            self.assertEqual(captured['mode'], 0o644)
+            self.assertIn('usr/share/oetd m 755 0 0', captured['pseudo'])
+            self.assertIn('usr/share/oetd/preinstall m 755 0 0', captured['pseudo'])
+            self.assertIn('usr/share/oetd/preinstall/demo.tar m 644 0 0', captured['pseudo'])
+            # Existing CPIO dirs are not duplicated in pseudo.
+            self.assertEqual(captured['pseudo'].count('usr/share m 755 0 0'), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

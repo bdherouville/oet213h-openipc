@@ -23,6 +23,8 @@ use std::{
 };
 
 const ACTIVE_FILE: &str = "app.active";
+const PREINSTALL_DIR: &str = "/usr/share/oetd/preinstall";
+const PREINSTALLED_DIR: &str = ".preinstalled";
 const STAGE: &str = "/tmp/oetd-app-install";
 const MAX_FILES: usize = 512;
 const LOG_LINES: usize = 200;
@@ -38,6 +40,7 @@ static LOGS: Mutex<BTreeMap<String, VecDeque<String>>> = Mutex::new(BTreeMap::ne
 /// (seq, app, to, text) of the last messages, for web apps that poll (`app msgs`).
 static INBOX: Mutex<VecDeque<(u64, String, String, String)>> = Mutex::new(VecDeque::new());
 static SEQ: AtomicU64 = AtomicU64::new(0);
+static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn dir(name: &str) -> String {
     format!("{}/apps/{name}", data::DIR)
@@ -51,6 +54,8 @@ pub struct Conf {
     pub exec: String,
     /// oetd ids the app uses, checked against `describe` at install.
     pub needs: Vec<String>,
+    /// Optional loopback HTTP port exposed by the app for same-origin `/apps/<name>/local/` proxying.
+    pub local_port: Option<u16>,
 }
 
 /// A path inside the app: relative, no `..`, no empty or hidden component.
@@ -66,7 +71,7 @@ pub fn parse_conf(text: &str) -> Result<Conf, String> {
             continue;
         }
         let (k, v) = l.split_once('=').ok_or(format!("app.conf line {n}: expected key=value"))?;
-        if !["name", "version", "exec", "needs"].contains(&k.trim()) {
+        if !["name", "version", "exec", "needs", "local_port"].contains(&k.trim()) {
             return Err(format!("app.conf line {n}: unknown key {}", k.trim()));
         }
         kv.insert(k.trim().to_string(), v.trim().to_string());
@@ -84,7 +89,27 @@ pub fn parse_conf(text: &str) -> Result<Conf, String> {
     if let Some(id) = needs.iter().find(|id| !ids.contains(&id.as_str())) {
         return Err(format!("app.conf: needs {id}, which `describe` does not list"));
     }
-    Ok(Conf { name, version: kv.remove("version").unwrap_or_else(|| "0".into()), exec, needs })
+    let local_port = match kv.remove("local_port") {
+        Some(p) => match p.parse::<u16>() {
+            Ok(port) if port >= 1024 => Some(port),
+            _ => return Err(format!("app.conf: local_port {p}: expected 1024-65535")),
+        },
+        None => None,
+    };
+    Ok(Conf { name, version: kv.remove("version").unwrap_or_else(|| "0".into()), exec, needs, local_port })
+}
+
+/// The optional `local_port` declared in an installed app's `app.conf`.
+pub fn local_port(name: &str) -> Option<u16> {
+    local_port_in(data::DIR, name)
+}
+
+pub fn local_port_in(data_dir: &str, name: &str) -> Option<u16> {
+    if !name_ok(name) {
+        return None;
+    }
+    let text = fs::read_to_string(format!("{data_dir}/apps/{name}/app.conf")).ok()?;
+    parse_conf(&text).ok()?.local_port
 }
 
 /// Every regular file under `root`, as (relative path, executable); symlinks are refused.
@@ -128,29 +153,51 @@ pub fn check(root: &Path) -> Result<(Conf, Vec<(String, bool)>), String> {
     Ok((conf, list))
 }
 
-fn stage(path: &str) -> Result<PathBuf, String> {
-    let _ = fs::remove_dir_all(STAGE);
-    fs::create_dir_all(STAGE).map_err(|e| format!("{STAGE}: {e}"))?;
+fn stage_in(path: &str, stage_dir: &Path) -> Result<PathBuf, String> {
+    let _ = fs::remove_dir_all(stage_dir);
+    fs::create_dir_all(stage_dir).map_err(|e| format!("{}: {e}", stage_dir.display()))?;
     let src = Path::new(path);
+    let stage_str = stage_dir.to_str().ok_or("invalid stage path")?;
     let ok = if src.is_dir() {
-        Command::new("cp").args(["-a", "--", &format!("{path}/."), STAGE]).status()
+        Command::new("cp").args(["-a", "--", &format!("{path}/."), stage_str]).status()
     } else {
-        Command::new("tar").args(["-xf", path, "-C", STAGE]).status()
+        Command::new("tar").args(["-xf", path, "-C", stage_str]).status()
     };
     if !ok.is_ok_and(|s| s.success()) {
         return Err(format!("{path}: cannot unpack (a directory or a .tar)"));
     }
     // A tar usually holds one top directory.
-    let entries: Vec<PathBuf> = fs::read_dir(STAGE).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
+    let entries: Vec<PathBuf> = fs::read_dir(stage_dir).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
     match entries.as_slice() {
-        [one] if one.is_dir() && !Path::new(STAGE).join("app.conf").exists() => Ok(one.clone()),
-        _ => Ok(STAGE.into()),
+        [one] if one.is_dir() && !stage_dir.join("app.conf").exists() => Ok(one.clone()),
+        _ => Ok(stage_dir.to_path_buf()),
     }
+}
+
+fn stage(path: &str) -> Result<PathBuf, String> {
+    stage_in(path, Path::new(STAGE))
 }
 
 /// The version an install replaced: `app rollback` swaps it back (#14). Not an app: its name starts with a dot.
 fn prev(d: &str, name: &str) -> String {
     format!("{d}/apps/.prev/{name}")
+}
+
+fn write_app_in(d: &str, root: &Path, name: &str, list: &[(String, bool)]) -> Result<(), String> {
+    let (cur, old) = (format!("{d}/apps/{name}"), prev(d, name));
+    let _ = fs::remove_dir_all(&old);
+    if Path::new(&cur).exists() {
+        fs::create_dir_all(format!("{d}/apps/.prev")).and_then(|_| fs::rename(&cur, &old)).map_err(|e| format!("{cur}: {e}"))?;
+    }
+    let w = list.iter().try_for_each(|(rel, exe)| {
+        let bytes = fs::read(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
+        data::save_in(d, &format!("apps/{name}/{rel}"), &bytes, false, if *exe { 0o755 } else { 0o644 })
+    });
+    if w.is_err() && Path::new(&old).exists() {
+        let _ = fs::remove_dir_all(&cur);
+        let _ = fs::rename(&old, &cur);
+    }
+    w
 }
 
 /// Installs a checked app over the old version, which goes to `.prev`; its data stays. The app is restarted
@@ -163,22 +210,7 @@ pub fn install(path: &str, st: &Arc<State>) -> Result<(), String> {
         if was {
             stop(st, false);
         }
-        let r = data::with_rw(|d| {
-            let (cur, old) = (format!("{d}/apps/{name}"), prev(d, &name));
-            let _ = fs::remove_dir_all(&old);
-            if Path::new(&cur).exists() {
-                fs::create_dir_all(format!("{d}/apps/.prev")).and_then(|_| fs::rename(&cur, &old)).map_err(|e| format!("{cur}: {e}"))?;
-            }
-            let w = list.iter().try_for_each(|(rel, exe)| {
-                let bytes = fs::read(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
-                data::save_in(d, &format!("apps/{name}/{rel}"), &bytes, false, if *exe { 0o755 } else { 0o644 })
-            });
-            if w.is_err() && Path::new(&old).exists() {
-                let _ = fs::remove_dir_all(&cur);
-                let _ = fs::rename(&old, &cur);
-            }
-            w
-        });
+        let r = data::with_rw(|d| write_app_in(d, &root, &name, &list));
         if was {
             start(&name, st, false)?;
         }
@@ -346,8 +378,100 @@ pub fn shutdown() {
     crate::ffi::kill(-(PID.load(Ordering::SeqCst) as i32), 15);
 }
 
-/// At boot: the app that was running when the device went down.
+fn preinstall_tars(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let rd = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    let mut tars = vec![];
+    for e in rd.flatten() {
+        let p = e.path();
+        if let Some(name) = e.file_name().to_str() {
+            if name.ends_with(".tar") && p.is_file() {
+                tars.push((name.to_string(), p));
+            }
+        }
+    }
+    tars.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(tars)
+}
+
+/// Seeds any unapplied `*.tar` bundles from `preinstall_dir` into `data_dir`.
+/// Each applied archive writes `<data_dir>/.preinstalled/<filename>` so it is never re-applied;
+/// if `<data_dir>/app.active` does not exist yet, the first seeded app becomes active.
+pub fn seed_from(preinstall_dir: &Path, data_dir: &str) {
+    let tars = match preinstall_tars(preinstall_dir) {
+        Ok(t) => t,
+        Err(e) => {
+            println!("OETD preinstall {e}");
+            return;
+        }
+    };
+    for (filename, path) in tars {
+        let sentinel = format!("{PREINSTALLED_DIR}/{filename}");
+        if Path::new(data_dir).join(&sentinel).exists() {
+            continue;
+        }
+        let stage_dir = std::env::temp_dir().join(format!(
+            "oetd-preinstall-{}-{}",
+            std::process::id(),
+            STAGE_SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        let res = stage_in(&path.to_string_lossy(), &stage_dir).and_then(|root| {
+            let (conf, list) = check(&root)?;
+            write_app_in(data_dir, &root, &conf.name, &list)?;
+            Ok(conf.name)
+        });
+        let _ = fs::remove_dir_all(&stage_dir);
+        let name = match res {
+            Ok(name) => name,
+            Err(e) => {
+                println!("OETD preinstall {filename}: {e}");
+                continue;
+            }
+        };
+        if let Err(e) = data::save_in(data_dir, &sentinel, format!("{name}\n").as_bytes(), false, 0o644) {
+            println!("OETD preinstall {filename} sentinel: {e}");
+            continue;
+        }
+        if !Path::new(data_dir).join(ACTIVE_FILE).exists() {
+            if let Err(e) = data::save_in(data_dir, ACTIVE_FILE, format!("{name}\n").as_bytes(), false, 0o644) {
+                println!("OETD preinstall {filename} {ACTIVE_FILE}: {e}");
+            }
+        }
+        println!("OETD preinstall {filename}: installed {name}");
+    }
+}
+
+fn preinstall() {
+    let dir = Path::new(PREINSTALL_DIR);
+    let tars = match preinstall_tars(dir) {
+        Ok(t) if t.is_empty() => return,
+        Ok(t) => t,
+        Err(e) => {
+            println!("OETD preinstall {e}");
+            return;
+        }
+    };
+    if tars.iter().all(|(name, _)| Path::new(data::DIR).join(PREINSTALLED_DIR).join(name).exists()) {
+        return;
+    }
+    if let Some(r) = data::blocked() {
+        println!("OETD preinstall skipped: {r}");
+        return;
+    }
+    if let Err(e) = data::with_rw(|d| {
+        seed_from(dir, d);
+        Ok(())
+    }) {
+        println!("OETD preinstall {e}");
+    }
+}
+
+/// At boot: preinstall any bundled apps, then start the app that was running when the device went down.
 pub fn boot(st: &Arc<State>) {
+    preinstall();
     link_web();
     if let Some(n) = data::read(ACTIVE_FILE).map(|s| s.trim().to_string()).filter(|n| name_ok(n)) {
         if let Err(e) = start(&n, st, false) {
@@ -497,7 +621,14 @@ mod tests {
     #[test]
     fn conf_rules() {
         let c = parse_conf("# hello\nname=hello\nversion=1.2\nexec=hello.sh\nneeds=buzzer, touch\n").unwrap();
-        assert_eq!(c, Conf { name: "hello".into(), version: "1.2".into(), exec: "hello.sh".into(), needs: vec!["buzzer".into(), "touch".into()] });
+        assert_eq!(c, Conf { name: "hello".into(), version: "1.2".into(), exec: "hello.sh".into(), needs: vec!["buzzer".into(), "touch".into()], local_port: None });
+        let c2 = parse_conf("name=hello\nexec=hello.sh\nlocal_port=8000\n").unwrap();
+        assert_eq!(c2.local_port, Some(8000));
+        assert_eq!(parse_conf("name=a\nexec=x\nlocal_port=1024\n").unwrap().local_port, Some(1024));
+        assert_eq!(parse_conf("name=a\nexec=x\nlocal_port=65535\n").unwrap().local_port, Some(65535));
+        for bad in ["0", "80", "1023", "65536", "abc", "", "-1"] {
+            assert!(parse_conf(&format!("name=a\nexec=x\nlocal_port={bad}\n")).unwrap_err().contains("expected 1024-65535"), "{bad}");
+        }
         assert!(parse_conf("exec=x").unwrap_err().contains("missing name"));
         assert!(parse_conf("name=Hello\nexec=x").unwrap_err().contains("expected [a-z0-9_-]"));
         assert!(parse_conf("name=a\nexec=../x").unwrap_err().contains("inside the app"));
@@ -505,6 +636,15 @@ mod tests {
         assert!(parse_conf("name=a\nexec=x\nneeds=nope").unwrap_err().contains("needs nope"));
         assert!(parse_conf("name=a\nexec=x\ncolor=red").unwrap_err().contains("unknown key color"));
         assert!(rel_ok("www/index.html") && !rel_ok("www/../x") && !rel_ok(".hidden") && !rel_ok("a//b"));
+        // local_port_in reads installed app.conf and ignores invalid names
+        let d = std::env::temp_dir().join(format!("oetd-lp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("apps/demo")).unwrap();
+        fs::write(d.join("apps/demo/app.conf"), "name=demo\nexec=run.sh\nlocal_port=8123\n").unwrap();
+        assert_eq!(local_port_in(d.to_str().unwrap(), "demo"), Some(8123));
+        assert_eq!(local_port_in(d.to_str().unwrap(), "missing"), None);
+        assert_eq!(local_port_in(d.to_str().unwrap(), "../demo"), None);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -550,5 +690,84 @@ mod tests {
         let seq: u64 = r.split("\"seq\":").nth(1).unwrap().split(',').next().unwrap().parse().unwrap();
         assert!(request("msgs", Some(&format!("hello web {seq}")), &st).ends_with("\"msgs\":[]}"));
         assert!(request("bogus", None, &st).contains("usage: app list"));
+    }
+
+    fn make_app_tar(work: &Path, name: &str, out_tar: &Path) {
+        let src = work.join(format!("src-{name}"));
+        fs::create_dir_all(src.join("www")).unwrap();
+        fs::write(src.join("app.conf"), format!("name={name}\nversion=1.0\nexec=run.sh\n")).unwrap();
+        fs::write(src.join("run.sh"), "#!/bin/sh\necho ok\n").unwrap();
+        fs::set_permissions(src.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(src.join("www/index.html"), format!("<h1>{name}</h1>")).unwrap();
+        let status = Command::new("tar")
+            .args(["-cf", out_tar.to_str().unwrap(), "-C", work.to_str().unwrap(), &format!("src-{name}")])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn preinstall_seeds_valid_tar_and_writes_active() {
+        let base = std::env::temp_dir().join(format!("oetd-seed-valid-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (pre, data_dir) = (base.join("preinstall"), base.join("data"));
+        fs::create_dir_all(&pre).unwrap();
+        make_app_tar(&base, "alpha", &pre.join("01-alpha.tar"));
+        make_app_tar(&base, "beta", &pre.join("02-beta.tar"));
+        fs::write(pre.join("README.txt"), "ignored").unwrap();
+
+        seed_from(&pre, data_dir.to_str().unwrap());
+
+        assert_eq!(fs::read_to_string(data_dir.join(ACTIVE_FILE)).unwrap(), "alpha\n");
+        assert!(data_dir.join("apps/alpha/app.conf").is_file());
+        assert!(fs::metadata(data_dir.join("apps/alpha/run.sh")).unwrap().permissions().mode() & 0o111 != 0);
+        assert_eq!(fs::read_to_string(data_dir.join("apps/alpha/www/index.html")).unwrap(), "<h1>alpha</h1>");
+        assert!(data_dir.join("apps/beta/app.conf").is_file());
+        assert_eq!(fs::read_to_string(data_dir.join(".preinstalled/01-alpha.tar")).unwrap(), "alpha\n");
+        assert_eq!(fs::read_to_string(data_dir.join(".preinstalled/02-beta.tar")).unwrap(), "beta\n");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn preinstall_is_idempotent_and_preserves_user_active_state() {
+        let base = std::env::temp_dir().join(format!("oetd-seed-idem-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (pre, data_dir) = (base.join("preinstall"), base.join("data"));
+        fs::create_dir_all(&pre).unwrap();
+        make_app_tar(&base, "alpha", &pre.join("alpha.tar"));
+
+        seed_from(&pre, data_dir.to_str().unwrap());
+        assert_eq!(fs::read_to_string(data_dir.join(ACTIVE_FILE)).unwrap(), "alpha\n");
+
+        // User removes the app and changes app.active; second boot must not re-install or overwrite.
+        fs::remove_dir_all(data_dir.join("apps/alpha")).unwrap();
+        fs::write(data_dir.join(ACTIVE_FILE), "custom\n").unwrap();
+        seed_from(&pre, data_dir.to_str().unwrap());
+        assert!(!data_dir.join("apps/alpha").exists());
+        assert_eq!(fs::read_to_string(data_dir.join(ACTIVE_FILE)).unwrap(), "custom\n");
+
+        // User clears app.active; second boot must keep it absent.
+        fs::remove_file(data_dir.join(ACTIVE_FILE)).unwrap();
+        seed_from(&pre, data_dir.to_str().unwrap());
+        assert!(!data_dir.join(ACTIVE_FILE).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn preinstall_handles_corrupt_tar_safely() {
+        let base = std::env::temp_dir().join(format!("oetd-seed-corrupt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (pre, data_dir) = (base.join("preinstall"), base.join("data"));
+        fs::create_dir_all(&pre).unwrap();
+        fs::write(pre.join("01-corrupt.tar"), b"not a valid tar archive").unwrap();
+        make_app_tar(&base, "good", &pre.join("02-good.tar"));
+
+        seed_from(&pre, data_dir.to_str().unwrap());
+
+        assert!(!data_dir.join(".preinstalled/01-corrupt.tar").exists());
+        assert!(data_dir.join("apps/good/app.conf").is_file());
+        assert_eq!(fs::read_to_string(data_dir.join(".preinstalled/02-good.tar")).unwrap(), "good\n");
+        assert_eq!(fs::read_to_string(data_dir.join(ACTIVE_FILE)).unwrap(), "good\n");
+        let _ = fs::remove_dir_all(&base);
     }
 }

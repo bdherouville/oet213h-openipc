@@ -11,6 +11,10 @@ strip = true
 codegen-units = 1
 panic = "abort"
 
-# HTTPS for updates from GitHub releases (update.rs, #14): rustls with ring, Mozilla's roots built in.
+# HTTPS for updates from GitHub releases (update.rs, #14) and in-process HTTPS admin terminator (tls.rs):
+# rustls with ring, already in Cargo.lock via ureq (zero new crates).
 [dependencies]
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+ring = "0.17.14"
+rustls-pki-types = { version = "1.15.1", features = ["std"] }

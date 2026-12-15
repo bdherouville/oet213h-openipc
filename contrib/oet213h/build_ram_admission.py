@@ -167,9 +167,24 @@ def os_tar(out, paths):
                 t.addfile(info, f)
 
 
-def squashfs(data, files, out, tmp, mksquashfs='mksquashfs'):
+def preinstall_entries(paths):
+    """Validate --preinstall-app paths and return {squashfs_rel_path: (bytes, 0o644)}."""
+    extra = {}
+    for raw in paths or ():
+        p = files.regular(raw)
+        if not p.name.endswith('.tar'):
+            raise ValueError('Preinstall app must be a .tar file: ' + str(p))
+        dest = 'usr/share/oetd/preinstall/' + p.name
+        if dest in extra:
+            raise ValueError('Duplicate preinstall app filename: ' + p.name)
+        extra[dest] = (p.read_bytes(), 0o644)
+    return extra
+
+
+def squashfs(data, files, out, tmp, mksquashfs='mksquashfs', extra=None):
     """The cpio `data` as a squashfs at `out`, with the regular members in `files` ({name: content})
-    replaced. Owners and device nodes, which a user cannot create, go through a mksquashfs pseudo file."""
+    replaced and `extra` ({name: (content, mode)}) added as root:root regular files.
+    Owners and device nodes, which a user cannot create, go through a mksquashfs pseudo file."""
     rows, _ = records(data)
     root, pseudo, dirs, links = tmp / 'rootfs', [], [], {}
     root.mkdir()
@@ -197,6 +212,22 @@ def squashfs(data, files, out, tmp, mksquashfs='mksquashfs'):
         else:
             raise ValueError('Unsupported member type: ' + name)
         pseudo.append(f'{name} m {perm:o} {uid} {gid}')  # the owners of the cpio, not the builder's
+    for name, (content, perm) in sorted((extra or {}).items()):
+        rel = Path(name)
+        if rel.is_absolute() or '..' in rel.parts or (root / rel).exists():
+            raise ValueError('Invalid or duplicate extra squashfs member: ' + name)
+        for parent in reversed(rel.parents):
+            if str(parent) == '.':
+                continue
+            p = root / parent
+            if not p.exists():
+                p.mkdir()
+                dirs.append((p, 0o755))
+                pseudo.append(f'{parent.as_posix()} m 755 0 0')
+        path = root / rel
+        path.write_bytes(content)
+        os.chmod(path, perm)
+        pseudo.append(f'{name} m {perm:o} 0 0')
     for group in links.values():
         src = next(p for p in group if p.exists())
         for p in group:
@@ -213,7 +244,8 @@ def squashfs(data, files, out, tmp, mksquashfs='mksquashfs'):
     shutil.rmtree(root)
 
 
-def build(reference, output, execute=False, platform=None):
+def build(reference, output, execute=False, platform=None, preinstall_apps=None):
+    preinstall = preinstall_entries(preinstall_apps)
     reference = files.regular(reference)
     files.checked(reference, REFERENCE_SHA)
     output = files.canonical(output, exists=False)
@@ -242,6 +274,7 @@ def build(reference, output, execute=False, platform=None):
         'dtb_sha256': dtb_sha, 'release': release, 'preserved_entries': count,
         'changed_payloads': ['init', 'etc/oet-release', 'etc/hostname', 'usr/lib/os-release', *sorted(added)],
         'removed_payloads': list(REMOVED),
+        'preinstall_apps': sorted(preinstall),
         'device_accessed': False,
         'applications_activated': False, 'storage_automount': False,
         'source_closure_complete': False, 'boot_qualified': False,
@@ -308,7 +341,7 @@ def build(reference, output, execute=False, platform=None):
         (output / f'images/uImage.{SOC}').write_bytes(flash)
         rootfs = output / f'images/rootfs.squashfs.{SOC}'
         flash_files = {'init': OPENIPC_INIT.read_bytes(), 'usr/lib/os-release': OS_RELEASE.replace(b'@RELEASE@', release.encode())}
-        squashfs(data, flash_files, rootfs, output / 'tmp', shutil.which('mksquashfs') or '/sbin/mksquashfs')
+        squashfs(data, flash_files, rootfs, output / 'tmp', shutil.which('mksquashfs') or '/sbin/mksquashfs', extra=preinstall)
         if rootfs.stat().st_size > 304 << 20:
             raise ValueError('rootfs over the 304 MiB rootfs partition')
         os_tar(output / 'images/oet213h-os.tar', [output / f'images/uImage.{SOC}', rootfs])
@@ -333,6 +366,8 @@ if __name__ == '__main__':
     parser.add_argument('--reference-rootfs', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--platform', type=Path, help='platform build directory (default build/oet213h-platform-first)')
+    parser.add_argument('--preinstall-app', action='append', type=Path, default=[], metavar='TAR',
+        help='absolute path to an app .tar to preinstall in flash rootfs (repeatable)')
     parser.add_argument('--execute', action='store_true')
     args = parser.parse_args()
-    print(json.dumps(build(args.reference_rootfs, args.output, args.execute, args.platform), indent=2))
+    print(json.dumps(build(args.reference_rootfs, args.output, args.execute, args.platform, args.preinstall_app), indent=2))

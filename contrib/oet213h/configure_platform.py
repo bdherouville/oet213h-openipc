@@ -67,6 +67,7 @@ OETD_INPUTS = (
     'oetd/src/ssh.rs',
     'oetd/src/state.rs',
     'oetd/src/stream.rs',
+    'oetd/src/tls.rs',
     'oetd/src/ui.rs',
     'oetd/src/update.rs',
     'oetd/www/index.html',

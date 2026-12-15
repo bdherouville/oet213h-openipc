@@ -18,8 +18,10 @@ mod service;
 mod ssh;
 mod state;
 mod stream;
+mod tls;
 mod ui;
 mod update;
+mod wifi;
 
 mod spec {
     include!(concat!(env!("OUT_DIR"), "/spec.rs"));
@@ -181,6 +183,7 @@ fn main() {
     let (ui, src) = layout::load(data::DIR);
     layout::show(ui, src, true);
     ssh::boot(&st);
+    wifi::boot(&st);
     editor::boot(&st);
     mcp::boot(&st);
     backend::spawn_all(&st);

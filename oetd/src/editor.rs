@@ -1,7 +1,7 @@
-// The web editor (docs/spec/oetd-ui.md §5): BusyBox httpd on port 80 with Basic auth from
-// oet-data/oetd/httpd.conf. Its two files are part of this binary and written to /run/oetd/www,
-// in the RAM rootfs. No password = no server.
-use crate::{api::{err, esc}, data, service::Super, state::State};
+// The web editor (docs/spec/oetd-ui.md §5): BusyBox httpd on loopback 127.0.0.1:8088 behind oetd's
+// in-process rustls HTTPS terminator (:443, tls.rs), with Basic auth from oet-data/oetd/httpd.conf.
+// Its files are part of this binary and written to /run/oetd/www, in the RAM rootfs. No password = no server.
+use crate::{api::{err, esc}, data, service::Super, state::State, tls};
 use std::{
     fs,
     io::Write,
@@ -11,6 +11,7 @@ use std::{
 
 const WWW: &str = "/run/oetd/www";
 const CONF: &str = "httpd.conf";
+const RUN_CONF: &str = "/run/oetd/httpd.conf";
 const INDEX: &[u8] = include_bytes!("../www/index.html");
 const CGI: &[u8] = include_bytes!("../www/oetd.cgi");
 const UPLOAD: &[u8] = include_bytes!("../www/upload.cgi");
@@ -21,9 +22,9 @@ pub fn user_ok(u: &str) -> bool {
     (1..=32).contains(&u.len()) && u.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// LAN-only ACL, then one user for every path.
+/// Loopback-only ACL (oetd's rustls front-end enforces the RFC1918 LAN ACL), then one user for every path.
 pub fn conf_text(user: &str, hash: &str) -> String {
-    format!("A:10.0.0.0/8\nA:172.16.0.0/12\nA:192.168.0.0/16\nD:*\n/:{user}:{hash}\n")
+    format!("A:127.0.0.1\nD:*\n/:{user}:{hash}\n")
 }
 
 fn conf() -> Option<String> {
@@ -60,14 +61,29 @@ fn files() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Starts the supervisor once; it runs `httpd -f` and restarts it 1 s after any exit.
+/// Writes `/run/oetd/httpd.conf` with loopback-only ACL and the `/:user:hash` line from `httpd.conf`
+/// (so boards upgrading from pre-HTTPS `httpd.conf` without `A:127.0.0.1` keep working seamlessly).
+fn write_runtime_conf() -> Result<(), String> {
+    let raw = conf().ok_or("no httpd.conf")?;
+    let auth = raw.lines().find(|l| l.starts_with("/:")).ok_or("httpd.conf: missing auth line")?;
+    let text = format!("A:127.0.0.1\nD:*\n{auth}\n");
+    fs::create_dir_all("/run/oetd").map_err(|e| format!("/run/oetd: {e}"))?;
+    fs::write(RUN_CONF, text.as_bytes()).map_err(|e| format!("{RUN_CONF}: {e}"))?;
+    fs::set_permissions(RUN_CONF, fs::Permissions::from_mode(0o600)).map_err(|e| format!("{RUN_CONF}: {e}"))?;
+    Ok(())
+}
+
+/// Starts BusyBox `httpd` on 127.0.0.1:8088 and the in-process rustls HTTPS front-end on :443.
 fn start() -> Result<(), String> {
     files().map_err(|e| format!("{WWW}: {e}"))?;
+    write_runtime_conf()?;
     HTTPD.start(|| {
-        let conf = format!("{}/{CONF}", data::DIR);
-        Command::new("httpd").args(["-f", "-p", "80", "-r", "oetd", "-h", WWW, "-c", &conf]).stdin(Stdio::null()).spawn()
+        Command::new("httpd")
+            .args(["-f", "-p", tls::HTTPD_ADDR, "-r", "oetd", "-h", WWW, "-c", RUN_CONF])
+            .stdin(Stdio::null())
+            .spawn()
     });
-    Ok(())
+    tls::start()
 }
 
 fn json() -> String {
@@ -86,10 +102,11 @@ pub fn boot(st: &State) {
     st.set("editor", &json());
 }
 
-/// `editor get | password <user> <password> | off`. Socket only: the CGI refuses `editor`.
+/// `editor get | password <user> <password> | off | tls ...`. Socket only: the CGI refuses `editor`.
 pub fn request(sub: &str, arg: Option<&str>, st: &State) -> String {
     let r = match (sub, arg) {
         ("get", None) => return format!("{{\"ok\":true,\"value\":{}}}", json()),
+        ("tls", arg) => return tls::request(arg),
         ("password", Some(a)) => match a.split_once(' ') {
             Some((u, _)) if !user_ok(u) => Err(format!("user {u}: expected [a-z0-9_]{{1,32}}")),
             Some((_, pw)) if pw.len() < 8 => Err("password: at least 8 characters".into()),
@@ -98,8 +115,11 @@ pub fn request(sub: &str, arg: Option<&str>, st: &State) -> String {
             }),
             None => Err("usage: editor password <user> <password>".into()),
         },
-        ("off", None) => data::remove(CONF).map(|_| HTTPD.stop()),
-        _ => Err("usage: editor get | password <user> <password> | off".into()),
+        ("off", None) => data::remove(CONF).map(|_| {
+            HTTPD.stop();
+            tls::stop();
+        }),
+        _ => Err("usage: editor get | password <user> <password> | off | tls get|set|reset|mode".into()),
     };
     match r {
         Ok(()) => {
@@ -117,7 +137,7 @@ mod tests {
     #[test]
     fn conf_and_user() {
         let c = conf_text("admin", "$1$ab$xyz");
-        assert!(c.ends_with("D:*\n/:admin:$1$ab$xyz\n") && c.starts_with("A:10.0.0.0/8\n"));
+        assert!(c.ends_with("D:*\n/:admin:$1$ab$xyz\n") && c.starts_with("A:127.0.0.1\n"));
         assert_eq!(user_of(&c), Some("admin"));
         assert!(user_ok("admin_2") && !user_ok("Admin") && !user_ok("a:b") && !user_ok(""));
     }
@@ -129,13 +149,15 @@ mod tests {
         assert!(request("password", Some("admin short"), &st).contains("at least 8"));
         assert!(request("password", Some("admin"), &st).contains("usage"));
         assert!(request("bogus", None, &st).contains("usage: editor"));
+        assert!(request("tls", Some("get"), &st).contains("\"ok\":true"));
+        assert!(request("tls", Some("bogus"), &st).contains("usage: editor tls"));
     }
 
     #[test]
     fn cgi_allow_list() {
         let cgi = std::str::from_utf8(CGI).unwrap();
-        let allow: Vec<&str> = cgi.lines().filter(|l| l.ends_with(") printf '%s\\n' \"$req\" | /bin/nc -U /run/oetd.sock ;;")).collect();
+        let allow: Vec<&str> = cgi.lines().filter(|l| l.ends_with(") printf '%s\\n' \"$req\" | /usr/sbin/oetd ctl ;;")).collect();
         assert_eq!(allow.len(), 1, "one allow-list line");
-        assert!(allow[0].starts_with("describe|get|set|ui|ssh|app|update)"), "editor must stay socket-only: {}", allow[0]);
+        assert!(allow[0].starts_with("describe|get|set|ui|ssh|wifi|app|update|system)"), "editor must stay socket-only: {}", allow[0]);
     }
 }
