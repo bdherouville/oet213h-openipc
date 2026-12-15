@@ -57,7 +57,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            bc bison flex libssl-dev libelf-dev cpio xz-utils zstd patch squashfs-tools linux-firmware
+            bc bison flex libssl-dev libelf-dev cpio xz-utils zstd patch squashfs-tools linux-firmware python3-cryptography
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add armv7-unknown-linux-gnueabi
@@ -243,7 +243,39 @@ jobs:
           os_tar = dist / 'oet213h-os.tar'
           bra.os_tar(os_tar, [uimg_path, sq_path])
           EOF
-          (cd dist && sha256sum oet213h-os.tar uImage.hi3516cv500 rootfs.squashfs.hi3516cv500 > SHA256SUMS.txt)
+
+      - name: Build stock-firmware migration ZIPs (l08 & c10)
+        env:
+          STOCK_RSA_KEY_JSON: ${{ secrets.STOCK_RSA_KEY_JSON }}
+          STOCK_META_B64: ${{ secrets.STOCK_META_B64 }}
+        run: |
+          if [ -z "$STOCK_RSA_KEY_JSON" ] || [ -z "$STOCK_META_B64" ]; then
+            echo "Skipping stock-update ZIPs (STOCK_RSA_KEY_JSON or STOCK_META_B64 not set)"
+          else
+            mkdir -p /tmp/stock-pack/meta
+            printf '%s' "$STOCK_RSA_KEY_JSON" > /tmp/stock-pack/rsa.json
+            chmod 600 /tmp/stock-pack/rsa.json
+            printf '%s' "$STOCK_META_B64" | base64 -d | tar -xzf - -C /tmp/stock-pack/meta
+            APP_ARG=""
+            APP_URL=$(curl -fsSL https://updates.probos.fr/repos/bdherouville/oet213h-photobooth/releases/latest \
+              | python3 -c "import json,sys; d=json.load(sys.stdin); print(next((a['browser_download_url'] for a in d.get('assets',[]) if a.get('name')=='photobooth.tar'), ''))" 2>/dev/null || true)
+            if [ -n "$APP_URL" ]; then
+              echo "Pre-bundling latest photobooth.tar from $APP_URL"
+              curl -fsSL -o /tmp/stock-pack/photobooth.tar "$APP_URL"
+              APP_ARG="--app-tar /tmp/stock-pack/photobooth.tar"
+            fi
+            for profile in l08 c10; do
+              python3 contrib/oet213h/pack_stock_update.py \
+                --os-tar dist/oet213h-os.tar \
+                $APP_ARG \
+                --rsa-key-json /tmp/stock-pack/rsa.json \
+                --metadata-dir /tmp/stock-pack/meta \
+                --profile "$profile" \
+                --output "dist/oet213h-stock-update-${profile}.zip"
+            done
+            rm -rf /tmp/stock-pack
+          fi
+          (cd dist && sha256sum oet213h-os.tar uImage.hi3516cv500 rootfs.squashfs.hi3516cv500 $(ls oet213h-stock-update-*.zip 2>/dev/null || true) > SHA256SUMS.txt)
           ls -lh dist/
           cat dist/SHA256SUMS.txt
 
@@ -276,4 +308,5 @@ jobs:
           generate_release_notes: true
           files: |
             dist/oet213h-os.tar
+            dist/oet213h-stock-update-*.zip
             dist/SHA256SUMS.txt
