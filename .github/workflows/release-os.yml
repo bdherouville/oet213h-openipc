@@ -67,15 +67,16 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/oet-cache
-          key: oet-os-sources-v1
+          key: oet-os-sources-v2
 
       - name: Fetch OpenIPC toolchain, Linux 4.9.37, OpenHisilicon & wpa_supplicant
         if: steps.cache-src.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/oet-cache/tc
           curl -fsSL -o /tmp/tc.tgz \
-            https://github.com/OpenIPC/toolchains/releases/latest/download/toolchain.hisilicon-hi3516cv500.tgz
+            https://github.com/OpenIPC/firmware/releases/download/toolchain/toolchain.hisilicon-hi3516cv500.tgz
           tar -xzf /tmp/tc.tgz -C ~/oet-cache/tc --strip-components=1
+          ~/oet-cache/tc/relocate-sdk.sh
           rm -f /tmp/tc.tgz
           curl -fsSL -o ~/oet-cache/linux.tar.gz \
             https://github.com/OpenIPC/linux/archive/ed1fe330a28e3a59d6c15627766a68fab5c62c88.tar.gz
@@ -171,10 +172,10 @@ jobs:
           ref = Path('build/oet213h-reference-rootfs.cpio').read_bytes()
           changed = {
               'init': Path('general/overlay/init').read_bytes(),
-              'etc/hostname': bra.HOSTNAME,
-              'etc/os-release': bra.OS_RELEASE.replace(b'@RELEASE@', tag.encode()),
           }
           extra = {
+              'etc/hostname': (bra.HOSTNAME, 0o644),
+              'etc/os-release': (bra.OS_RELEASE.replace(b'@RELEASE@', tag.encode()), 0o644),
               'usr/sbin/oet-start': (Path('contrib/oet213h/oet-start.sh').read_bytes(), 0o755),
               'etc/inittab': (Path('contrib/oet213h/flash-inittab').read_bytes(), 0o644),
               'usr/sbin/sysupgrade': (Path('general/overlay/usr/sbin/sysupgrade').read_bytes(), 0o755),
