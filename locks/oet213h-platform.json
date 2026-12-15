@@ -53,7 +53,7 @@
     "br-ext-oet213h/package/oetd/Config.in": "5f5d9fc6988aa0b79823783c2b940d40065d091dde88e3335e4131c8233a4b66",
     "br-ext-oet213h/package/oetd/oetd.mk": "1d3dad782cd103c1fbab45535dd417574996bac9db57459a4f85d9a5922842de",
     "contrib/oet213h/flash-inittab": "d4f0a5219e35982b6cb6f36fb2311c8e0dbbb833c5b2409212e8ae5606adbf50",
-    "contrib/oet213h/oet-start.sh": "d4a13787f9885e55a3a3db71851a6b2a5ab160147135a039820efa662972b33b",
+    "contrib/oet213h/oet-start.sh": "14083e126c776b1b34e25d655f3dd466ffcb2d20aaf587a907f2fc6316429811",
     "contrib/oet213h/ram-admission-init.sh": "744400851f1007742815ddcdc4568cf50c9eecc49a25feeb49908aa92885c2d9",
     "docs/spec/INDEX.md": "36a7225b46047eb7dfd150f66dab728e16332f29ed9c44517ee256204db52118",
     "docs/spec/oetd-apps.md": "ae4cdec27d7774afc82a0543ca2f1623438bf5c5b5f5cd03984d994274f3fbaf",

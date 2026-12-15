@@ -178,6 +178,8 @@ jobs:
               'run/.keep': (b'', 0o644),
               'overlay/.keep': (b'', 0o644),
               'rom/.keep': (b'', 0o644),
+              'etc/resolv.conf': (b'', 0o644),
+              'usr/share/udhcpc/default.script': (b'#!/bin/sh\ncase "$1" in\n  deconfig) ip addr flush dev "$interface" ;;\n  bound|renew)\n    ip addr flush dev "$interface"\n    ip addr add "$ip/$mask" dev "$interface"\n    [ -n "$router" ] && ip route replace default via ${router%% *} dev "$interface"\n    if [ -n "$dns" ]; then\n      : > /tmp/resolv.conf\n      for d in $dns; do echo "nameserver $d" >> /tmp/resolv.conf; done\n    fi\n    ;;\nesac\n', 0o755),
               'etc/hostname': (bra.HOSTNAME, 0o644),
               'etc/os-release': (bra.OS_RELEASE.replace(b'@RELEASE@', tag.encode()), 0o644),
               'usr/sbin/oet-start': (Path('contrib/oet213h/oet-start.sh').read_bytes(), 0o755),

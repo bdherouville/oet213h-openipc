@@ -13,6 +13,8 @@ mkdir -p /dev/pts
 on devpts /dev/pts nosuid,noexec,mode=620
 # Runtime state stays in RAM; on the eMMC rootfs / is an overlay whose upper layer persists.
 on tmpfs /run nosuid,nodev,mode=755
+# Writable DNS config even on read-only SquashFS (used by udhcpc for eth0 & wlan0).
+touch /tmp/resolv.conf && [ -f /etc/resolv.conf ] && mount --bind /tmp/resolv.conf /etc/resolv.conf 2>/dev/null || true
 # hisi-femac never sees U-Boot's ethaddr (appended DTB, built-in cmdline) and picks a random MAC,
 # which defeats a DHCP reservation. Reuse the factory one from the U-Boot env at 512 KiB, read only.
 mac=$(dd if=/dev/mmcblk0 bs=64k skip=8 count=1 2>/dev/null | tr '\0' '\n' |
