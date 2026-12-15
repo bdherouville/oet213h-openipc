@@ -107,7 +107,7 @@ jobs:
           cd /tmp/os-build/linux
           patch -p1 < "${GITHUB_WORKSPACE}/br-ext-oet213h/imported/board/uniview/oet213h/reproducible/kernel.patch"
           cp "${GITHUB_WORKSPACE}/br-ext-oet213h/imported/board/uniview/oet213h/reproducible/kernel.config" .config
-          scripts/config --enable LEDS_CLASS
+          scripts/config --enable LEDS_CLASS --set-str INITRAMFS_SOURCE ""
           CROSS=~/oet-cache/tc/bin/arm-openipc-linux-gnueabi-
           make ARCH=arm CROSS_COMPILE="$CROSS" olddefconfig
           make -j"$(nproc)" ARCH=arm CROSS_COMPILE="$CROSS" zImage dtbs modules
