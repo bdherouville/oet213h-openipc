@@ -57,7 +57,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            bc bison flex libssl-dev libelf-dev cpio xz-utils squashfs-tools linux-firmware
+            bc bison flex libssl-dev libelf-dev cpio xz-utils zstd patch squashfs-tools linux-firmware
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add armv7-unknown-linux-gnueabi
@@ -97,7 +97,7 @@ jobs:
           else
             curl -fsSL -o build/oet213h-reference-rootfs.cpio "$REF_ROOTFS_URL"
           fi
-          echo "1e224a7e80a1b8b5cdfd88b13f1a314a067fbcf1f408bad719fd29565f731d8a  build/oet213h-reference-rootfs.cpio" | sha256sum -c -
+          echo "d4783a50927a4b94bccf920a47d288a6f86327d81aa27a72ef91dd111e3eb675  build/oet213h-reference-rootfs.cpio" | sha256sum -c -
 
       - name: Build Linux 4.9.37 kernel + Wi-Fi trio (ath9k_htc, mt7601u, rt2800usb)
         run: |
@@ -107,6 +107,7 @@ jobs:
           cd /tmp/os-build/linux
           patch -p1 < "${GITHUB_WORKSPACE}/br-ext-oet213h/imported/board/uniview/oet213h/reproducible/kernel.patch"
           cp "${GITHUB_WORKSPACE}/br-ext-oet213h/imported/board/uniview/oet213h/reproducible/kernel.config" .config
+          scripts/config --enable LEDS_CLASS
           CROSS=~/oet-cache/tc/bin/arm-openipc-linux-gnueabi-
           make ARCH=arm CROSS_COMPILE="$CROSS" olddefconfig
           make -j"$(nproc)" ARCH=arm CROSS_COMPILE="$CROSS" zImage dtbs modules
@@ -197,16 +198,23 @@ jobs:
               p = linux / m
               extra[f'lib/modules/{p.name}'] = (p.read_bytes(), 0o644)
 
-          def read_fw(rel):
-              p = Path('/lib/firmware') / rel
-              if p.exists():
-                  return p.read_bytes()
-              z = Path('/lib/firmware') / (rel + '.xz')
-              return subprocess.check_output(['xz', '-dc', str(z)])
+          def read_fw(*candidates):
+              for rel in candidates:
+                  p = Path('/lib/firmware') / rel
+                  if p.exists():
+                      return p.read_bytes()
+                  z = Path('/lib/firmware') / (rel + '.zst')
+                  if z.exists():
+                      return subprocess.check_output(['zstd', '-dc', str(z)])
+                  x = Path('/lib/firmware') / (rel + '.xz')
+                  if x.exists():
+                      return subprocess.check_output(['xz', '-dc', str(x)])
+              raise FileNotFoundError(f'Missing firmware: {candidates}')
 
-          extra['lib/firmware/ath9k_htc/htc_9271-1.4.0.fw'] = (read_fw('ath9k_htc/htc_9271-1.4.0.fw'), 0o644)
-          extra['lib/firmware/htc_9271.fw'] = (read_fw('htc_9271.fw'), 0o644)
-          extra['lib/firmware/mt7601u.bin'] = (read_fw('mediatek/mt7601u.bin'), 0o644)
+          fw_9271 = read_fw('ath9k_htc/htc_9271-1.4.0.fw', 'htc_9271.fw')
+          extra['lib/firmware/ath9k_htc/htc_9271-1.4.0.fw'] = (fw_9271, 0o644)
+          extra['lib/firmware/htc_9271.fw'] = (fw_9271, 0o644)
+          extra['lib/firmware/mt7601u.bin'] = (read_fw('mediatek/mt7601u.bin', 'mt7601u.bin'), 0o644)
           extra['lib/firmware/rt2870.bin'] = (read_fw('rt2870.bin'), 0o644)
 
           # Include libgcc_s.so.1 & ld-linux.so.3 from toolchain sysroot if missing in CPIO
