@@ -539,10 +539,16 @@ struct ConnGuard;
 
 impl ConnGuard {
     fn acquire() -> Option<Self> {
-        ACTIVE_CONNS
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| if n < MAX_CONNS { Some(n + 1) } else { None })
-            .ok()
-            .map(|_| ConnGuard)
+        let mut cur = ACTIVE_CONNS.load(Ordering::SeqCst);
+        loop {
+            if cur >= MAX_CONNS {
+                return None;
+            }
+            match ACTIVE_CONNS.compare_exchange_weak(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return Some(ConnGuard),
+                Err(next) => cur = next,
+            }
+        }
     }
 }
 
