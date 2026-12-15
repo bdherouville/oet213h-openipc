@@ -111,6 +111,10 @@ jobs:
           CROSS=~/oet-cache/tc/bin/arm-openipc-linux-gnueabi-
           make ARCH=arm CROSS_COMPILE="$CROSS" olddefconfig
           make -j"$(nproc)" ARCH=arm CROSS_COMPILE="$CROSS" zImage dtbs modules
+          # Build open_jpege.ko (not present in the reference CPIO, required by VENC JPEG capture)
+          echo 'obj-m := open_jpege.o' >> /tmp/os-build/openhisilicon/kernel/Kbuild
+          make -C /tmp/os-build/linux M=/tmp/os-build/openhisilicon/kernel \
+            ARCH=arm CROSS_COMPILE="$CROSS" CHIPARCH=hi3516cv500 modules
 
       - name: Cross-compile static wpa_supplicant & wpa_cli
         run: |
@@ -202,6 +206,9 @@ jobs:
           for m in mods:
               p = linux / m
               extra[f'lib/modules/{p.name}'] = (p.read_bytes(), 0o644)
+          extra['lib/modules/open_jpege.ko'] = (
+              Path('/tmp/os-build/openhisilicon/kernel/open_jpege.ko').read_bytes(), 0o644
+          )
 
           def read_fw(*candidates):
               for rel in candidates:
