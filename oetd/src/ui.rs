@@ -293,7 +293,7 @@ pub fn render(fb: &mut [u16], l: &Layout, live: &Live) {
 /// button whose tap flash started or ended. None when that is nothing.
 pub fn dirty(l: &Layout, old: &View, new: &View, flash: [Option<usize>; 2]) -> Option<std::ops::Range<usize>> {
     let changed = old.1.iter().filter(|e| !new.1.contains(e)).chain(new.1.iter().filter(|e| !old.1.contains(e))).map(|e| e.0);
-    let ys = changed.chain(flash.into_iter().flatten()).map(|i| (l.widgets[i].y, l.widgets[i].y + l.widgets[i].h));
+    let ys = changed.chain(flash.into_iter().flatten()).filter_map(|i| l.widgets.get(i).map(|w| (w.y, w.y + w.h)));
     ys.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map(|(a, b)| a..b.min(H))
 }
 
