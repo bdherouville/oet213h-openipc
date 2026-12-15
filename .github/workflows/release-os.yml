@@ -230,9 +230,8 @@ jobs:
 
           os_tar = dist / 'oet213h-os.tar'
           bra.os_tar(os_tar, [uimg_path, sq_path])
-          shutil.copy2(os_tar, dist / f'oet213h-os-{tag}.tar')
           EOF
-          (cd dist && sha256sum oet213h-os.tar "oet213h-os-${{ steps.ver.outputs.tag }}.tar" uImage.hi3516cv500 rootfs.squashfs.hi3516cv500 > SHA256SUMS.txt)
+          (cd dist && sha256sum oet213h-os.tar uImage.hi3516cv500 rootfs.squashfs.hi3516cv500 > SHA256SUMS.txt)
           ls -lh dist/
           cat dist/SHA256SUMS.txt
 
@@ -249,5 +248,4 @@ jobs:
           generate_release_notes: true
           files: |
             dist/oet213h-os.tar
-            dist/oet213h-os-${{ steps.ver.outputs.tag }}.tar
             dist/SHA256SUMS.txt
