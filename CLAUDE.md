@@ -216,6 +216,16 @@ the main context.
 - `oet-bringup`: the per-peripheral checklist and inventory techniques.
 - `oet-spec`: the spec template, and the rule that every fact names its source.
 
+## Engineering, Architecture & Mandatory Test Policy
+
+- **Tests ship with every change**: every new feature, UI change, sensor/peripheral, API command, or bugfix MUST ship with unit tests AND touchscreen/scenario tests in the same commit/PR.
+- **100% Sensor/Peripheral Contract Gate (L2 `oetd`)**: every enabled peripheral in `docs/spec/INDEX.md` plus `wifi`, `update`, and `system` MUST have unit + contract dispatch tests, and every UI change MUST pass layout-switch and active-flash regression tests.
+- **Quality & Safety Gates**:
+  - `cargo clippy --locked --manifest-path oetd/Cargo.toml --all-targets -- -D warnings` and `cargo test --locked --manifest-path oetd/Cargo.toml` (plus `make test` / `make test-all` from the workspace root) MUST pass.
+  - Zero secrets, tokens, or credentials in Git.
+  - Strict L1/L2/L3 layer separation (never put app-specific logic in `oet213h-openipc/`).
+  - Never write flash or push to GitHub / publish releases without explicit user authorization.
+
 ## Commit style
 
 `area: lowercase imperative summary`, for example `oetd: show rfid tag id` or

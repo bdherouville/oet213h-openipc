@@ -796,4 +796,203 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn layout_switch_with_active_flash_never_panics() {
+        // Large layout (~120 widgets): 120 buttons laid out in a 10x12 grid, so idx = 100 is a valid button.
+        let mut large_src = String::from("oetd-ui 1\nscreen bg=#10141c\nvideo none\npage main\n");
+        for i in 0..120usize {
+            let col = i % 10;
+            let row = i / 10;
+            large_src += &format!(
+                "button x={} y={} w=56 h=76 text=\"B{i}\" tap=\"event b{i}\"\n",
+                col * 60 + 2,
+                row * 80 + 2
+            );
+        }
+        let large = parse(&large_src, &[], &|_| None).unwrap();
+        assert_eq!(large.widgets.len(), 120);
+
+        // Small layout (~15 widgets): 15 buttons.
+        let mut small_src = String::from("oetd-ui 1\nscreen bg=#080a0e\nvideo none\npage main\n");
+        for i in 0..15usize {
+            small_src += &format!(
+                "button x=20 y={} w=560 h=56 text=\"S{i}\" tap=\"event s{i}\"\n",
+                i * 64 + 8
+            );
+        }
+        let small = parse(&small_src, &[], &|_| None).unwrap();
+        assert_eq!(small.widgets.len(), 15);
+
+        // Simulate tapping widget idx = 100 on the large layout (col=0, row=10 -> x=2..58, y=802..878).
+        let large_ctx = large.first();
+        assert_eq!(large.hit_in(20, 820, &large_ctx), Some((100, "event b100")));
+
+        // Switch to the small layout while flash = [Some(100), None] is still active.
+        let small_ctx = small.first();
+        let old_large_view = view(&large, &large_ctx);
+        let small_view = view(&small, &small_ctx);
+        let mut fb = vec![0u16; W * H];
+
+        // 1) Pure flash expiry on the small layout with out-of-bounds flash index must not panic.
+        assert_eq!(dirty(&small, &small_view, &small_view, [Some(100), None]), None);
+        assert_eq!(dirty(&small, &small_view, &small_view, [None, Some(100)]), None);
+
+        // 2) View diff + out-of-bounds flash during layout switch must compute valid rows and render cleanly.
+        let rows = dirty(&small, &old_large_view, &small_view, [Some(100), None]).unwrap();
+        assert!(rows.start < rows.end && rows.end <= H, "rows out of bounds: {rows:?}");
+        render_rows(
+            &mut fb,
+            &small,
+            &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: Some(100), ctx: &small_ctx },
+            rows,
+        );
+        // Full render_rows with stale flash = Some(100) must match a clean render with flash = None.
+        let mut clean = vec![0u16; W * H];
+        render(&mut fb, &small, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: Some(100), ctx: &small_ctx });
+        render(&mut clean, &small, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: &small_ctx });
+        assert!(fb == clean, "out-of-bounds flash must not alter any widget in the small layout");
+    }
+
+    #[test]
+    fn touch_coordinate_simulation_across_pages_and_states() {
+        let _screen = crate::layout::TEST_SCREEN.lock().unwrap();
+        let src = "\
+oetd-ui 1
+screen bg=#0c1018
+video none
+page home
+button x=20 y=40 w=240 h=80 text=\"Hidden\" tap=\"event hidden_hit\" show=sim_show
+button x=300 y=40 w=240 h=80 text=\"Gated\" tap=\"event gated_hit\" enabled=sim_en
+button x=20 y=160 w=240 h=80 text=\"Toggle\" tap=\"event toggle_hit\" bg=#202430 border=#404860 checked_bg=#e8b54b checked=sim_chk
+button x=300 y=160 w=240 h=80 text=\"Covered\" tap=\"event covered_hit\"
+rect x=310 y=170 w=100 h=60 border=#ffffff radius=8
+label x=420 y=180 w=100 h=40 text=\"Badge\"
+button x=20 y=300 w=520 h=80 text=\"Go Draw\" tap=\"page draw\"
+page draw
+ink name=sim_ink x=12 y=120 w=576 h=780 color=#ffffff width=8
+rect x=0 y=0 w=600 h=100 color=#000000a0
+button x=20 y=16 w=200 h=68 text=\"Back\" tap=\"page home\"
+label x=240 y=30 w=340 h=40 text=\"{sim_status}\"
+";
+        let l = parse(src, &[], &|_| None).unwrap();
+        crate::layout::install(l);
+        crate::layout::ink("sim_ink", true, |i| i.strokes.clear());
+        for k in ["sim_show", "sim_en", "sim_chk", "sim_status"] {
+            crate::layout::set_var(k, "").unwrap();
+        }
+        let st = std::sync::Arc::new(crate::state::State::default());
+        let rx = st.subscribe();
+
+        let tap_at = |x: i32, y: i32| {
+            let p = crate::backend::on_press(x, y, &st);
+            crate::backend::on_release(x, y, p, &st);
+        };
+
+        // 1) Visible vs hidden (`show=sim_show`): hidden button must NOT hit or fire.
+        tap_at(100, 80);
+        assert!(rx.try_recv().is_err(), "hidden button must not fire");
+        crate::layout::set_var("sim_show", "1").unwrap();
+        tap_at(100, 80);
+        let (id, v) = rx.try_recv().unwrap();
+        assert_eq!(id, "event");
+        assert!(v.contains("\"name\":\"hidden_hit\""), "{v}");
+
+        // 2) Enabled vs disabled (`enabled=sim_en`): disabled button must NOT fire.
+        tap_at(400, 80);
+        assert!(rx.try_recv().is_err(), "disabled button must not fire");
+        crate::layout::set_var("sim_en", "1").unwrap();
+        tap_at(400, 80);
+        let (id, v) = rx.try_recv().unwrap();
+        assert_eq!(id, "event");
+        assert!(v.contains("\"name\":\"gated_hit\""), "{v}");
+
+        // 3) Checked toggle states (`checked=sim_chk`): renders unchecked vs checked_bg and stays tappable.
+        let (_, cur) = crate::layout::current();
+        let draw_now = || {
+            let mut fb = vec![0u16; W * H];
+            let ctx = crate::layout::ctx(&cur);
+            render(&mut fb, &cur, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: &ctx });
+            fb
+        };
+        let unchecked_px = draw_now()[170 * W + 30];
+        assert_eq!(unchecked_px, rgb555(0x20, 0x24, 0x30));
+        tap_at(100, 200);
+        assert!(rx.try_recv().unwrap().1.contains("\"name\":\"toggle_hit\""));
+
+        crate::layout::set_var("sim_chk", "1").unwrap();
+        let checked_px = draw_now()[170 * W + 30];
+        assert_eq!(checked_px, rgb555(0xe8, 0xb5, 0x4b), "checked button uses checked_bg");
+        tap_at(100, 200);
+        assert!(rx.try_recv().unwrap().1.contains("\"name\":\"toggle_hit\""));
+
+        // 4) Decorative rect & label overlays on top of button must NOT block taps.
+        tap_at(350, 200); // directly over the decorative rect
+        assert!(rx.try_recv().unwrap().1.contains("\"name\":\"covered_hit\""));
+        tap_at(460, 200); // directly over the decorative label
+        assert!(rx.try_recv().unwrap().1.contains("\"name\":\"covered_hit\""));
+
+        // 5) Tap page navigation button to switch to `draw` page, draw multiple ink strokes,
+        //    and verify ink_delta + dirty-row delta repaint matches a full render.
+        tap_at(200, 340);
+        assert_eq!(crate::layout::page(), "draw");
+        assert_eq!(rx.try_recv().unwrap(), ("page".into(), "{\"name\":\"draw\"}".into()));
+
+        let (_, cur) = crate::layout::current();
+        let c_draw = crate::layout::ctx(&cur);
+        let mut fb = vec![0u16; W * H];
+        let mut seen = ink_seen(&cur, &c_draw);
+        render(&mut fb, &cur, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: &c_draw });
+
+        // First stroke on ink canvas (x=12..588, y=120..900)
+        let s1 = crate::backend::ink_begin(100, 300, &st).expect("ink_begin on canvas");
+        crate::backend::ink_move(&s1, 180, 360);
+        crate::backend::ink_move(&s1, 260, 420);
+        crate::backend::ink_end(s1, &st);
+        let (id, v) = rx.try_recv().unwrap();
+        assert_eq!(id, "ink");
+        assert!(v.contains("\"name\":\"sim_ink\",\"strokes\":1"), "{v}");
+        seen = ink_delta(&mut fb, &cur, &c_draw, &seen).expect("stroke 1 delta");
+
+        // Second stroke with a different color/width
+        crate::layout::ink("sim_ink", true, |i| {
+            i.color = Some(rgb555(255, 80, 80));
+            i.width = Some(6);
+        });
+        let s2 = crate::backend::ink_begin(300, 500, &st).expect("second stroke");
+        crate::backend::ink_move(&s2, 360, 560);
+        crate::backend::ink_end(s2, &st);
+        let (id, v) = rx.try_recv().unwrap();
+        assert_eq!(id, "ink");
+        assert!(v.contains("\"name\":\"sim_ink\",\"strokes\":2"), "{v}");
+        let seen2 = ink_delta(&mut fb, &cur, &c_draw, &seen).expect("stroke 2 delta");
+        assert_eq!(seen2["sim_ink"], [3, 2]);
+
+        // Also update the label variable on `draw` page and apply dirty-row repaint.
+        let old_v = view(&cur, &c_draw);
+        crate::layout::set_var("sim_status", "2 strokes").unwrap();
+        let c_draw2 = crate::layout::ctx(&cur);
+        let new_v = view(&cur, &c_draw2);
+        let rows = dirty(&cur, &old_v, &new_v, [None, None]).expect("label update marks rows dirty");
+        let mut scratch = fb.clone();
+        render_rows(&mut scratch, &cur, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: &c_draw2 }, rows.clone());
+        fb[rows.start * W..rows.end * W].copy_from_slice(&scratch[rows.start * W..rows.end * W]);
+
+        // Compare incremental (ink_delta + dirty render_rows) framebuffer with full render.
+        let mut full = vec![0u16; W * H];
+        render(&mut full, &cur, &Live { tile: &|_| (String::new(), false), get: &|_| None, flash: None, ctx: &c_draw2 });
+        assert!(fb == full, "multi-stroke ink_delta + dirty-row repaint must match full render");
+
+        // Tap Back button on draw page -> returns to home page.
+        tap_at(100, 50);
+        assert_eq!(crate::layout::page(), "home");
+        assert_eq!(rx.try_recv().unwrap(), ("page".into(), "{\"name\":\"home\"}".into()));
+
+        // Clean up global state.
+        crate::layout::ink("sim_ink", true, |i| i.strokes.clear());
+        for k in ["sim_show", "sim_en", "sim_chk", "sim_status"] {
+            crate::layout::set_var(k, "").unwrap();
+        }
+        crate::layout::install(builtin());
+    }
 }

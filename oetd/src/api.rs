@@ -569,4 +569,114 @@ mod tests {
         assert!(reply("system reboot", &st).contains("already in progress"));
         REBOOTING.store(false, std::sync::atomic::Ordering::SeqCst);
     }
+
+    #[test]
+    fn all_sensors_and_actuators_contract_covered() {
+        let _screen = layout::TEST_SCREEN.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("oetd-contract-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("contract.sock");
+        let st = Arc::new(State::default());
+        let l = UnixListener::bind(&path).unwrap();
+        let st2 = st.clone();
+        thread::spawn(move || serve(l, st2));
+
+        let c = UnixStream::connect(&path).unwrap();
+        let mut w = c.try_clone().unwrap();
+        let mut r = BufReader::new(c);
+        let mut ask = |q: &str| {
+            writeln!(w, "{q}").unwrap();
+            let mut a = String::new();
+            r.read_line(&mut a).unwrap();
+            a.trim().to_string()
+        };
+
+        // 1) Every enabled peripheral from docs/spec/INDEX.md must be present in `describe`.
+        const ALL_PERIPHERALS: [&str; 15] = [
+            "camera", "touch", "display", "mic", "speaker",
+            "buzzer", "lights", "status-led", "rfid", "temp",
+            "rtc", "storage", "network", "backlight", "usb",
+        ];
+        let desc = ask("describe");
+        assert!(desc.starts_with("{\"ok\":true,\"peripherals\":["), "{desc}");
+        assert_eq!(SPEC.len(), ALL_PERIPHERALS.len());
+        for id in ALL_PERIPHERALS {
+            assert!(desc.contains(&format!("\"id\":\"{id}\"")), "missing {id} in describe: {desc}");
+            // `get <id>` returns null before publication, then reflects published state.
+            assert_eq!(ask(&format!("get {id}")), format!("{{\"ok\":true,\"id\":\"{id}\",\"value\":null}}"));
+            let sample = format!("{{\"sensor\":\"{id}\",\"ok\":true}}");
+            st.set(id, &sample);
+            assert_eq!(ask(&format!("get {id}")), format!("{{\"ok\":true,\"id\":\"{id}\",\"value\":{sample}}}"));
+            // Missing value argument is refused cleanly.
+            assert!(ask(&format!("set {id}")).contains("usage: get <id> | set <id> <value>"), "{id}");
+        }
+
+        // 2) Read-only sensors refuse `set <id> <value>` with `<id> is read-only`.
+        for id in ["touch", "rfid", "temp", "storage", "network"] {
+            assert_eq!(ask(&format!("set {id} 1")), format!("{{\"ok\":false,\"error\":\"{id} is read-only\"}}"));
+        }
+
+        // 3) Writable actuators/peripherals exercise dispatch & invalid-argument refusal paths.
+        for (req, expected_substr) in [
+            ("set camera bogus", "usage: stream on|off"),
+            ("set camera antiflicker 99", "usage: antiflicker 50|60|off|cycle"),
+            ("set display bogus", "usage: test"),
+            ("set mic gain 99", "usage: gain <0..30>"),
+            ("set speaker bogus", "usage: tone <hz> <ms> | volume <db>"),
+            ("set buzzer bogus", "usage: beep"),
+            ("set lights bogus", "usage: white 0|1 | ir 0|1 | cycle"),
+            ("set status-led bogus", "usage: red | green | blue | default | cycle"),
+            ("set rtc not-a-date", "usage: 2026-10-25T10:01:44Z"),
+            ("set backlight bogus", "usage: on | off | off <1-60>"),
+            ("set backlight off 999", "expected 1-60 seconds"),
+            ("set usb bogus", "usage: mount | unmount"),
+        ] {
+            let resp = ask(req);
+            assert!(resp.starts_with("{\"ok\":false,") && resp.contains(expected_substr), "{req} -> {resp}");
+        }
+        // Valid in-memory actuator `set` commands succeed cleanly on host.
+        assert_eq!(ask("set display test"), "{\"ok\":true}");
+        assert_eq!(ask("set mic gain 20"), "{\"ok\":true}");
+        assert_eq!(ask("set speaker volume -12"), "{\"ok\":true}");
+
+        // 4) Platform control namespaces: wifi, update, system, ui, app.
+        let ws = ask("wifi status");
+        assert!(ws.starts_with("{\"ok\":true,\"value\":{"), "wifi status -> {ws}");
+        assert!(ws.contains("\"iface\":\"wlan0\""), "wifi status -> {ws}");
+
+        // `wifi scan`: without a wlan0 dongle on host, returns a clean error JSON; with one, returns ok JSON.
+        if !std::path::Path::new("/sys/class/net/wlan0").exists() {
+            let wscan = ask("wifi scan");
+            assert!(wscan.starts_with("{\"ok\":false,") && wscan.contains("wlan0"), "wifi scan -> {wscan}");
+        }
+        // `wifi connect` validation paths.
+        assert!(ask("wifi connect").contains("usage: wifi"));
+        assert!(ask("wifi connect MyWifi short").contains("psk must be empty"));
+        assert!(ask("wifi connect json {\"psk\":\"12345678\"}").contains("missing json ssid"));
+        assert!(ask("wifi bogus").contains("usage: wifi"));
+        // `wifi forget` dispatches cleanly and returns status JSON.
+        let wf = ask("wifi forget");
+        assert!(wf.starts_with("{\"ok\":true,\"value\":{"), "wifi forget -> {wf}");
+
+        // `update`: get and invalid subcommand refusal.
+        let ug = ask("update get");
+        assert!(ug.starts_with("{\"ok\":true,\"value\":{"), "update get -> {ug}");
+        assert!(ask("update bogus").contains("usage: update"));
+
+        // `system`: invalid subcommand refusal (reboot itself is covered in `system_reboot_refusal_and_dispatch`).
+        assert!(ask("system bogus").contains("usage: system reboot"));
+
+        // `ui`: get, vars, page, and invalid subcommand refusal.
+        assert!(ask("ui get").starts_with("{\"ok\":true,\"source\":"));
+        assert!(ask("ui vars").starts_with("{\"ok\":true,\"vars\":{"));
+        assert!(ask("ui page").starts_with("{\"ok\":true,\"page\":"));
+        assert!(ask("ui bogus").contains("usage: ui get"));
+
+        // `app`: list and invalid subcommand refusal.
+        assert!(ask("app list").starts_with("{\"ok\":true,\"apps\":["));
+        assert!(ask("app bogus").contains("usage: app"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
