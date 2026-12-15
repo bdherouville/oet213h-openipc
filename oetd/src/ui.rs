@@ -250,6 +250,7 @@ fn block(fb: &mut [u16], (x, y, w, h): (usize, usize, usize, usize), t: &Text, s
     let k = t.size;
     let face = (t.font == Font::Sans).then(|| crate::sans::face(t.size).expect("checked by the parser"));
     // Line pitch, inked height of a line, and the width of a string.
+    #[allow(clippy::type_complexity)]
     let (lh, ink, width): (usize, usize, Box<dyn Fn(&str) -> usize>) = match face {
         None => (10 * k, 8 * k, Box::new(move |s: &str| s.chars().count() * 8 * k)),
         Some(f) => (f.line_h, f.line_h, Box::new(move |s: &str| f.width(s))),

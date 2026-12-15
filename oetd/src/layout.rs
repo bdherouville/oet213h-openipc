@@ -647,6 +647,7 @@ pub struct Ink {
     /// The app's pen (`ui ink-color|ink-width`); None = the widget's.
     pub color: Option<u16>,
     pub width: Option<usize>,
+    #[allow(clippy::type_complexity)]
     pub strokes: Vec<(u16, usize, Vec<(i32, i32)>)>,
 }
 static INK: Mutex<(u64, BTreeMap<String, Ink>)> = Mutex::new((0, BTreeMap::new()));

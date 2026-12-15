@@ -70,6 +70,7 @@ OETD_INPUTS = (
     'oetd/src/tls.rs',
     'oetd/src/ui.rs',
     'oetd/src/update.rs',
+    'oetd/src/wifi.rs',
     'oetd/www/index.html',
     'oetd/www/oetd.cgi',
     'oetd/www/upload.cgi',

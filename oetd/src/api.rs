@@ -333,7 +333,10 @@ fn ui(sub: &str, arg: Option<&str>, st: &State) -> String {
         ("ink-color" | "ink-width", Some(a)) => match a.split_once(' ') {
             Some((n, v)) if layout::name_ok(n) && sub == "ink-color" => layout::parse_color(v).map(|c| layout::ink(n, true, |i| i.color = Some(c))),
             Some((n, v)) if layout::name_ok(n) => match v.parse::<usize>().ok().filter(|w| (1..=64).contains(w)) {
-                Some(w) => Ok(layout::ink(n, true, |i| i.width = Some(w))),
+                Some(w) => {
+                    layout::ink(n, true, |i| i.width = Some(w));
+                    Ok(())
+                }
                 None => Err(format!("width {v}: expected 1-64")),
             },
             _ => Err(format!("usage: ui {sub} <name> <value>")),

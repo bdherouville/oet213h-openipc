@@ -67,6 +67,7 @@ impl Face {
     }
 
     /// Draws `s` with its line top at `y`, blended into `fb`; glyphs past `max_x` are cut.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(&self, fb: &mut [u16], x: usize, y: usize, s: &str, col: u16, max_x: usize, max_y: usize) {
         let mut pen = x as i32;
         for g in s.chars().filter_map(|c| self.glyph(c)) {
@@ -99,7 +100,7 @@ pub fn pack(r: u16, g: u16, b: u16, a: u16) -> u16 {
     match a {
         15.. => 0x8000 | r << 10 | g << 5 | b,
         0 => 0,
-        _ => ((a * 8 + 7) / 15).clamp(1, 7) << 12 | (r * 15 / 31) << 8 | (g * 15 / 31) << 4 | b * 15 / 31,
+        _ => (((a * 8 + 7) / 15).clamp(1, 7) << 12) | ((r * 15 / 31) << 8) | ((g * 15 / 31) << 4) | (b * 15 / 31),
     }
 }
 
@@ -113,7 +114,7 @@ pub fn opaque(c: u16) -> u16 {
 pub fn blend(bg: u16, col: u16, a: u16) -> u16 {
     if bg & col & 0x8000 != 0 {
         // Opaque on opaque, the common case (text and corners on a background).
-        let ch = |s: u16| ((col >> s & 31) * a + (bg >> s & 31) * (15 - a) + 7) / 15 << s;
+        let ch = |s: u16| (((col >> s & 31) * a + (bg >> s & 31) * (15 - a) + 7) / 15) << s;
         return 0x8000 | ch(10) | ch(5) | ch(0);
     }
     let (cr, cg, cb, ca) = rgba(col);

@@ -92,6 +92,7 @@ pub fn on_press(x: i32, y: i32, st: &Arc<State>) -> Option<(u64, usize)> {
 
 /// A finger went down: when the topmost visible widget under it is an `ink`, a stroke starts there and the
 /// ink's name and origin come back (the touch is not a press). A dark screen only wakes.
+#[allow(clippy::type_complexity)]
 pub fn ink_begin(x: i32, y: i32, st: &Arc<State>) -> Option<(String, (i32, i32), (u16, usize))> {
     let (_, l) = layout::current();
     let c = layout::ctx(&l);
