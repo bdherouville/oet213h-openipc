@@ -27,7 +27,7 @@ const OS_DIR: &str = "/tmp/oetd-os";
 const DL: &str = "/tmp/oetd-download.tar";
 const MAX_APP: u64 = 32 << 20;
 const MAX_OS: u64 = 48 << 20;
-const KEYS: [&str; 6] = ["app_repo", "os_repo", "token", "tag", "auto", "auto_os"];
+const KEYS: [&str; 7] = ["app_repo", "os_repo", "base_url", "token", "tag", "auto", "auto_os"];
 
 /// Set by the app while a guest uses it (`update busy 1`): no update starts then.
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -88,6 +88,7 @@ fn repo_ok(r: &str) -> bool {
 fn value_ok(k: &str, v: &str) -> Result<(), String> {
     let good = match k {
         "app_repo" | "os_repo" => v.is_empty() || repo_ok(v),
+        "base_url" => v.is_empty() || (v.starts_with("https://") && v.len() <= 200 && !v.chars().any(|c| c.is_control() || c.is_whitespace())),
         "token" => v.len() <= 255 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
         "tag" => v.len() <= 100 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)),
         "auto" => v.is_empty() || v == "off" || v.parse::<u8>().is_ok_and(|h| h < 24),
@@ -114,8 +115,8 @@ fn json() -> String {
             None => "null".into(),
         };
         format!(
-            "{{\"app_repo\":{},\"os_repo\":{},\"token\":{token},\"tag\":{},\"auto\":{},\"auto_os\":{},\"os\":{},\"latest\":{{\"app\":{},\"os\":{}}},\"checked\":{},\"busy\":{},\"running\":{},\"result\":{},\"error\":{}}}",
-            opt(get(&c, "app_repo")), opt(get(&c, "os_repo")), esc(&tag()), opt(get(&c, "auto")), get(&c, "auto_os") == "1",
+            "{{\"app_repo\":{},\"os_repo\":{},\"base_url\":{},\"token\":{token},\"tag\":{},\"auto\":{},\"auto_os\":{},\"os\":{},\"latest\":{{\"app\":{},\"os\":{}}},\"checked\":{},\"busy\":{},\"running\":{},\"result\":{},\"error\":{}}}",
+            opt(get(&c, "app_repo")), opt(get(&c, "os_repo")), esc(&base_url()), esc(&tag()), opt(get(&c, "auto")), get(&c, "auto_os") == "1",
             esc(&os_version()), rel(&s.app, "app"), rel(&s.os, "os"), s.checked.map_or("null".into(), |t| t.to_string()),
             BUSY.load(Ordering::SeqCst), RUNNING.try_lock().is_err(), opt(s.result.clone()), opt(s.error.clone()),
         )
@@ -124,6 +125,13 @@ fn json() -> String {
 
 fn tag() -> String {
     Some(conf("tag")).filter(|t| !t.is_empty()).unwrap_or_else(|| "latest".into())
+}
+
+fn base_url() -> String {
+    Some(conf("base_url"))
+        .filter(|u| !u.is_empty())
+        .map(|u| u.trim_end_matches('/').to_string())
+        .unwrap_or_else(|| "https://api.github.com".into())
 }
 
 fn get(url: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
@@ -147,7 +155,8 @@ fn release(repo: &str, pick: &dyn Fn(&str) -> bool) -> Result<(String, String, S
         return Err("no repo set (update set app_repo|os_repo owner/name)".into());
     }
     let t = tag();
-    let url = if t == "latest" { format!("https://api.github.com/repos/{repo}/releases/latest") } else { format!("https://api.github.com/repos/{repo}/releases/tags/{t}") };
+    let base = base_url();
+    let url = if t == "latest" { format!("{base}/repos/{repo}/releases/latest") } else { format!("{base}/repos/{repo}/releases/tags/{t}") };
     let body = get(&url, "application/vnd.github+json")?.body_mut().with_config().limit(4 << 20).read_to_string().map_err(|e| e.to_string())?;
     let j = parse(&body).ok_or("the release is not JSON")?;
     let tag = j.get("tag_name").and_then(J::str).unwrap_or("").to_string();

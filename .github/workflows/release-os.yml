@@ -241,6 +241,18 @@ jobs:
           name: oet213h-os-${{ steps.ver.outputs.tag }}
           path: dist/*
 
+      - name: Publish OS release to Cloudflare R2 (updates.probos.fr)
+        if: startsWith(github.ref, 'refs/tags/os-v') && secrets.UPDATES_PUBLISH_TOKEN != ''
+        env:
+          UPDATES_PUBLISH_TOKEN: ${{ secrets.UPDATES_PUBLISH_TOKEN }}
+        run: |
+          SHA=$(sha256sum dist/oet213h-os.tar | awk '{print $1}')
+          curl -fsSL -X POST \
+            "https://updates.probos.fr/api/publish?repo=${GITHUB_REPOSITORY}&tag=${{ steps.ver.outputs.tag }}&asset=oet213h-os.tar&sha256=${SHA}" \
+            -H "Authorization: Bearer ${UPDATES_PUBLISH_TOKEN}" \
+            -H "Content-Type: application/x-tar" \
+            --data-binary @dist/oet213h-os.tar
+
       - name: Publish GitHub Release (on os-v* tag)
         if: startsWith(github.ref, 'refs/tags/os-v')
         uses: softprops/action-gh-release@v2
