@@ -198,6 +198,45 @@ for cmd in ["dd if=/dev/mmcblk0 of=/tmp/x", "mmc info", "cat /proc/mtd", "blkid 
             "mount -o ro /dev/mmcblk0p4 /mnt", "mtd_debug info /dev/mtd0", "echo x > /tmp/y", "ls /dev/"]:
     assert not oet.FLASH.search(cmd), cmd
 
+# TCP serial-over-WiFi bridge (tcp://host:port) works identically to a local tty.
+import socket as _socket
+srv = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+srv.bind(("127.0.0.1", 0))
+srv.listen(1)
+tcp_port = srv.getsockname()[1]
+def _fake_tcp():
+    conn, _ = srv.accept()
+    with conn:
+        buf = b""
+        while True:
+            try:
+                d = conn.recv(64)
+            except OSError:
+                return
+            if not d:
+                return
+            for b in d:
+                c = bytes([b])
+                if c == b"\x03":
+                    conn.sendall(b"^C\r\n~ # ")
+                elif c == b"\n":
+                    m = re.search(rb'__OET""(\d+)__S', buf)
+                    if m:
+                        t = b"__OET" + m.group(1) + b"__"
+                        conn.sendall(t + b"S\r\ntcp-ok\r\n" + t + b"0\r\n~ # ")
+                    buf = b""
+                else:
+                    buf += c
+threading.Thread(target=_fake_tcp, daemon=True).start()
+old_serial = oet.SERIAL
+oet.SERIAL = f"tcp://127.0.0.1:{tcp_port}"
+try:
+    with oet.open_port() as p:
+        assert oet.run(p, "echo tcp-ok") == ("tcp-ok", 0)
+finally:
+    oet.SERIAL = old_serial
+    srv.close()
+
 # main(): push/fetch refuse a device node before any port or network; quoting survives a "'" in the arguments.
 oet.open_port = contextlib.nullcontext
 for action in ("push", "fetch"):

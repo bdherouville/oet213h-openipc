@@ -111,8 +111,8 @@ jobs:
           CROSS=~/oet-cache/tc/bin/arm-openipc-linux-gnueabi-
           make ARCH=arm CROSS_COMPILE="$CROSS" olddefconfig
           make -j"$(nproc)" ARCH=arm CROSS_COMPILE="$CROSS" zImage dtbs modules
-          # Build open_jpege.ko (not present in the reference CPIO, required by VENC JPEG capture)
-          echo 'obj-m := open_jpege.o' >> /tmp/os-build/openhisilicon/kernel/Kbuild
+          # Build open_jpege.ko and open_nnie.ko (not present in the reference CPIO)
+          echo 'obj-m := open_jpege.o open_nnie.o' >> /tmp/os-build/openhisilicon/kernel/Kbuild
           make -C /tmp/os-build/linux M=/tmp/os-build/openhisilicon/kernel \
             ARCH=arm CROSS_COMPILE="$CROSS" CHIPARCH=hi3516cv500 modules
 
@@ -208,6 +208,9 @@ jobs:
               extra[f'lib/modules/{p.name}'] = (p.read_bytes(), 0o644)
           extra['lib/modules/open_jpege.ko'] = (
               Path('/tmp/os-build/openhisilicon/kernel/open_jpege.ko').read_bytes(), 0o644
+          )
+          extra['lib/modules/open_nnie.ko'] = (
+              Path('/tmp/os-build/openhisilicon/kernel/open_nnie.ko').read_bytes(), 0o644
           )
 
           def read_fw(*candidates):

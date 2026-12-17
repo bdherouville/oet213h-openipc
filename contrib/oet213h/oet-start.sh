@@ -31,6 +31,8 @@ media=ok
 [ "$media" = ok ] && { insmod /lib/modules/oet_fb.ko || media="fail fb"; }
 # JPEG encoder (oetd `stream jpeg`), after open_venc; without it VENC_CreateChn(PT_JPEG) oopses in venc_check_mpf.
 [ "$media" = ok ] && { insmod /lib/modules/open_jpege.ko || echo "OET_MEDIA jpege failed"; }
+# NNIE hardware accelerator (optional; used by face/object inference apps).
+[ -f /lib/modules/open_nnie.ko ] && insmod /lib/modules/open_nnie.ko 2>/dev/null || true
 echo "OET_MEDIA $media"
 # FAT/vfat and optional USB Wi-Fi modules (ath9k_htc, mt7601u, rt2800usb); nothing is mounted here.
 insmod /lib/modules/fat.ko; insmod /lib/modules/vfat.ko

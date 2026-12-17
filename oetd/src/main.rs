@@ -206,6 +206,6 @@ mod tests {
             .collect();
         let got: Vec<&str> = crate::spec::SPEC.iter().map(|s| s.0).collect();
         assert_eq!(got, want);
-        assert_eq!(got.len(), 15);
+        assert_eq!(got.len(), 18);
     }
 }

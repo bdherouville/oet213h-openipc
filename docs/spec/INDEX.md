@@ -21,11 +21,11 @@ The only place that holds peripheral status. Status values and sourcing rules:
 | Illumination lights (IR + white) | out | GPIO55 white, GPIO54 IR (active high), pads 0x111f0024/28 = 0x600; PWM pad function unknown | `/sys/class/gpio/gpio54`, `gpio55` | gpiolib | enabled | `lights` | measured [peripherals/lights.md](peripherals/lights.md); stock U-Boot |
 | IR receiver | in | hi_ir 0x120f0000 | — | hi3516cv500_ir.ko (stock) | unknown | `ir-rx` | measured E#other-dt (DT node only) |
 | Tamper switch | in | not on any SoC GPIO in GPIO mode, not on the reader UART | — | — | blocked | `tamper` | measured, see OPEN_QUESTIONS tamper |
-| Exit button | in | button_open GPIO38 (in) | GPIO | — | unknown | `button-open` | vendor-firmware E#gpio-table |
+| Exit button | in | button_open GPIO38 (in) | `/sys/class/gpio/gpio38` | gpiolib | enabled | `button-open` | vendor-firmware E#gpio-table |
 | Alarm button | in | alarm_button GPIO64 (in) | GPIO | — | unknown | `button-alarm` | vendor-firmware E#gpio-table |
-| Door contact | in | door_contact GPIO29 (in) | GPIO | — | unknown | `door-contact` | vendor-firmware E#gpio-table |
+| Door contact | in | door_contact GPIO29 (in) | `/sys/class/gpio/gpio29` | gpiolib | enabled | `door-contact` | vendor-firmware E#gpio-table |
 | Alarm inputs ×2 | in | alarm_in1 GPIO4, alarm_in2 GPIO5 (in) | GPIO | — | unknown | `alarm-in` | vendor-firmware E#gpio-table |
-| Lock relay | out | elec_lock GPIO3 (flag out-low) | GPIO | — | unknown | `lock` | vendor-firmware E#gpio-table |
+| Lock relay | out | elec_lock GPIO3 (flag out-low) | `/sys/class/gpio/gpio3` | gpiolib | enabled | `lock` | vendor-firmware E#gpio-table |
 | Alarm output | out | alarm_out GPIO6 (flag out-low) | GPIO | — | unknown | `alarm-out` | vendor-firmware E#gpio-table |
 | Wiegand in/out | in/out | in GPIO47/46, out GPIO65/68 | stock `/dev/wiegand%lu` | kwiegand.ko (stock only) | unknown | `wiegand` | vendor-firmware E#gpio-table, E#wiegand-rs485 |
 | RS-485 | in/out | UART1 0x120a1000 (`uart@120a1000`, disabled in the native DT); DE rs485_en0 GPIO48 | stock `ttyAMA1` | pl011 (DT disabled) | driver-missing | `rs485` | measured on stock E#stock-boot; vendor-firmware E#gpio-table |

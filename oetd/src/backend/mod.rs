@@ -12,10 +12,13 @@ use std::{
 };
 
 pub mod backlight;
+pub mod button_open;
 pub mod buzzer;
 pub mod camera;
 pub mod display;
+pub mod door_contact;
 pub mod lights;
+pub mod lock;
 pub mod mic;
 pub mod network;
 pub mod rfid;
@@ -27,14 +30,16 @@ pub mod temp;
 pub mod touch;
 pub mod usb;
 
-/// Also the tile order on the screen.
-pub const IDS: [&str; 15] = [
+/// Also the tile order on the screen (first 15 tiles in default.ui, followed by terminal-block I/O).
+pub const IDS: [&str; 18] = [
     // left of the video, top to bottom
     camera::ID, touch::ID, rfid::ID, mic::ID, display::ID,
     // right of the video
     status_led::ID, buzzer::ID, speaker::ID, lights::ID, backlight::ID,
     // rows below the video
     network::ID, usb::ID, rtc::ID, storage::ID, temp::ID,
+    // terminal-block access control I/O
+    lock::ID, door_contact::ID, button_open::ID,
 ];
 
 pub fn has(id: &str) -> bool {
@@ -57,6 +62,9 @@ pub fn spawn_all(st: &Arc<State>) {
     rtc::spawn(st);
     storage::spawn(st);
     temp::spawn(st);
+    lock::spawn(st);
+    door_contact::spawn(st);
+    button_open::spawn(st);
     camera::spawn(st);
 }
 
@@ -73,6 +81,7 @@ pub fn set(id: &str, value: &str, st: &Arc<State>) -> Result<(), String> {
         rtc::ID => rtc::set(value, st),
         display::ID => display::set(value, st),
         usb::ID => usb::set(value, st),
+        lock::ID => lock::set(value, st),
         _ if has(id) => Err(format!("{id} is read-only")),
         _ => Err(format!("no backend for {id}")),
     }
@@ -188,6 +197,65 @@ pub fn gpio(n: u32, on: bool) -> Result<(), String> {
     }
     fs::write(format!("{d}/direction"), if on { "high" } else { "low" }).map_err(|e| format!("gpio{n} direction: {e}"))?;
     fs::write(format!("{d}/value"), if on { "1" } else { "0" }).map_err(|e| format!("gpio{n} value: {e}"))
+}
+
+/// Exports a GPIO and configures its direction to `in` for read-only polling.
+pub fn gpio_in(n: u32) -> Result<(), String> {
+    let d = format!("/sys/class/gpio/gpio{n}");
+    if !Path::new(&d).exists() {
+        fs::write("/sys/class/gpio/export", n.to_string()).map_err(|e| format!("export {n}: {e}"))?;
+    }
+    fs::write(format!("{d}/direction"), "in").map_err(|e| format!("gpio{n} direction: {e}"))
+}
+
+/// Reads the current logic level of an exported input GPIO.
+pub fn gpio_read(n: u32) -> Option<bool> {
+    match read(&format!("/sys/class/gpio/gpio{n}/value")).as_deref() {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    }
+}
+
+/// N-sample debouncer for polled binary GPIO inputs.
+pub struct Debounce {
+    stable: bool,
+    pending: bool,
+    streak: u8,
+    threshold: u8,
+}
+
+impl Debounce {
+    pub const fn new(initial: bool, threshold: u8) -> Self {
+        Self { stable: initial, pending: initial, streak: 0, threshold }
+    }
+
+    /// Feeds one raw sample; returns `Some(new_state)` when the debounced state changes.
+    pub fn push(&mut self, raw: bool) -> Option<bool> {
+        if raw == self.stable {
+            self.pending = raw;
+            self.streak = 0;
+            return None;
+        }
+        if raw == self.pending {
+            self.streak = self.streak.saturating_add(1);
+        } else {
+            self.pending = raw;
+            self.streak = 1;
+        }
+        if self.streak >= self.threshold.max(1) {
+            self.stable = raw;
+            self.streak = 0;
+            Some(raw)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(test)]
+    pub const fn state(&self) -> bool {
+        self.stable
+    }
 }
 
 pub fn human(bytes: u64) -> String {

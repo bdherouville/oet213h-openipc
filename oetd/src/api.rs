@@ -593,10 +593,11 @@ mod tests {
         };
 
         // 1) Every enabled peripheral from docs/spec/INDEX.md must be present in `describe`.
-        const ALL_PERIPHERALS: [&str; 15] = [
+        const ALL_PERIPHERALS: [&str; 18] = [
             "camera", "touch", "display", "mic", "speaker",
             "buzzer", "lights", "status-led", "rfid", "temp",
             "rtc", "storage", "network", "backlight", "usb",
+            "lock", "door-contact", "button-open",
         ];
         let desc = ask("describe");
         assert!(desc.starts_with("{\"ok\":true,\"peripherals\":["), "{desc}");
@@ -613,7 +614,7 @@ mod tests {
         }
 
         // 2) Read-only sensors refuse `set <id> <value>` with `<id> is read-only`.
-        for id in ["touch", "rfid", "temp", "storage", "network"] {
+        for id in ["touch", "rfid", "temp", "storage", "network", "door-contact", "button-open"] {
             assert_eq!(ask(&format!("set {id} 1")), format!("{{\"ok\":false,\"error\":\"{id} is read-only\"}}"));
         }
 
@@ -631,6 +632,10 @@ mod tests {
             ("set backlight bogus", "usage: on | off | off <1-60>"),
             ("set backlight off 999", "expected 1-60 seconds"),
             ("set usb bogus", "usage: mount | unmount"),
+            ("set lock bogus", "usage: pulse [<200-10000>] | off"),
+            ("set lock on", "refused"),
+            ("set lock pulse 199", "expected 200-10000 ms"),
+            ("set lock pulse 10001", "expected 200-10000 ms"),
         ] {
             let resp = ask(req);
             assert!(resp.starts_with("{\"ok\":false,") && resp.contains(expected_substr), "{req} -> {resp}");

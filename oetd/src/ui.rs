@@ -464,7 +464,7 @@ mod tests {
     use super::{legacy, *};
     use crate::layout::{builtin, parse};
 
-    const IDS: [&str; 15] = crate::backend::IDS;
+    const IDS: [&str; 18] = crate::backend::IDS;
 
     fn texts(n: usize) -> Vec<(String, bool)> {
         IDS.iter().enumerate().map(|(i, id)| (format!("{id} {n}\nline two {i}\nthree\nfour"), (i + n).is_multiple_of(3))).collect()

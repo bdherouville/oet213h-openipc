@@ -15,10 +15,13 @@ Settings: OET_SERIAL, OET_BAUD, OET_HOST_OPENIPC, OET_SSH_USER, OET_TFTP_SERVER,
 import argparse
 import os
 import re
+import select
 import shlex
+import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 
 SERIAL = os.environ.get("OET_SERIAL", "/dev/ttyUSB0")
 BAUD = int(os.environ.get("OET_BAUD", "115200"))
@@ -161,7 +164,62 @@ def tftp_server():
     return TFTP_SERVER
 
 
+class _TcpSerial:
+    """Minimal pyserial-compatible wrapper over a raw TCP UART bridge (e.g. tcp://10.42.0.237:23)."""
+
+    def __init__(self, host, port, timeout=0.2):
+        self._sock = socket.create_connection((host, port), timeout=5.0)
+        self._sock.setblocking(False)
+        self._timeout = timeout
+
+    @property
+    def in_waiting(self):
+        r, _, _ = select.select([self._sock], [], [], 0)
+        return 1 if r else 0
+
+    def reset_input_buffer(self):
+        while True:
+            r, _, _ = select.select([self._sock], [], [], 0)
+            if not r:
+                break
+            try:
+                if not self._sock.recv(4096):
+                    break
+            except BlockingIOError:
+                break
+
+    def read(self, size=1):
+        r, _, _ = select.select([self._sock], [], [], self._timeout)
+        if not r:
+            return b""
+        try:
+            return self._sock.recv(max(size, 1))
+        except BlockingIOError:
+            return b""
+
+    def write(self, data):
+        self._sock.sendall(data)
+        return len(data)
+
+    def close(self):
+        self._sock.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
 def open_port():
+    if SERIAL.startswith("tcp://"):
+        u = urllib.parse.urlparse(SERIAL)
+        if not u.hostname or not u.port:
+            raise RuntimeError(f"{SERIAL}: expected tcp://<host>:<port>")
+        try:
+            return _TcpSerial(u.hostname, u.port, timeout=0.2)
+        except OSError as e:
+            raise RuntimeError(f"{SERIAL}: {e}") from None
     import serial
     try:
         return serial.Serial(SERIAL, BAUD, timeout=0.2, exclusive=True)
