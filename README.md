@@ -1,7 +1,14 @@
 ![OpenIPC logo][logo]
 
-Local OET213H CV500 development: [platform and SDK guide](contrib/oet213h/README.md).
-Photobooth and Doorbell are separate sibling application repositories.
+Local OET213H CV500 development: [platform and SDK guide](contrib/oet213h/README.md) · [OpenIPC upstream contribution guide](docs/OPENIPC-UPSTREAM-CONTRIBUTION.md).
+
+## Uniview OET-213H (`hi3516cv500`) — Default Firmware Screenshots
+
+Out of the box, the OS boots `oetd` with a 600×1024 MIPI-DSI hardware status dashboard (live SC2310 camera preview, 10 interactive peripheral tiles, 5 system telemetry rows) and an embedded Web Admin & Screen Editor (`http://<device-ip>/`).
+
+| Hardware running default `oetd` UI | Default `oetd` framebuffer (`600×1024`) | Built-in Web Admin & Screen Editor |
+| :---: | :---: | :---: |
+| ![Uniview OET-213H hardware running oetd](docs/screenshots/hardware-oetd-screen.jpg) | ![oetd default 600x1024 screen](docs/screenshots/oetd-default-screen.png) | ![oetd built-in web editor](docs/screenshots/oetd-web-editor.png) |
 
 ## Alternative open firmware for your IP camera
 _(based on Buildroot)_

@@ -62,7 +62,7 @@ OpenIPC enforces strict upstream gates (`pr_compliance_checklist.yaml`):
 I have completed a full open-source Linux + OpenHisilicon port for the **Uniview OET-213H** (HiSilicon `Hi3516CV500` access-control / video intercom terminal) and would like to align with OpenIPC maintainers on the best way to upstream the reusable hardware pieces (security fix, DTS, clean-room drivers, and board profile).
 
 Public repository (clean-room, MIT/GPL-2.0):
-- **OS & Platform (L1/L2):** https://github.com/bdherouville/oet213h-openipc (release `os-v1.3.0`)
+- **OS & Platform (L1/L2):** https://github.com/bdherouville/oet213h-openipc (release `os-v1.3.0`, see `docs/screenshots/` for hardware & default UI screenshots)
 
 ---
 
