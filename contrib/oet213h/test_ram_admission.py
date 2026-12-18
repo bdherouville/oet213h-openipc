@@ -99,6 +99,8 @@ class Admission(unittest.TestCase):
         self.assertEqual(text.count('/dev/mmc'), 1)
         self.assertIn('dd if=/dev/mmcblk0 bs=64k skip=8 count=1', text)
         self.assertIn('udhcpc -i eth0', text)
+        self.assertIn('ntpd -p ', text)
+        self.assertIn('hwclock -u -w', text)
         steps = ('/usr/sbin/oet-camera-start', '/usr/sbin/oet-video-start', 'insmod /lib/modules/oet_fb.ko',
             'echo "OET_MEDIA', 'insmod /lib/modules/fat.ko', 'insmod /lib/modules/vfat.ko', 'dmesg -n 1',
             'while /usr/sbin/oetd </dev/null >/dev/console 2>&1; [ $? -eq 134 ]; do sleep 2; done ) &', 'ln -sf /usr/sbin/oetd /bin/nc')

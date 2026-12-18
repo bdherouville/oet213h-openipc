@@ -23,6 +23,13 @@ mac=$(dd if=/dev/mmcblk0 bs=64k skip=8 count=1 2>/dev/null | tr '\0' '\n' |
 ip link set lo up
 ip link set eth0 up && udhcpc -i eth0 -b >/dev/null 2>&1
 echo "OET_NET mac=$(cat /sys/class/net/eth0/address)"
+# Keep system clock & CR2032 RTC synchronized via BusyBox ntpd (hook persists stepped time to /dev/rtc0).
+cat >/run/oet-ntp-hook <<'EOF'
+#!/bin/sh
+[ "$1" = "step" ] && hwclock -u -w >/dev/null 2>&1 || true
+EOF
+chmod 755 /run/oet-ntp-hook
+[ -x /usr/sbin/ntpd ] && ntpd -p 0.fr.pool.ntp.org -p 1.fr.pool.ntp.org -p pool.ntp.org -S /run/oet-ntp-hook >/dev/null 2>&1 &
 # Media stack for display, camera and audio, in the load order the rootfs scripts already proved.
 # A failure is reported and the console still starts.
 media=ok
