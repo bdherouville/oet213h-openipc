@@ -3,6 +3,7 @@
 # /etc/inittab on the eMMC rootfs, after OpenIPC's /init has put the jffs2 overlay over the squashfs.
 # Network, media modules and oetd; no block-storage writes, GPIO or application startup.
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export TZ='CET-1CEST,M3.5.0/2,M10.5.0/3'
 umask 077
 on() { mountpoint -q "$2" || mount -t "$1" -o "$3" "$1" "$2"; }
 # OpenIPC's /init unmounts /proc before it hands over to /sbin/init (its inittab mounts it again).
