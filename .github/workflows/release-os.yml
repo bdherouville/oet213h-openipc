@@ -251,6 +251,7 @@ jobs:
         env:
           STOCK_RSA_KEY_JSON: ${{ secrets.STOCK_RSA_KEY_JSON }}
           STOCK_META_B64: ${{ secrets.STOCK_META_B64 }}
+          UPDATES_BASE_URL: ${{ vars.UPDATES_BASE_URL }}
         run: |
           if [ -z "$STOCK_RSA_KEY_JSON" ] || [ -z "$STOCK_META_B64" ]; then
             echo "Skipping stock-update ZIPs (STOCK_RSA_KEY_JSON or STOCK_META_B64 not set)"
@@ -260,12 +261,14 @@ jobs:
             chmod 600 /tmp/stock-pack/rsa.json
             printf '%s' "$STOCK_META_B64" | base64 -d | tar -xzf - -C /tmp/stock-pack/meta
             APP_ARG=""
-            APP_URL=$(curl -fsSL https://updates.probos.fr/repos/bdherouville/oet213h-photobooth/releases/latest \
-              | python3 -c "import json,sys; d=json.load(sys.stdin); print(next((a['browser_download_url'] for a in d.get('assets',[]) if a.get('name')=='photobooth.tar'), ''))" 2>/dev/null || true)
-            if [ -n "$APP_URL" ]; then
-              echo "Pre-bundling latest photobooth.tar from $APP_URL"
-              curl -fsSL -o /tmp/stock-pack/photobooth.tar "$APP_URL"
-              APP_ARG="--app-tar /tmp/stock-pack/photobooth.tar"
+            if [ -n "$UPDATES_BASE_URL" ]; then
+              APP_URL=$(curl -fsSL "${UPDATES_BASE_URL%/}/repos/${GITHUB_REPOSITORY_OWNER}/oet213h-photobooth/releases/latest" \
+                | python3 -c "import json,sys; d=json.load(sys.stdin); print(next((a['browser_download_url'] for a in d.get('assets',[]) if a.get('name')=='photobooth.tar'), ''))" 2>/dev/null || true)
+              if [ -n "$APP_URL" ]; then
+                echo "Pre-bundling latest photobooth.tar from $APP_URL"
+                curl -fsSL -o /tmp/stock-pack/photobooth.tar "$APP_URL"
+                APP_ARG="--app-tar /tmp/stock-pack/photobooth.tar"
+              fi
             fi
             for profile in l08 c10; do
               python3 contrib/oet213h/pack_stock_update.py \
@@ -288,18 +291,19 @@ jobs:
           name: oet213h-os-${{ steps.ver.outputs.tag }}
           path: dist/*
 
-      - name: Publish OS release to Cloudflare R2 (updates.probos.fr)
+      - name: Publish OS release to OTA mirror (optional)
         if: startsWith(github.ref, 'refs/tags/os-v')
         env:
           UPDATES_PUBLISH_TOKEN: ${{ secrets.UPDATES_PUBLISH_TOKEN }}
+          UPDATES_BASE_URL: ${{ vars.UPDATES_BASE_URL }}
         run: |
-          if [ -z "$UPDATES_PUBLISH_TOKEN" ]; then
-            echo "Skipping R2 publish (UPDATES_PUBLISH_TOKEN not set)"
+          if [ -z "$UPDATES_PUBLISH_TOKEN" ] || [ -z "$UPDATES_BASE_URL" ]; then
+            echo "Skipping OTA mirror publish (UPDATES_PUBLISH_TOKEN or UPDATES_BASE_URL not set)"
             exit 0
           fi
           SHA=$(sha256sum dist/oet213h-os.tar | awk '{print $1}')
           curl -fsSL -X POST \
-            "https://updates.probos.fr/api/publish?repo=${GITHUB_REPOSITORY}&tag=${{ steps.ver.outputs.tag }}&asset=oet213h-os.tar&sha256=${SHA}" \
+            "${UPDATES_BASE_URL%/}/api/publish?repo=${GITHUB_REPOSITORY}&tag=${{ steps.ver.outputs.tag }}&asset=oet213h-os.tar&sha256=${SHA}" \
             -H "Authorization: Bearer ${UPDATES_PUBLISH_TOKEN}" \
             -H "Content-Type: application/x-tar" \
             --data-binary @dist/oet213h-os.tar
